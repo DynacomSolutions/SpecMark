@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { rm, mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { request } from 'node:http';
+import { test } from 'node:test';
+import { createApplication } from '../server/index.js';
+
+const proxy = '127.0.0.1';
+function call(port, path, options = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: proxy, port, path, ...options }, async response => {
+      const chunks = [];
+      for await (const chunk of response) chunks.push(chunk);
+      resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString() });
+    });
+    req.on('error', reject);
+    req.end(options.body);
+  });
+}
+
+async function whoisSocket(t, response) {
+  const dir = await mkdtemp(join(tmpdir(), 'specmark-tailscale-'));
+  const socket = join(dir, 'tailscaled.sock');
+  const server = createServer((req, res) => {
+    assert.match(req.url, /^\/localapi\/v0\/whois\?addr=/);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(response));
+  }).listen(socket);
+  await once(server, 'listening');
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(dir, { recursive: true }); });
+  return socket;
+}
+
+function fixture(t, env) {
+  const store = { get: async () => null, list: async () => [], close: async () => {} };
+  const application = createApplication({
+    env: { HOST: proxy, PORT: '0', ...env }, store,
+    gateway: { configured: true, models: [], run: async () => ({ output: '', metrics: {} }) },
+    startTelemetry: async () => ({ stop: async () => {} }),
+  });
+  t.after(async () => (await application).close());
+  return application;
+}
+
+const user = { Node: { Name: 'laptop.dynacom.solutions', Tags: [] }, UserProfile: { LoginName: 'alice@example.com' } };
+
+test('tailscale guard protects static and API routes but leaves probes and metrics', async t => {
+  const socket = await whoisSocket(t, user);
+  const app = await fixture(t, {
+    SPECMARK_TAILSCALE_SOCKET: socket,
+    SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32',
+    SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions',
+  });
+  const server = await app;
+  const { port } = await server.listen();
+  assert.equal((await call(port, '/healthz')).status, 200);
+  assert.equal((await call(port, '/metrics')).status, 200);
+  assert.equal((await call(port, '/')).status, 403);
+  const headers = { 'X-Forwarded-For': '100.64.0.5', Host: '127.0.0.1:' + port };
+  assert.equal((await call(port, '/', { headers })).status, 200);
+  assert.equal((await call(port, '/api/config', { headers })).status, 200);
+});
+
+test('tailscale guard rejects missing or ambiguous proxy metadata', async t => {
+  const socket = await whoisSocket(t, user);
+  const app = await fixture(t, {
+    SPECMARK_TAILSCALE_SOCKET: socket,
+    SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32',
+    SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions',
+  });
+  const server = await app;
+  const { port } = await server.listen();
+  assert.equal((await call(port, '/')).status, 403);
+  assert.equal((await call(port, '/', { headers: { 'X-Forwarded-For': '100.64.0.5, 100.64.0.6' } })).status, 403);
+});
+
+test('partial tailscale settings fail closed at startup', async () => {
+  await assert.rejects(createApplication({ env: { SPECMARK_TAILSCALE_SOCKET: '/var/run/tailscale/tailscaled.sock' } }), /required together/);
+});
+
+test('tagged and non-tailnet nodes are denied', async t => {
+  const socket = await whoisSocket(t, { ...user, Node: { Name: 'laptop.dynacom.solutions', Tags: ['tag:ci'] } });
+  const app = await fixture(t, { SPECMARK_TAILSCALE_SOCKET: socket, SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32', SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions' });
+  const server = await app;
+  const { port } = await server.listen();
+  assert.equal((await call(port, '/', { headers: { 'X-Forwarded-For': '100.64.0.5' } })).status, 403);
+});

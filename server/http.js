@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RequestError } from './runner.js';
+import { createTailscaleAuthenticator } from './tailscale.js';
 
 const entries = [
   '/index.html', '/favicon.svg', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png',
@@ -162,6 +163,7 @@ export function createMetricsServer({ runner }) {
 export async function createHttpServer({ runner, env, serveMetrics = true }) {
   const canonical = allowedOrigin(env);
   const production = env.NODE_ENV === 'production';
+  const authenticate = createTailscaleAuthenticator(env);
   if (production && !canonical?.startsWith('https://')) {
     throw new Error('Production requires a trusted HTTPS origin.');
   }
@@ -178,6 +180,7 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
       return send(ready ? 200 : 503, { ready });
     }
     if (serveMetrics && read && path === '/metrics') return sendMetrics(runner, send);
+    if (authenticate) await authenticate(req);
     if (path.startsWith('/api/')) {
       if (production && req.headers.host?.toLowerCase() !== new URL(canonical).host) {
         throw new RequestError(403, 'Unexpected request host.');
