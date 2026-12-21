@@ -67,10 +67,10 @@
     <main>
       <section id="setupScreen" aria-label="Benchmark setup">
         <form id="composer" aria-labelledby="setupTitle">
-          <h2 class="setup-title" id="setupTitle">New benchmark</h2>
+          <h2 class="sr-only" id="setupTitle">New benchmark</h2>
           <div class="setup-grid">
             <section class="setup-column setup-brief" aria-labelledby="scenarioHeading">
-              <h3 class="setup-kicker" id="scenarioHeading"><svg class="icon" aria-hidden="true"><use href="#icon-task"/></svg>Scenario</h3>
+              <h3 class="setup-kicker" id="scenarioHeading">Scenario</h3>
               <label class="scenario-picker setup-scenario">
                 <span class="sr-only">Scenario</span>
                 <select id="scenario" disabled></select>
@@ -78,7 +78,7 @@
               </label>
               <div class="prompt-composer">
                 <div class="prompt-heading">
-                  <label for="prompt"><svg class="icon" aria-hidden="true"><use href="#icon-message"/></svg>Prompt</label>
+                  <label for="prompt">Prompt</label>
                   <span class="subtle" id="revision"></span>
                   <span id="custom" hidden>Edited · Manual review</span>
                   <button type="button" id="restore" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg>Restore</button>
@@ -97,7 +97,7 @@
               </div>
             </section>
             <section class="setup-column setup-models" aria-labelledby="modelsHeading">
-              <div class="setup-section-heading"><h3 class="setup-kicker" id="modelsHeading"><svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg>Models</h3><span class="subtle" id="modelSelectionSummary" role="status"></span></div>
+              <div class="setup-section-heading"><h3 class="setup-kicker" id="modelsHeading">Models</h3><span class="subtle" id="modelSelectionSummary" role="status"></span></div>
               <div class="setup-model-tools">
                 <label class="setup-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Filter models</span><input id="modelFilter" type="search" placeholder="Filter models" autocomplete="off" disabled></label>
                 <button type="button" id="selectAllModels" disabled>Select all</button>
