@@ -14,7 +14,7 @@ function call(port, path, options = {}) {
     const req = request({ host: proxy, port, path, ...options }, async response => {
       const chunks = [];
       for await (const chunk of response) chunks.push(chunk);
-      resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString() });
+      resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString() });
     });
     req.on('error', reject);
     req.end(options.body);
@@ -61,8 +61,10 @@ test('tailscale guard protects static and API routes but leaves probes and metri
   assert.equal((await call(port, '/metrics')).status, 200);
   assert.equal((await call(port, '/')).status, 403);
   const headers = { 'X-Forwarded-For': '100.64.0.5', Host: 'bench.example' };
-  assert.equal((await call(port, '/', { headers })).status, 200);
+  const page = await call(port, '/', { headers });
+  assert.equal(page.status, 200);
   assert.equal((await call(port, '/api/config', { headers })).status, 200);
+  assert.equal(page.headers['referrer-policy'], 'same-origin');
 });
 
 test('tailscale guard rejects missing or ambiguous proxy metadata', async t => {
@@ -77,6 +79,7 @@ test('tailscale guard rejects missing or ambiguous proxy metadata', async t => {
   const { port } = await server.listen();
   assert.equal((await call(port, '/')).status, 403);
   assert.equal((await call(port, '/', { headers: { 'X-Forwarded-For': '100.64.0.5, 100.64.0.6', Host: 'bench.example' } })).status, 403);
+  assert.equal((await call(port, '/api/config', { method: 'POST', headers: { ...{ 'X-Forwarded-For': '100.64.0.5', Host: 'bench.example', Origin: 'null', 'Content-Type': 'application/json' }, }, body: '{}' })).status, 403);
 });
 
 test('partial tailscale settings fail closed at startup', async () => {
