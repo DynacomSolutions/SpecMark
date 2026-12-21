@@ -1,6 +1,6 @@
 import {
-  checkSummary, duration, firstPassClean, formatNumber, isActive, laneScore, money,
-  costText, rankedLanes, resourceRows, runTotals, sumIfKnown, timeline, wallMs,
+  checkSummary, costText, duration, firstPassClean, formatNumber, isActive, modeLabel, money,
+  rankedLanes, ratingLabels, resourceRows, runTotals, sumIfKnown, timeline, wallMs,
 } from './runs.js';
 import { providerLogo } from './logos.js';
 import { questionContext, timingText } from './questions.js';
@@ -121,7 +121,8 @@ function buildActivity(activity, run, editor, answer, busy) {
     entry.dataset.entry = String(item.sequence ?? item.type);
     entry.dataset.type = item.type;
     entry.open = item.icon === 'error' || Boolean(item.image);
-    if (item.text && item.type !== 'agent.completed') entry.append(element('p', 'event-text', item.text));
+    if (item.text) entry.append(item.type === 'agent.completed'
+      ? renderAnswer(item.text) : element('p', 'event-text', item.text));
     if (item.image) {
       const image = element('img', 'attachment');
       image.src = item.image;
@@ -167,7 +168,9 @@ function copyResponse(text, answer, announce) {
 
 function evidenceFor(run, lane, reviews) {
   const { checks = [], manualChecks = [], dimensions = {}, score, scoreBasis, efficiencyBasis, gatePassed } = lane.evaluation || {};
-  const details = disclosure('shield', checkSummary(lane.evaluation));
+  const checksLabel = checkSummary(lane.evaluation);
+  const details = disclosure('shield', 'Checks and review history',
+    checksLabel !== '—' && element('span', 'subtle', checksLabel));
   details.className = 'evidence';
   details.dataset.entry = 'evidence';
   const results = element('ul', 'checks');
@@ -196,6 +199,7 @@ function evidenceFor(run, lane, reviews) {
     'quality-coverage-cost-latency': 'Quality, coverage, cost and latency',
     'quality-coverage': 'Quality and coverage',
     manual: 'Human review',
+    objective: 'Automatic product checks',
   };
   if (scoreLabels[scoreBasis]) details.append(element('p', 'subtle', scoreLabels[scoreBasis]));
   if (efficiencyBasis === 'cost-latency') details.append(element('p', 'subtle', 'Efficiency uses cost and latency.'));
@@ -207,6 +211,11 @@ function evidenceFor(run, lane, reviews) {
     breakdown.append(element('dt', '', 'Automatic score'), element('dd', '', formatNumber(score)));
     details.append(breakdown);
   }
+  if (lane.reviewSummary) {
+    const { reviewerCount, spread } = lane.reviewSummary;
+    details.append(element('p', 'subtle',
+      `${reviewerCount} reviewer${reviewerCount === 1 ? '' : 's'} · score spread ${formatNumber(spread)}`));
+  }
   const criteria = run.scenario?.reviewCriteria ?? run.scenario?.criteria ?? [];
   const criterionLabels = new Map(criteria.map(item => [item.id, item.label ?? item.id]));
   for (const review of reviews) {
@@ -214,15 +223,16 @@ function evidenceFor(run, lane, reviews) {
     details.append(element('div', 'review-entry',
       element('strong', '', `${review.reviewer} · ${formatNumber(review.previousScore)} → ${formatNumber(review.score)}`),
       element('p', '', review.reason),
-      review.ratings && element('ul', 'review-ratings', Object.entries(review.ratings).map(([id, value]) =>
+      review.ratings && element('ul', 'review-ratings', ...Object.entries(review.ratings).map(([id, value]) =>
         element('li', '', element('strong', '', `${criterionLabels.get(id) ?? id} · ${value}/5`),
           review.notes?.[id] && element('span', 'subtle', review.notes[id])))),
-      element('time', 'subtle', time)));
+      element('time', 'subtle', time),
+      typeof review.blind === 'boolean' && element('small', 'subtle', review.blind ? 'Blind review' : 'Inline review')));
   }
   return details;
 }
 
-function buildLane(run, lane, model, announce, editor, answer, busy, review) {
+function buildLane(run, lane, model, announce, editor, answer, busy) {
   const heading = element('h3', '', modelName(model));
   const article = element('article', 'lane');
   article.dataset.lane = lane.modelId;
@@ -234,81 +244,97 @@ function buildLane(run, lane, model, announce, editor, answer, busy, review) {
   if (run.id) {
     body.tabIndex = 0;
     body.setAttribute('role', 'region');
-    body.setAttribute('aria-label', `${model.label ?? model.id} response and checks`);
+    body.setAttribute('aria-label', `${model.label ?? model.id} transcript`);
   }
   const hasStream = activity.some(item => item.type === 'output.delta' || item.type === 'agent.completed');
-  if (lane.status === 'running' && !hasStream && !activity.some(item => item.question)) {
+  const completed = lane.status === 'completed';
+  if (lane.output?.trim() && (completed || !hasStream)) {
+    const response = renderAnswer(lane.output);
+    const title = completed ? 'Final response' : 'Partial response';
+    body.append(element('h4', 'response-heading', icon('message'), element('span', '', title),
+      copyResponse(lane.output, response, announce)), response);
+  } else if (completed) {
+    body.append(element('p', 'subtle', 'No text returned.'));
+  } else if (lane.status === 'running' && !hasStream && !activity.some(item => item.question)) {
     body.append(element('p', 'pending', 'Waiting for output…'));
   }
-  const { inputTokens, outputTokens, latencyMs } = lane.metrics || {};
-  const tokens = formatNumber(sumIfKnown([inputTokens, outputTokens]));
-  const footer = element('div', 'lane-footer');
-  const timing = timingText({ activeMs: lane.activeMs, humanWaitMs: lane.humanWaitMs });
-  const wall = wallMs(lane);
-  if (lane.evaluation) {
-    footer.append(evidenceFor(run, lane, (run.reviews || []).filter(item => item.modelId === lane.modelId)));
-  }
-  footer.append(element('div', 'metrics',
-    metric('usage', `${tokens} tokens`, 'Input and output'),
-    Number.isFinite(latencyMs) && metric('clock', `Latency ${duration(latencyMs)}`, 'Model latency'),
-    timing && element('span', 'metric subtle', timing)));
-  const { models = [], failedStep, attempts = [] } = lane.metrics || {};
-  const directEffort = lane.metrics?.appliedEffort ?? lane.metrics?.effectiveSettings?.effort;
-  const responseModel = lane.metrics?.responseModel;
-  const appliedMode = lane.metrics?.appliedMode ?? lane.metrics?.effectiveSettings?.mode;
-  const failureKind = lane.metrics?.failureKind ?? lane.metrics?.failedStep?.failureKind;
-  const retryable = lane.metrics?.retryable ?? lane.metrics?.failedStep?.retryable;
-  if (responseModel || directEffort || appliedMode || lane.metrics?.costBasis || failureKind || typeof retryable === 'boolean') {
-    const details = disclosure('model', 'Call details');
-    details.dataset.entry = 'call-details';
-    details.append(element('p', 'subtle', [responseModel && `Response model ${responseModel}`,
-      directEffort && `Applied effort ${directEffort}`,
-      appliedMode && `Applied mode ${appliedMode}`,
-      lane.metrics?.costBasis && `Cost basis ${lane.metrics.costBasis}`,
-      failureKind && `Failure ${failureKind}`,
-      typeof retryable === 'boolean' && (retryable ? 'Retryable' : 'Not retryable')].filter(Boolean).join(' · ')));
-    footer.append(details);
-  }
-  if (models.length > 1 || failedStep) {
-    const steps = disclosure('branch', 'Route steps');
-    steps.dataset.entry = 'steps';
-    for (const step of models) steps.append(stepEffect(step));
-    if (failedStep) steps.append(stepEffect(failedStep, true));
-    footer.append(steps);
-  }
-  if (attempts.length) {
-    const details = disclosure('activity', 'Attempts');
-    details.dataset.entry = 'attempts';
-    for (const attempt of attempts) details.append(stepEffect(attempt));
-    footer.append(details);
-  }
-  const terminal = ['completed', 'partial', 'failed', 'cancelled'].includes(lane.status);
-  const reviewSummary = element('details', 'review-summary');
-  reviewSummary.dataset.entry = 'review-summary';
-  reviewSummary.open = terminal;
-  reviewSummary.append(element('summary', '', icon('sparkles'), element('span', '', terminal ? 'Review summary' : 'Final output'),
-    icon('chevron'), stateLabel(lane.status)));
-  const product = lane.output ? finalProduct(run, lane, model) : null;
-  if (product instanceof Node) reviewSummary.append(element('div', 'final-product', product));
-  if (lane.output) {
-    const finalAnswer = product instanceof Node ? null : renderAnswer(lane.output);
-    const copy = finalAnswer ? copyResponse(lane.output, finalAnswer, announce) : null;
-    const title = lane.status === 'completed' ? 'Final response' : 'Partial response';
-    reviewSummary.append(element('h4', 'response-heading', icon('message'), element('span', '', title), copy), finalAnswer);
-    if (!isActive(run)) reviewSummary.append(element('div', 'answer-review',
-      action('Score final product', 'edit', () => review([{ modelId: lane.modelId, output: lane.output }]))));
-  } else if (terminal) {
-    reviewSummary.append(element('p', 'subtle', 'No text returned.'));
-  }
-  if (run.id) reviewSummary.append(element('div', 'metrics',
-    metric('clock', `Wall ${duration(wall)}`, 'Lane wall time'),
-    metric('cost', costText(lane.metrics), 'Model spend')));
-  reviewSummary.append(footer);
-  article.append(body, reviewSummary);
+  article.append(body);
   return article;
 }
 
-function stepEffect(step, failed = false) {
+function settingsLabels(run, metrics) {
+  // A direct lane's final totals keep provider settings on its only step.
+  const provenance = metrics.models?.length === 1 && !metrics.failedStep
+    ? { ...metrics.models[0], ...metrics } : metrics;
+  const settings = provenance.effectiveSettings ?? {};
+  const effort = provenance.appliedEffort ?? settings.effort;
+  const serviceTier = provenance.requestedServiceTier ?? settings.serviceTier;
+  const speed = provenance.requestedSpeed ?? settings.speed;
+  const { responseServiceTier, responseSpeed } = provenance;
+  const mode = serviceTier || speed
+    ? provenance.requestedMode ?? settings.requestedMode ?? provenance.appliedMode ?? settings.mode
+    : provenance.appliedMode ?? settings.mode;
+  const prefix = run.example ? 'Recorded' : 'Applied';
+  const modePrefix = !run.example && (serviceTier || speed) ? 'Requested' : prefix;
+  const fallback = run.example ? 'default (unconfirmed)' : 'unconfirmed';
+  const responsePrefix = run.example ? 'Recorded response' : 'Provider-reported';
+  return [
+    `${prefix} effort: ${effort ?? fallback}`,
+    `${modePrefix} mode: ${modeLabel(mode) ?? fallback}`,
+    ...(serviceTier ? [`Requested service tier: ${serviceTier}`] : []),
+    ...(serviceTier || responseServiceTier
+      ? [`${responsePrefix} service tier: ${responseServiceTier ?? 'unconfirmed'}`] : []),
+    ...(speed ? [`Requested speed: ${speed}`] : []),
+    ...(speed || responseSpeed ? [`${responsePrefix} speed: ${responseSpeed ?? 'unconfirmed'}`] : []),
+  ];
+}
+
+function laneDetails(run, lane) {
+  const metrics = lane.metrics ?? {};
+  const { inputTokens, outputTokens, latencyMs, ttftMs, models = [], failedStep, attempts = [] } = metrics;
+  const timing = timingText({ activeMs: lane.activeMs, humanWaitMs: lane.humanWaitMs });
+  const details = disclosure('usage', 'Usage and cost');
+  details.dataset.entry = 'usage';
+  details.append(element('div', 'metrics',
+    metric('clock', `Wall ${duration(wallMs(lane))}`, 'Lane wall time'),
+    timing && element('span', 'metric', timing),
+    metric('clock', `Latency ${duration(latencyMs)}`, 'Model latency'),
+    metric('clock', `First token ${duration(ttftMs)}`, 'Time to first token'),
+    metric('usage', `${formatNumber(inputTokens)} input tokens`, 'Input tokens'),
+    metric('usage', `${formatNumber(outputTokens)} output tokens`, 'Output tokens'),
+    metric('cost', costText(metrics), 'Model spend')));
+  details.append(element('p', 'subtle', [
+    ...settingsLabels(run, metrics),
+    metrics.responseModel && `Response model ${metrics.responseModel}`,
+    metrics.costBasis ? `Cost basis: ${metrics.costBasis.replaceAll('_', ' ')}` : 'Cost basis: unknown',
+    (metrics.failureKind ?? failedStep?.failureKind) && `Failure ${metrics.failureKind ?? failedStep.failureKind}`,
+    ...retryability(metrics.retryable ?? failedStep?.retryable),
+  ].filter(Boolean).join(' · ')));
+
+  const content = element('div', 'result-evidence', details);
+  if (models.length > 1 || failedStep) {
+    const steps = disclosure('branch', 'Route steps');
+    steps.dataset.entry = 'steps';
+    for (const step of models) steps.append(stepEffect(run, step));
+    if (failedStep) steps.append(stepEffect(run, failedStep, true));
+    content.append(steps);
+  }
+  if (attempts.length) {
+    const details = disclosure('activity', 'Attempts', element('span', 'subtle', formatNumber(attempts.length)));
+    details.dataset.entry = 'attempts';
+    for (const attempt of attempts) details.append(stepEffect(run, attempt));
+    content.append(details);
+  }
+  const reviews = (run.reviews ?? []).filter(item => item.modelId === lane.modelId);
+  if (lane.evaluation || reviews.length) content.prepend(evidenceFor(run, lane, reviews));
+  return content;
+}
+
+function retryability(retryable) {
+  return typeof retryable === 'boolean' ? [retryable ? 'Retryable' : 'Not retryable'] : [];
+}
+
+function stepEffect(run, step, failed = false) {
   const settings = step.effectiveSettings ?? {};
   const outcome = { completed: 'Complete', failed: 'Failed', question: 'Asked a question' };
   return element('div', 'review-entry',
@@ -322,10 +348,9 @@ function stepEffect(step, failed = false) {
       Number.isFinite(step.inputTokens) && `${formatNumber(step.inputTokens)} input tokens`,
       Number.isFinite(step.outputTokens) && `${formatNumber(step.outputTokens)} output tokens`,
       step.responseModel && `Response model ${step.responseModel}`,
-      step.appliedEffort && `Applied effort ${step.appliedEffort}`,
+      ...settingsLabels(run, step),
       step.failureKind && `Failure ${step.failureKind}`,
-      typeof step.retryable === 'boolean' && (step.retryable ? 'Retryable' : 'Not retryable'),
-      typeof settings.effort === 'string' && `Effort ${settings.effort}`,
+      ...retryability(step.retryable),
       Number.isFinite(settings.maxTokens) && `Output limit ${formatNumber(settings.maxTokens)}`,
       Number.isFinite(settings.temperature) && `Temperature ${formatNumber(settings.temperature)}`,
       typeof settings.stream === 'boolean' && (settings.stream ? 'Streaming' : 'Buffered'),
@@ -342,6 +367,7 @@ function resourcePanel(resources) {
   const details = disclosure('activity', 'Runner resources', element('span', 'subtle',
     `${formatNumber(resources.samples?.length ?? 0)} samples`));
   details.className = 'resources';
+  details.dataset.entry = 'resources';
   details.append(element('p', 'subtle', 'These totals can include other activity in the same environment. They do not measure provider hardware.'));
   const data = element('dl', 'resource-grid');
   for (const [label, value, provenance] of resourceRows(resources)) {
@@ -354,67 +380,341 @@ function resourcePanel(resources) {
   return details;
 }
 
-function benchmark(run, modelFor, review, lanes) {
+const summaryStates = new WeakMap();
+
+function reviewControl(node, key) {
+  node.dataset.reviewControl = key;
+  return node;
+}
+
+function rememberDisclosures(root, expanded) {
+  for (const details of root.querySelectorAll('details[data-entry]')) {
+    expanded.set(details.dataset.entry, details.open);
+  }
+}
+
+function restoreDisclosures(root, expanded) {
+  for (const details of root.querySelectorAll('details[data-entry]')) {
+    if (expanded.has(details.dataset.entry)) details.open = expanded.get(details.dataset.entry);
+  }
+}
+
+function inlineReview(run, lane, criteria, state, draft, saveReview) {
+  const form = element('form', 'inline-review');
+  const progress = element('span', 'subtle review-progress');
+  const error = element('p', 'review-error');
+  error.setAttribute('role', 'alert');
+  const status = element('p', 'subtle review-status');
+  status.setAttribute('role', 'status');
+  const submit = reviewControl(element('button', 'primary', icon('check'), 'Save review'), 'save');
+  submit.type = 'submit';
+  const alias = reviewControl(element('input'), 'alias');
+  Object.assign(alias, {
+    name: 'reviewer', value: draft.alias, required: true,
+    autocomplete: 'off', placeholder: 'Name or alias',
+  });
+  const refresh = () => {
+    progress.textContent = `${draft.ratings.size} of ${criteria.length}`;
+    error.textContent = draft.error;
+    status.textContent = draft.status;
+    submit.setAttribute('aria-disabled', String(state.saving));
+  };
+  state.refreshForm = refresh;
+  const edited = () => {
+    draft.error = draft.status = '';
+    refresh();
+  };
+  alias.addEventListener('input', () => {
+    draft.alias = alias.value;
+    alias.setCustomValidity('');
+    edited();
+  });
+  form.append(element('header', 'review-heading', element('h3', '', 'Your score'), progress),
+    element('p', 'subtle rating-guide', '1 Poor · 5 Excellent'));
+
+  for (const criterion of criteria) {
+    const { id, description, label = id } = criterion;
+    const group = element('fieldset', 'criterion-review');
+    group.append(element('legend', 'sr-only', label));
+    const name = element('span', 'criterion-name', label);
+    name.setAttribute('aria-hidden', 'true');
+    const choices = element('div', 'rating-field');
+    for (const [index, rating] of ratingLabels.entries()) {
+      const value = index + 1;
+      const radio = reviewControl(element('input', 'sr-only'), `rating:${id}:${value}`);
+      Object.assign(radio, {
+        type: 'radio', name: `rating:${id}`, value: String(value), required: true,
+        checked: draft.ratings.get(id) === value,
+      });
+      radio.setAttribute('aria-label', `${value} · ${rating}`);
+      radio.addEventListener('change', () => {
+        draft.ratings.set(id, value);
+        edited();
+      });
+      const option = element('label', 'rating-option', radio, element('span', '', String(value)));
+      option.title = `${value} · ${rating}`;
+      choices.append(option);
+    }
+    const textarea = reviewControl(element('textarea'), `note:${id}`);
+    Object.assign(textarea, { rows: 2, value: draft.notes.get(id) ?? '', placeholder: 'Optional note' });
+    textarea.setAttribute('aria-label', `Note for ${label}`);
+    textarea.addEventListener('input', () => {
+      draft.notes.set(id, textarea.value);
+      edited();
+    });
+    const note = element('details', 'criterion-note',
+      reviewControl(element('summary', '', icon('edit'), 'Note'), `note-toggle:${id}`), textarea);
+    note.dataset.entry = `note:${id}`;
+    note.querySelector('summary').setAttribute('aria-label', `Note for ${label}`);
+    const guidance = description && element('p', 'subtle criterion-description', description);
+    if (guidance) {
+      guidance.id = `rating-description-${encodeURIComponent(id.toWellFormed())}`;
+      group.setAttribute('aria-describedby', guidance.id);
+    }
+    group.append(name, choices, guidance, note);
+    form.append(group);
+  }
+  form.append(element('label', 'field reviewer-alias', 'Reviewer alias', alias),
+    error, status, element('div', 'review-actions', submit));
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (state.saving) return;
+    const reviewer = alias.value.trim();
+    if (!reviewer) {
+      alias.setCustomValidity('Enter a reviewer alias.');
+      alias.reportValidity();
+      return;
+    }
+    if (criteria.some(({ id }) => !draft.ratings.has(id))) return;
+    const ratings = Object.fromEntries(draft.ratings);
+    const notes = Object.fromEntries([...draft.notes].map(([id, value]) => [id, value.trim()]).filter(([, note]) => note));
+    state.saving = true;
+    draft.error = draft.status = '';
+    refresh();
+    try {
+      await saveReview(run, { modelId: lane.modelId, reviewer, ratings, ...(Object.keys(notes).length && { notes }), blind: false });
+      draft.status = 'Review saved.';
+    } catch (error) {
+      draft.error = error instanceof Error ? error.message : 'Could not save the review.';
+    } finally {
+      state.saving = false;
+      state.refreshForm?.();
+    }
+  });
+  refresh();
+  return form;
+}
+
+function activeTime(lane) {
+  if (Number.isFinite(lane.activeMs)) return duration(lane.activeMs);
+  const wall = wallMs(lane);
+  return Number.isFinite(wall) ? `${duration(wall)} wall` : duration(wall);
+}
+
+function compactCost(metrics) {
+  if (Number.isFinite(metrics?.costUsd)) return money(metrics.costUsd);
+  if (Number.isFinite(metrics?.knownCostUsd)) return `${money(metrics.knownCostUsd)} known`;
+  return formatNumber(null);
+}
+
+function benchmark(run, modelFor, review, saveReview, state) {
+  const rows = rankedLanes(run);
+  if (!rows.some(lane => lane.modelId === state.selectedId)) {
+    state.selectedId = rows.find(lane => lane.output?.trim())?.modelId ?? rows[0]?.modelId;
+  }
   const { wall, tokens, costUsd, knownCostUsd, costBasis, partialSpend, costPerCleanPass, firstPassCleanCount, firstPassUnknownCount } = runTotals(run);
-  const title = element('h2', '', icon('chart'), 'Benchmark');
-  const totals = element('div', 'metrics', metric('clock', wall, 'Wall time'),
-    metric('usage', `${tokens} tokens`, 'Total tokens'), metric('cost', partialSpend
-      ? costText({ knownCostUsd, costBasis }) : costText({ costUsd, costBasis }),
-      partialSpend ? 'Known spend subtotal' : costBasis === 'tariff_estimate' ? 'Estimated model cost from tariff' : 'Model cost'),
+  const totals = disclosure('usage', 'Run totals');
+  totals.dataset.entry = 'run-totals';
+  totals.append(element('div', 'metrics',
+    metric('clock', wall, 'Wall time'),
+    metric('usage', `${tokens} tokens`, 'Total tokens'),
+    metric('cost', costText({ costUsd, knownCostUsd, costBasis }), partialSpend ? 'Known spend subtotal' : 'Model cost'),
     metric('check', `${firstPassCleanCount} clean`, 'First pass clean answers'),
-    Number.isFinite(costPerCleanPass) ? metric('cost', money(costPerCleanPass), 'Cost per clean first pass') : null);
-  if (firstPassUnknownCount) totals.append(element('small', 'subtle', `${firstPassUnknownCount} first-pass result${firstPassUnknownCount === 1 ? '' : 's'} unknown`));
-  const content = document.createDocumentFragment();
-  const answers = reviewableAnswers(run);
-  const startReview = answers.length ? action('Score final products', 'edit', () => review(answers)) : null;
-  content.append(element('div', 'answer-review', startReview ?? element('p', 'subtle', 'No usable answer to review.')));
-  content.append(element('div', 'benchmark-heading', title, totals));
-  const table = element('table', '');
+    Number.isFinite(costPerCleanPass) && metric('cost', money(costPerCleanPass), 'Cost per clean first pass'),
+    firstPassUnknownCount > 0 && element('small', 'subtle',
+      `${firstPassUnknownCount} first-pass result${firstPassUnknownCount === 1 ? '' : 's'} unknown`)));
+  const summary = disclosure('chart', 'Summary', element('span', 'subtle summary-spend',
+    partialSpend ? `${money(knownCostUsd)} known spend` : Number.isFinite(costUsd) && `${money(costUsd)} total`));
+  summary.className = 'review-summary';
+  summary.open = state.open;
+  reviewControl(summary.querySelector('summary'), 'summary');
+  const product = element('section', 'final-product-panel');
+  const assessor = element('section', 'review-panel');
+  const evidence = element('div', 'selected-evidence');
+  const liveStatus = element('span', 'sr-only');
+  liveStatus.setAttribute('role', 'status');
+  const table = element('table', 'benchmark-table');
   table.setAttribute('aria-label', run.example ? 'Simulated benchmark scores' : 'Benchmark scores');
   const head = element('tr', '');
-  for (const label of ['Model', 'Score / 100', 'Checks', 'Input tokens', 'Output tokens', 'Cost', 'First token', 'Latency']) {
+  for (const label of ['Model', 'Active / wall', 'Tokens', 'Cost', 'Auto /100', 'Reviewer /100']) {
     const column = element('th', '', label);
     column.scope = 'col';
     head.append(column);
   }
   const tbody = element('tbody', '');
-  for (const lane of rankedLanes(run)) {
-    const model = modelFor(lane.modelId);
-    const { inputTokens, outputTokens, latencyMs, ttftMs } = lane.metrics || {};
-    const value = laneScore(lane);
-    const score = element('td', 'score', formatNumber(value));
-    if (lane.reviewedScore != null) {
-      score.append(element('small', 'subtle', 'Manual'));
-      if (lane.reviewSummary) score.append(element('small', 'subtle',
-        `${lane.reviewSummary.reviewerCount} reviewer${lane.reviewSummary.reviewerCount === 1 ? '' : 's'} · spread ${formatNumber(lane.reviewSummary.spread)}`));
-    }
-    else if (lane.evaluation?.scoreBasis === 'quality-coverage') score.append(element('small', 'subtle', 'Provisional'));
-    if (lane.evaluation?.gatePassed === false) score.append(element('small', 'subtle', 'Gate failed'));
-    const checks = lane.evaluation ? action(checkSummary(lane.evaluation), 'shield', () => {
-      const evidence = [...lanes.children].find(item => item.dataset.lane === lane.modelId)?.querySelector('.evidence');
-      if (evidence) {
-        evidence.open = true;
-        evidence.querySelector('summary').focus({ preventScroll: true });
-        evidence.scrollIntoView({ block: 'nearest', inline: 'center' });
-      }
-    }) : stateLabel(lane.status);
-    tbody.append(element('tr', '', element('td', '', modelName(model)), score, element('td', '', checks),
-      ...[formatNumber(inputTokens), formatNumber(outputTokens), costText(lane.metrics), duration(ttftMs), duration(latencyMs)]
-        .map(value => element('td', '', value))));
-  }
-  table.append(element('thead', '', head), tbody);
-  const scroller = element('div', 'table-scroll', table);
+  const scroller = reviewControl(element('div', 'table-scroll', table), 'comparison');
   scroller.tabIndex = 0;
   scroller.setAttribute('role', 'region');
   scroller.setAttribute('aria-label', 'Score comparison');
-  content.append(scroller);
-  if (run.resources) content.append(resourcePanel(run.resources));
-  return content;
+
+  function showSelection() {
+    const lane = rows.find(item => item.modelId === state.selectedId);
+    if (!lane) return;
+    const model = modelFor(lane.modelId);
+    const response = finalProduct(run, lane) ?? (lane.output?.trim()
+      ? renderAnswer(lane.output) : element('p', 'subtle', 'No text returned.'));
+    const source = response.querySelector('.product-source');
+    if (source) {
+      source.dataset.entry = 'product-source';
+      reviewControl(source.querySelector('summary'), 'product-source');
+    }
+    product.replaceChildren(element('h3', '', 'Final product'),
+      element('p', 'product-model', modelName(model)), response);
+    evidence.replaceChildren(laneDetails(run, lane));
+    for (const details of evidence.querySelectorAll('details')) {
+      reviewControl(details.querySelector('summary'), details.dataset.entry);
+    }
+    const criteria = run.scenario?.reviewCriteria ?? [];
+    state.refreshForm = null;
+    if (saveReview && criteria.length && lane.status === 'completed' && lane.output?.trim()) {
+      assessor.replaceChildren(inlineReview(run, lane, criteria, state, modelDraft(state, lane.modelId), saveReview));
+    } else {
+      assessor.replaceChildren();
+    }
+    assessor.hidden = !assessor.childElementCount;
+    const { expanded } = modelDraft(state, lane.modelId);
+    for (const panel of [product, evidence, assessor]) restoreDisclosures(panel, expanded);
+    for (const button of tbody.querySelectorAll('button[data-model-id]')) {
+      const chosen = button.dataset.modelId === lane.modelId;
+      button.setAttribute('aria-pressed', String(chosen));
+      button.closest('tr').classList.toggle('selected', chosen);
+    }
+  }
+
+  for (const lane of rows) {
+    const model = modelFor(lane.modelId);
+    const metrics = lane.metrics ?? {};
+    const pick = reviewControl(element('button', 'benchmark-model', modelName(model)), `model:${lane.modelId}`);
+    pick.dataset.modelId = lane.modelId;
+    pick.type = 'button';
+    const modelCell = element('th', '', pick);
+    modelCell.scope = 'row';
+    const auto = element('td', 'score auto-score', formatNumber(lane.evaluation?.score));
+    const reviewer = element('td', 'score reviewer-score', formatNumber(lane.reviewedScore));
+    const row = element('tr', '', modelCell,
+      element('td', '', activeTime(lane)),
+      element('td', '', formatNumber(sumIfKnown([metrics.inputTokens, metrics.outputTokens]))),
+      element('td', '', compactCost(metrics)), auto, reviewer);
+    row.addEventListener('click', () => {
+      if (state.selectedId === lane.modelId) return;
+      const { expanded } = modelDraft(state, state.selectedId);
+      for (const panel of [product, evidence, assessor]) rememberDisclosures(panel, expanded);
+      state.selectedId = lane.modelId;
+      showSelection();
+      liveStatus.textContent = `Showing final product for ${model.label ?? model.id}.`;
+    });
+    tbody.append(row);
+  }
+  table.append(element('thead', '', head), tbody);
+  showSelection();
+
+  const answers = reviewableAnswers(run);
+  const blind = answers.length && action('Start blind review', 'edit', () => review(answers));
+  if (blind) reviewControl(blind, 'blind-review');
+  const comparison = element('section', 'benchmark-comparison',
+    element('div', 'benchmark-heading', element('h3', '', 'Benchmark')),
+    rows.length ? scroller : element('p', 'subtle', 'No model results.'),
+    run.example && element('p', 'subtle benchmark-note', run.scenario?.reviewCriteria?.length
+      ? 'Auto scores use sample product data. The displayed concepts, usage and prices are illustrative.'
+      : 'Simulated usage and rates.'),
+    evidence, totals, run.resources && resourcePanel(run.resources),
+    blind && element('div', 'answer-review', blind));
+  const content = element('div', 'review-workspace', comparison, product, assessor, liveStatus);
+  if (!rows.length) product.hidden = assessor.hidden = true;
+  summary.append(content);
+  return summary;
 }
 
-export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review, announce, editor, answer, busy }) {
+function modelDraft(state, id) {
+  if (!state.drafts.has(id)) {
+    state.drafts.set(id, { alias: '', ratings: new Map(), notes: new Map(), expanded: new Map(), error: '', status: '' });
+  }
+  return state.drafts.get(id);
+}
+
+function preserveChatScroll(summary, lanes, state) {
+  const toggle = summary.querySelector('summary');
+  let positions;
+  toggle.addEventListener('click', () => {
+    positions = [...lanes.querySelectorAll('.transcript')].map(transcript => transcript.scrollTop);
+  });
+  summary.addEventListener('toggle', () => {
+    if (!positions) return;
+    const transcripts = [...lanes.querySelectorAll('.transcript')];
+    if (summary.open) {
+      for (const [index, transcript] of transcripts.entries()) {
+        const saved = state.chatScroll?.[index];
+        if (saved && positions[index] === saved.collapsed) transcript.scrollTop = saved.open;
+      }
+      state.chatScroll = null;
+    } else {
+      state.chatScroll = transcripts.map((transcript, index) => ({
+        open: positions[index], collapsed: transcript.scrollTop,
+      }));
+    }
+    positions = null;
+  });
+}
+
+function showBenchmark(panel, run, modelFor, review, saveReview, lanes) {
+  const state = summaryStates.get(panel);
+  const previous = panel.querySelector('.review-summary');
+  panel.hidden = !run || isActive(run);
+  if (panel.hidden) {
+    panel.replaceChildren();
+    summaryStates.delete(panel);
+    return;
+  }
+  const sameRun = state?.runId === run.id;
+  const current = sameRun ? state : { runId: run.id, open: true, drafts: new Map(), saving: false, expanded: new Map() };
+  summaryStates.set(panel, current);
+  const active = sameRun && panel.contains(document.activeElement) ? document.activeElement : null;
+  const control = active?.dataset.reviewControl;
+  const scroll = sameRun && previous ? previous.querySelector('.table-scroll')?.scrollLeft ?? 0 : 0;
+  if (sameRun && previous) {
+    current.open = previous.open;
+    const { expanded } = modelDraft(current, current.selectedId);
+    for (const root of previous.querySelectorAll('.final-product-panel, .selected-evidence, .review-panel')) {
+      rememberDisclosures(root, expanded);
+    }
+    for (const details of previous.querySelectorAll('.benchmark-comparison > details[data-entry]')) {
+      current.expanded.set(details.dataset.entry, details.open);
+    }
+  }
+  const summary = benchmark(run, modelFor, review, saveReview, current);
+  preserveChatScroll(summary, lanes, current);
+  for (const details of summary.querySelectorAll('.benchmark-comparison > details[data-entry]')) {
+    if (current.expanded.has(details.dataset.entry)) details.open = current.expanded.get(details.dataset.entry);
+  }
+  panel.replaceChildren(summary);
+  const scroller = summary.querySelector('.table-scroll');
+  if (scroller) scroller.scrollLeft = scroll;
+  if (control) {
+    const replacement = [...summary.querySelectorAll('[data-review-control]')]
+      .find(node => node.dataset.reviewControl === control);
+    replacement?.focus({ preventScroll: true });
+    if (active.selectionStart != null) replacement?.setSelectionRange?.(active.selectionStart, active.selectionEnd);
+  }
+}
+
+export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review, saveReview, announce, editor, answer, busy }) {
   const snapshot = run || { lanes: selected.map(modelId => ({ modelId, status: 'ready' })) };
   const sameRun = run && lanes.dataset.run === run.id;
+  if (sameRun && !isActive(run) && lanes.closest('main')?.hidden) {
+    showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes);
+    return;
+  }
   const questionFocus = sameRun ? editor.capture(lanes) : null;
   editor.sync(run);
   const previous = new Map([...lanes.children].map(node => [node.dataset.lane, node]));
@@ -423,7 +723,7 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   let focus;
   for (const lane of snapshot.lanes) {
     const model = modelFor(lane.modelId);
-    const node = buildLane(snapshot, lane, model, announce, editor, answer, busy, review);
+    const node = buildLane(snapshot, lane, model, announce, editor, answer, busy);
     const old = previous.get(lane.modelId);
     if (sameRun && old) {
       const previousTranscript = old.querySelector('.transcript');
@@ -447,18 +747,15 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
     for (const lane of fragment.children) {
       lane.querySelector('.transcript').append(element('p', 'subtle',
         'The transcript will appear here when the run starts.'));
-      lane.querySelector('.lane-footer').remove();
     }
   }
   if (!snapshot.lanes.length) fragment.append(element('p', 'empty', 'Select at least one available model.'));
   lanes.dataset.run = run?.id ?? '';
   const left = lanes.scrollLeft;
   lanes.replaceChildren(fragment);
+  showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes);
   lanes.scrollLeft = sameRun ? left : 0;
   for (const [transcript, top] of scrollPositions) transcript.scrollTop = top;
   focus?.focus({ preventScroll: true });
   editor.restore(lanes, questionFocus);
-  benchmarkPanel.hidden = !run || isActive(run);
-  if (benchmarkPanel.hidden) benchmarkPanel.replaceChildren();
-  else benchmarkPanel.replaceChildren(benchmark(run, modelFor, review, lanes));
 }

@@ -24,7 +24,7 @@ Use the same scenario version, prompt, UTC anchor and question mode for comparis
 
 Check gate results and first-pass status before comparing scores. Compare like score bases. The results table uses common quality and coverage within the same ranking tier when score bases differ. The [catalogue](benchmark-catalog.md) gives the check and scoring rules.
 
-Blind review presents completed answers in random order with model metadata, scores and usage hidden. Answer text remains visible and can contain self-identification. Reviewers rate each criterion from 1 to 5, enter a name or alias and give a reason. The saved automatic result and gate evidence remain available.
+Blind review presents completed answers in random order with model metadata, scores and usage hidden. Answer text remains visible and can contain self-identification. Reviewers enter a name or alias and rate each criterion from 1 to 5. They can add a separate note to each rating. For creative briefs, the Summary also offers a direct review of the visible final product. The review record indicates whether the model name was hidden. The saved automatic result and gate evidence remain available.
 
 ## Cost and telemetry
 

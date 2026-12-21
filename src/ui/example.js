@@ -1,12 +1,15 @@
 import { evaluateScenario, exampleOutput } from '../scenarios.js';
+import { creativeBriefs } from '../scenarios/creative-briefs.js';
+import { creativeBenchmarks } from '../scenarios/creative.js';
+import { effortChoices, modeChoices, modelSettings } from './setup.js';
 
 // Illustrative records for local playback. Nothing here is a provider measurement or price.
 export const examples = [
-  { id: 'opus', label: 'Claude Opus 5.5', provider: 'Anthropic', efforts: ['low', 'medium', 'high', 'max'] },
-  { id: 'astra', label: 'GPT-6 Astra', provider: 'OpenAI', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+  { id: 'opus', label: 'Claude Opus 5.5', provider: 'Anthropic', efforts: ['low', 'medium', 'high', 'max'], modes: ['fast', 'ultracode'] },
+  { id: 'astra', label: 'GPT-6 Astra', provider: 'OpenAI', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'], modes: ['fast'] },
   { id: 'helium', label: 'Gemini Helium', provider: 'Google', efforts: ['off', 'dynamic'] },
   { id: 'neon', label: 'Gemini Neon', provider: 'Google', efforts: ['low', 'medium', 'high'] },
-  { id: 'sonnet', label: 'Claude Sonnet 5.5', provider: 'Anthropic', efforts: ['low', 'medium', 'high'] },
+  { id: 'sonnet', label: 'Claude Sonnet 5.5', provider: 'Anthropic', efforts: ['low', 'medium', 'high'], modes: ['fast'] },
   { id: 'route', label: 'Sonnet → Opus', provider: 'Two steps', steps: ['sonnet', 'opus'] },
 ];
 
@@ -22,6 +25,66 @@ const samples = [
   { latencyMs: 3300, ttftMs: 410, inputTokens: 796, outputTokens: 302, costUsd: .0068 },
 ];
 
+const creativeReplayModules = new Map(creativeBenchmarks.map(module => [module.scenario.id, module]));
+
+function replayEvaluation(scenario, variant, output, metrics) {
+  const module = creativeReplayModules.get(scenario.id);
+  if (!module) return evaluateScenario(scenario, output, metrics);
+  const evaluation = module.evaluateExample(variant, scenario);
+  return {
+    ...evaluation,
+    checks: evaluation.checks.map(check => ({
+      ...check,
+      evidence: `Simulated replay evidence. ${check.evidence}`,
+    })),
+  };
+}
+
+const creativeQuestions = {
+  site: [
+    ['Where should the opening call to action lead?', 'Lead to the kit builder.'],
+    ['Which component should the explorer show first?', 'Show the recessed camera first.'],
+    ['Which kit should the builder select initially?', 'Start with the drone-only kit.'],
+    ['How should the page behave when reduced motion is enabled?', 'Show the same content with immediate transitions.'],
+  ],
+  promo: [
+    ['What should the opening lens reflect?', 'Show a lit coastal gate in the lens.'],
+    ['Which move should show what the drone can do?', 'Bank low over the water after launch.'],
+    ['What should the pack shot show?', 'Frame the drone, controller and goggles together.'],
+    ['Where should playback start after a replay?', 'Restart from the first lens shot.'],
+  ],
+  cinematic: [
+    ['Which landmark should establish the race direction?', 'Frame the stone arch along the racing line.'],
+    ['How close should the drones fly during the chase?', 'Keep a visible gap as they bank in formation.'],
+    ['Where should the camera cut during the pass?', 'Cut to the trailing pilot as both drones enter the arch.'],
+    ['How should the camera settle at the finish?', 'Hold a fixed wide view after the lead drone crosses.'],
+  ],
+  game: [
+    ['How should the course mark the next gate?', 'Light the next gate more brightly than the others.'],
+    ['Which touch controls should be available in flight?', 'Give the pilot separate steering and throttle controls.'],
+    ['How should a missed gate affect the run?', 'Return to the last gate.'],
+    ['Should a restart keep the best valid time?', 'Keep the best time and reset the current lap.'],
+  ],
+  models: [
+    ['Which airframe part should move separately during inspection?', 'Keep each rotor independent from its guard.'],
+    ['How should the kit accessories be presented?', 'Place the controller and goggles beside the airframe at the same scale.'],
+    ['Which lighting best reveals the difference between carbon and gloss?', 'Use a broad studio light with a narrow rim light.'],
+    ['What state should reset restore in the viewer?', 'Reassemble the model and restore the opening camera.'],
+  ],
+};
+
+function replayQuestion(scenario) {
+  const brief = creativeBriefs.find(item => item.id === scenario.id);
+  if (!brief) return [
+    'Should I use the time already specified in this scenario?',
+    'Use the time already specified in the scenario.',
+  ];
+  const selected = scenario.partIds?.length
+    ? brief.parts.findIndex((_, index) => scenario.partIds.includes(`AC-${brief.id.slice(3)}.${index + 1}`))
+    : -1;
+  return creativeQuestions[brief.type][selected < 0 ? (brief.type === 'game' ? 2 : 0) : selected];
+}
+
 function sortEvents(events) {
   events.sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
   return events.map((event, index) => ({ ...event, sequence: index + 1 }));
@@ -34,11 +97,18 @@ export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc, setti
     const index = examples.findIndex(model => model.id === modelId);
     const model = examples[index];
     const variant = index % samples.length;
-    const metrics = { ...samples[variant] };
+    const overrides = modelSettings(settings, modelId);
+    const effort = overrides.effort ?? settings.effort;
+    const mode = overrides.mode;
+    const effectiveSettings = {
+      ...(effortChoices(model).includes(effort) && { effort, requestedEffort: effort }),
+      ...(modeChoices(model).includes(mode) && { mode, requestedMode: mode }),
+    };
+    const metrics = { ...samples[variant], effectiveSettings };
     const tool = 'Read scenario criteria';
     const summary = scenario.criteria[variant % scenario.criteria.length].label;
     const output = exampleOutput(scenario.id, variant, scenario);
-    const evaluation = evaluateScenario(scenario, output, metrics);
+    const evaluation = replayEvaluation(scenario, variant, output, metrics);
     function emit(offset, type, payload) {
       events.push({ type, laneId: modelId, occurredAt: time(offset), ...payload });
     }
@@ -65,9 +135,10 @@ export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc, setti
     };
   });
   const laneId = modelIds[0];
-  const question = laneId && questionMode && {
+  const clarification = laneId && questionMode && replayQuestion(scenario);
+  const question = clarification && {
     id: 'sample-clarification', laneId, modelId: examples.find(model => model.id === laneId).steps?.[0] ?? laneId,
-    step: 1, text: 'Should I use the time already specified in this scenario?', scope: 'main',
+    step: 1, text: clarification[0], scope: 'main',
     askedAt: time(240), blocking: true,
   };
   if (question) {
@@ -76,7 +147,7 @@ export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc, setti
       type: questionMode === 'ask' ? 'question.asked' : 'question.auto_resolved' });
     if (questionMode === 'auto') {
       events.push({ ...fields, questionId, occurredAt, type: 'question.answered', source: 'auto',
-        answer: 'Use the time already specified in the scenario.' });
+        answer: clarification[1] });
     }
   }
   const sorted = sortEvents(events);
@@ -141,7 +212,8 @@ export function replayFrame(example, elapsedMs, cancel = false) {
   const status = cancel ? 'cancelled' : 'running';
   const lanes = example.lanes.map(lane => Date.parse(lane.finishedAt) <= cutoff
     && !(waiting && lane.modelId === question.laneId) ? lane
-    : { modelId: lane.modelId, status, startedAt: example.createdAt, output: '', metrics: {}, evaluation: null });
+    : { modelId: lane.modelId, status, startedAt: example.createdAt, output: '',
+      metrics: lane.metrics?.effectiveSettings ? { effectiveSettings: lane.metrics.effectiveSettings } : {}, evaluation: null });
   if (lanes.every(lane => lane.status === 'completed')) return example;
   if (cancel) {
     for (const lane of lanes.filter(lane => lane.status === 'cancelled')) {
@@ -174,30 +246,56 @@ export function saveExample(run) {
 }
 
 export function reviewExample(run, input) {
+  const fields = ['modelId', 'score', 'reason', 'reviewer', 'ratings', 'blind', 'notes'];
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some(key => !fields.includes(key))) throw new Error('Unknown review field.');
+  const rubric = Object.hasOwn(input, 'ratings');
+  if (typeof input.reviewer !== 'string' || !input.reviewer.trim()) throw new Error('Specify a reviewer.');
+  if ((!rubric || input.reason !== undefined) && (typeof input.reason !== 'string' || !input.reason.trim())) {
+    throw new Error('Supply a non-empty reason.');
+  }
   const lane = run.lanes.find(item => item.modelId === input.modelId);
   if (!lane) throw new Error('Unknown answer.');
   if (lane.status !== 'completed' || !lane.output?.trim() || ['queued', 'running'].includes(run.status)) {
     throw new Error('Only completed answers in a finished run can be reviewed.');
   }
   let score = input.score;
-  if (Object.hasOwn(input, 'ratings')) {
-    const ids = run.scenario.criteria.map(check => check.id);
+  let notes;
+  if (!rubric && (Object.hasOwn(input, 'blind') || Object.hasOwn(input, 'notes'))) {
+    throw new Error('Review type and criterion notes require criterion ratings.');
+  }
+  if (rubric) {
+    const criteria = run.scenario.reviewCriteria ?? run.scenario.criteria ?? [];
+    const ids = criteria.map(check => check.id);
     const ratings = input.ratings;
-    const valid = input.blind === true && !Object.hasOwn(input, 'score') && ratings
+    const valid = (input.blind === true || (input.blind === false && run.scenario.reviewCriteria?.length))
+      && !Object.hasOwn(input, 'score') && ratings && !Array.isArray(ratings)
       && Object.keys(ratings).length === ids.length && ids.length
       && ids.every(id => Object.hasOwn(ratings, id) && Number.isInteger(ratings[id]) && ratings[id] >= 1 && ratings[id] <= 5);
     if (!valid) throw new Error('Rate every criterion from 1 to 5.');
+    if (input.notes !== undefined) {
+      if (!input.notes || typeof input.notes !== 'object' || Array.isArray(input.notes)
+        || Object.keys(input.notes).some(id => !ids.includes(id))
+        || Object.values(input.notes).some(note => typeof note !== 'string' || !note.trim())) {
+        throw new Error('Criterion notes must be non-empty text keyed by reviewed criterion ID.');
+      }
+      notes = Object.fromEntries(Object.entries(input.notes).map(([id, note]) => [id, note.trim()]));
+    }
     score = ids.reduce((sum, id) => sum + ratings[id] - 1, 0) * 25 / ids.length;
   }
   if (!Number.isFinite(score) || score < 0 || score > 100) throw new Error('Enter a score from 0 to 100.');
   const review = {
-    ...input, score, previousScore: lane.reviewedScore ?? lane.evaluation?.score ?? null,
+    modelId: lane.modelId, reviewer: input.reviewer.trim(), score,
+    ...(input.reason !== undefined && { reason: input.reason.trim() }),
+    ...(rubric && { blind: input.blind, ratings: input.ratings }),
+    ...(notes && Object.keys(notes).length && { notes }),
+    previousScore: lane.reviewedScore ?? lane.evaluation?.score ?? null,
     occurredAt: new Date().toISOString(),
   };
   const reviews = [...(run.reviews ?? []), review];
   const byReviewer = new Map();
   for (const item of reviews) {
-    if (item.modelId === lane.modelId && item.blind === true && item.ratings) {
+    if (item.modelId === lane.modelId && typeof item.blind === 'boolean' && item.ratings) {
       byReviewer.set(item.reviewer.trim().toLowerCase(), item.score);
     }
   }

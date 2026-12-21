@@ -32,14 +32,19 @@ test('answer fences preserve source spacing and ordinary backticks in prose', ()
   assert.deepEqual(answerBlocks('inline ``` stays inline'), [{ kind: 'prose', text: 'inline ``` stays inline' }]);
 });
 
-test('each replay uses its catalogue response and evaluates the displayed text', async () => {
+test('replays use catalogue answers and distinguish simulated product evidence from direct text checks', async () => {
   for (const { id } of scenarios) {
     const scenario = materializeScenario(id, anchor);
     const run = exampleRun(scenario, examples.map(model => model.id), { id, createdAt: anchor, anchorUtc: anchor });
     assert.equal(run.example, true);
     for (const [index, lane] of run.lanes.entries()) {
       assert.equal(lane.output, await exampleOutput(id, index % 3, scenario));
-      assert.deepEqual(lane.evaluation, await evaluateScenario(scenario, lane.output, lane.metrics));
+      if (scenario.reviewCriteria) {
+        assert.deepEqual(lane.evaluation.checks.map(check => check.id), scenario.criteria.map(item => item.id));
+        assert.ok(lane.evaluation.checks.every(check => check.evidence.startsWith('Simulated replay evidence.')));
+      } else {
+        assert.deepEqual(lane.evaluation, await evaluateScenario(scenario, lane.output, lane.metrics));
+      }
       assert.equal(laneScore(lane), lane.evaluation.score ?? null);
     }
   }

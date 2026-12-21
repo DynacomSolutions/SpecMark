@@ -1,6 +1,6 @@
 # SpecMark
 
-SpecMark compares model answers and ordered model routes on eight synthetic benchmarks. It supports local replay, live gateway runs, saved transcripts, deterministic checks and blind review.
+SpecMark compares model answers and ordered model routes on eight synthetic benchmarks. It also includes five creative briefs for a launch website, launch film, game cinematic, playable WebGL race and 3D product collection. It supports local replay, live gateway runs, saved transcripts, deterministic checks and blind review.
 
 ## Run locally
 
@@ -11,21 +11,22 @@ npm ci
 npm start
 ```
 
-Open <http://127.0.0.1:4173>. Without a configured gateway, the app replays fictional answers and simulated metrics. Replay history and reviews stay in this browser.
+Open <http://127.0.0.1:4173>. Without a configured gateway, the app replays fictional answers and simulated metrics. Replay history and reviews stay in this browser. Replay models, timings, usage and rates are illustrative. Creative replays score sample product data. Their displayed concepts illustrate the briefs.
 
 Run `npm run check` for syntax checks and offline tests. Replay and tests contact no model provider.
 
 ## Use the workspace
 
-1. In setup, choose a scenario and one or more models or routes. Use **Settings** to adjust each lane.
-2. For a live run, use the built-in prompt for automated scoring or edit the shared prompt for human scoring. **Restore** reinstates the built-in prompt.
-3. Leave **Answer automatically** selected to let models resolve ambiguities independently. Clear it to answer clarification questions from the transcript.
-4. Start the run. The run page shows status, timing and horizontally scrollable transcripts. Unaffected lanes continue while a lane waits for an answer.
-5. Compare final answers in the transcripts and scores in the table below. Open the details for check evidence and usage. Select **Start blind review** to rate completed answers.
+1. In setup, choose a scenario from **Browse scenarios**, then select the steps to run. Choose one or more models or routes. Use **Settings** to adjust each lane.
+2. Use the built-in prompt for automated benchmark scoring. Edit the shared prompt for a human-scored run. **Restore** reinstates the built-in prompt. An edited prompt is marked **Edited · Manual scoring**.
+3. Leave **Answer automatically** selected to let models resolve ambiguities independently. Clear it to answer clarification questions from the transcript. The affected lane waits while other lanes continue.
+4. Start the run. The run page shows status, timing and horizontally scrollable transcripts. Open **Checks and review history** for evidence, notes and usage.
+5. Compare the **Auto /100** benchmark score with the **Reviewer /100** personal score. Select a model row in the score table to show its final product, evidence and review form. Product selection uses the row, with no separate dropdown.
+6. For a blind review, select **Start blind review**. Completed answers appear in random order with model metadata, scores and usage hidden. Rate each criterion from 1 to 5 and add an optional note for each score. Creative briefs also support a visible review in **Summary**.
 
 For a short first run, select **BM-08 Release handover brief** and one model. The answer includes a release decision and a Markdown handover table.
 
-The run page renders Markdown, tables and code. **History** reopens saved runs. Live run history is stored on the server.
+The run page renders Markdown, tables and code. Creative answers can show a static preview in **Final product**. **Download HTML as text** saves the detected HTML as `final-product.html.txt`. Inspect scripts and external references before any isolated offline test. **History** reopens saved runs. Live run history is stored on the server.
 
 ## Configure live runs
 

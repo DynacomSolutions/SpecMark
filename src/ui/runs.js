@@ -1,6 +1,14 @@
 import { metricNumber } from '../scenarios/common.js';
 
 // View data is always derived from one server snapshot, including its recorded criteria.
+export const ratingLabels = ['Poor', 'Weak', 'Fair', 'Good', 'Excellent'];
+
+export function modeLabel(value) {
+  if (value === 'fast') return 'Fast';
+  if (value === 'ultracode') return 'UltraCode';
+  return value;
+}
+
 export const isActive = run => ['queued', 'running'].includes(run?.status);
 export const laneScore = lane => lane.reviewedScore ?? lane.evaluation?.score ?? null;
 export const formatNumber = value => Number.isFinite(value)
@@ -123,9 +131,9 @@ export function runSpendText(run) {
 
 export function settingsFrom(fields) {
   const settings = {};
-  for (const name of ['temperature', 'maxTokens', 'effort', 'deadlineMs', 'timeoutMs', 'maxCostUsd']) {
+  for (const name of ['temperature', 'maxTokens', 'effort', 'mode', 'deadlineMs', 'timeoutMs', 'maxCostUsd']) {
     const value = String(fields.get(name) ?? '').trim();
-    if (value) settings[name] = name === 'effort' ? value : Number(value);
+    if (value) settings[name] = name === 'effort' || name === 'mode' ? value : Number(value);
   }
   return settings;
 }

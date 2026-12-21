@@ -8,6 +8,8 @@
     <link rel="icon" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/src/ui/scenario-picker.css" />
+    <link rel="stylesheet" href="/src/ui/model-settings.css" />
   </head>
   <body>
     <svg class="icon-sprite" aria-hidden="true">
@@ -70,12 +72,19 @@
           <h2 class="sr-only" id="setupTitle">New benchmark</h2>
           <div class="setup-grid">
             <section class="setup-column setup-brief" aria-labelledby="scenarioHeading">
-              <h3 class="setup-kicker" id="scenarioHeading">Scenario</h3>
+              <div class="setup-section-heading"><h3 class="setup-kicker" id="scenarioHeading">Scenario</h3><button type="button" id="browseScenarios" class="browse-scenarios" aria-haspopup="dialog">Browse scenarios <span aria-hidden="true">›</span></button></div>
               <label class="scenario-picker setup-scenario">
                 <span class="sr-only">Scenario</span>
                 <select id="scenario" disabled></select>
                 <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
               </label>
+              <div id="scenarioFeature" class="scenario-feature" aria-live="polite"></div>
+              <div class="scenario-step-heading">
+                <h4>Steps to run</h4>
+                <span id="scenarioScope" class="subtle" role="status"></span>
+                <button type="button" id="selectAllScenarioParts">Select all</button>
+              </div>
+              <div id="scenarioParts" class="scenario-parts" role="group" aria-label="Steps to run"></div>
               <div class="prompt-composer">
                 <div class="prompt-heading">
                   <label for="prompt">Prompt</label>
@@ -86,15 +95,18 @@
                 </div>
                 <textarea id="prompt" required disabled rows="9" spellcheck="false" placeholder="Choose a scenario or write a shared prompt"></textarea>
               </div>
-              <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
-                <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
-                <span>Answer automatically</span>
-              </label>
-              <p id="questionModeHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
               <div class="setup-checks">
                 <button type="button" id="criteria" aria-expanded="true" aria-controls="checklist" disabled><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks">Acceptance checks</span></button>
                 <section id="checklist" aria-label="Acceptance criteria"></section>
               </div>
+              <section class="setup-run-settings" aria-labelledby="runSettingsHeading">
+                <h3 class="setup-kicker" id="runSettingsHeading">Run settings</h3>
+                <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
+                  <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
+                  <span>Answer automatically</span>
+                </label>
+                <p id="questionModeHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
+              </section>
             </section>
             <section class="setup-column setup-models" aria-labelledby="modelsHeading">
               <div class="setup-section-heading"><h3 class="setup-kicker" id="modelsHeading">Models</h3><span class="subtle" id="modelSelectionSummary" role="status"></span></div>
@@ -145,6 +157,15 @@
         <button id="dismiss" aria-label="Close dialog" title="Close dialog"><svg class="icon" aria-hidden="true"><use href="#icon-cross"/></svg></button>
       </header>
       <form id="dialogForm"></form>
+    </dialog>
+    <dialog id="scenarioLibrary" class="scenario-library" aria-labelledby="scenarioLibraryTitle">
+      <header>
+        <h2 id="scenarioLibraryTitle">Choose a scenario</h2>
+        <button type="button" id="closeScenarioLibrary" aria-label="Close scenario library" title="Close dialog"><svg class="icon" aria-hidden="true"><use href="#icon-cross"/></svg></button>
+      </header>
+      <label class="scenario-library-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Search scenarios</span><input id="scenarioLibrarySearch" type="search" placeholder="Search scenarios and steps" autocomplete="off"></label>
+      <div id="scenarioCategories" class="scenario-categories" role="group" aria-label="Scenario category"></div>
+      <div id="scenarioChoices" class="scenario-choices"></div>
     </dialog>
     <div id="announcement" class="sr-only" role="status"></div>
     <noscript>Enable JavaScript to select a scenario and compare responses.</noscript>

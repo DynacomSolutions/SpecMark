@@ -1,10 +1,11 @@
-import { scenarios, materializeScenario } from './scenarios.js';
+import { scenarios, materializeScenario, scenarioParts } from './scenarios.js';
 import { apiClient, duration, isActive, requestBody, runSpendText, wallMs } from './ui/runs.js';
 import { browseHistory, changeSettings, recordReview } from './ui/dialogs.js';
 import { answerExample, examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
 import { pendingQuestions, questionEditor, timingText, waitingForRun, waitingIndicator } from './ui/questions.js';
 import { element, icon, laneNavigation, showRun, stateLabel } from './ui/view.js';
 import { modelSetting, selectedSettings, setupModelPicker } from './ui/setup.js';
+import { createScenarioPicker } from './ui/scenario-picker.js';
 
 // Keep API requests rooted at /api when the app opens from /runs/<id>.
 const api = apiClient((path, options) => fetch(new URL(path, location.origin), options));
@@ -20,7 +21,8 @@ const showWaiting = waitingIndicator(byId('waitingQuestions'), lanes);
 const activeKey = 'specmark.active-run';
 const replayKey = 'specmark.active-replay';
 const sampleAnchor = '2026-12-22T23:30:00.000Z';
-const defaultId = scenarios.find(s => s.id === 'BM-08')?.id
+const defaultId = scenarios.find(s => s.id === 'BM-09')?.id
+  ?? scenarios.find(s => s.id === 'BM-08')?.id
   ?? scenarios.find(s => s.id === 'BM-04')?.id ?? scenarios[0].id;
 const modelFor = id => run?.models?.find(model => model.id === id)
   ?? models.find(model => model.id === id) ?? { id, label: id };
@@ -43,7 +45,40 @@ let refreshTimer;
 let generation = 0;
 let routeGeneration = 0;
 let ready = false;
+const promptDrafts = new Map();
+const partSelections = new Map();
+let generatedPrompt = '';
 const localRuns = new Map();
+
+function partsFor(id) {
+  try { return scenarioParts(id); }
+  catch { return scenarios.find(item => item.id === id)?.criteria?.map(criterion => ({
+    id: criterion.id, label: criterion.label, description: criterion.label,
+  })) ?? []; }
+}
+
+function selectedPartIds(id) {
+  const all = partsFor(id).map(part => part.id);
+  const selectedIds = partSelections.get(id);
+  return selectedIds === undefined ? all : selectedIds.filter(partId => all.includes(partId));
+}
+
+const scenarioBrowser = createScenarioPicker({
+  feature: byId('scenarioFeature'), parts: byId('scenarioParts'), scope: byId('scenarioScope'),
+  selectAll: byId('selectAllScenarioParts'), browse: byId('browseScenarios'),
+  dialog: byId('scenarioLibrary'), close: byId('closeScenarioLibrary'), search: byId('scenarioLibrarySearch'),
+  categories: byId('scenarioCategories'), choices: byId('scenarioChoices'),
+}, {
+  scenarios, getParts: partsFor,
+  onScenarioChange(id, parts) {
+    if (!partSelections.has(id)) partSelections.set(id, parts);
+    chooseScenario(id);
+  },
+  onPartsChange(id, parts) {
+    partSelections.set(id, parts);
+    chooseScenario(id);
+  },
+});
 const updateModelPicker = setupModelPicker({
   list: byId('setupModelList'), filter: byId('modelFilter'), all: byId('selectAllModels'),
   clear: byId('clearModels'), empty: byId('modelFilterEmpty'), summary: byId('modelSelectionSummary'),
@@ -58,6 +93,10 @@ const updateModelPicker = setupModelPicker({
   },
   effort(id, value) {
     settings = modelSetting(settings, id, 'effort', value);
+    updateControls();
+  },
+  mode(id, value) {
+    settings = modelSetting(settings, id, 'mode', value);
     updateControls();
   },
   advanced(model) {
@@ -106,24 +145,29 @@ function updateControls() {
   const locked = busy || (active && !live);
   const edited = prompt.value !== scenario.prompt;
   const unavailable = selected.some(id => !models.some(model => model.id === id));
-  const count = selected.length;
+  const modelCount = selected.length;
+  const stepCount = (partSelections.get(scenario.id) ?? partsFor(scenario.id).map(part => part.id)).length;
   updateModelPicker(models, selected, settings, locked);
   byId('resumeRun').hidden = !run || viewing;
   byId('runCancel').hidden = !active;
   byId('runCancel').disabled = busy;
   byId('runCancel').replaceChildren(icon('stop'), run?.example ? 'Stop replay' : 'Cancel run');
   byId('revision').textContent = `${scenario.id} · v${scenario.version}`;
-  byId('checks').textContent = `Acceptance checks (${scenario.criteria.length})`;
+  byId('checks').textContent = `Acceptance checks (${stepCount})`;
   byId('custom').hidden = !edited;
   byId('custom').textContent = live ? 'Edited · Manual scoring' : 'Restore the sample to replay';
   byId('restore').hidden = !edited || locked;
-  for (const id of ['settings', 'scenario', 'answerAutomatically']) byId(id).disabled = locked;
+  for (const id of ['settings', 'scenario', 'browseScenarios', 'answerAutomatically']) byId(id).disabled = locked;
   byId('settings').hidden = live;
   for (const id of ['newRun', 'history']) byId(id).disabled = busy || (active && !live);
   byId('criteria').disabled = false;
   prompt.disabled = false;
   prompt.readOnly = locked;
-  const ready = prompt.value.trim() && count && !unavailable && (live || !edited);
+  const featureButton = byId('scenarioFeature').querySelector('button');
+  if (featureButton) featureButton.disabled = locked;
+  for (const input of byId('scenarioParts').querySelectorAll('input')) input.disabled = locked;
+  byId('selectAllScenarioParts').disabled = locked;
+  const ready = prompt.value.trim() && modelCount && stepCount && !unavailable && (live || !edited);
   runButton.disabled = busy || !ready || active;
   const label = live ? 'Start benchmark' : 'Start replay';
   runButton.title = `${label} (Ctrl or Command + Enter)`;
@@ -133,12 +177,14 @@ function updateControls() {
   else if (run) byId('status').replaceChildren(stateLabel(run.status));
   else byId('status').textContent = 'Ready';
   if (unavailable) notice('A model from this run is unavailable. Choose a registered model to run again.');
+  else if (!stepCount) notice('Select at least one step before starting the benchmark.');
+  else if (byId('notice').textContent === 'Select at least one step before starting the benchmark.') notice();
 }
 
 function buildChecklist() {
   const pinned = scenario;
   const rows = element('ul', 'checks');
-  for (const check of pinned.criteria) {
+  for (const check of selectedPartIds(pinned.id).length ? pinned.criteria : []) {
     rows.append(element('li', '', icon('task'), element('strong', '', check.id), element('span', '', check.label)));
   }
   byId('checklist').replaceChildren(rows);
@@ -165,7 +211,7 @@ function render() {
   byId('runTiming').textContent = timing ?? '';
   byId('runTiming').hidden = !timing;
   if (run?.example && !isActive(run)) localRuns.set(run.id, run);
-  showRun({ run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'), review, announce, editor, answer, busy });
+  showRun({ run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'), review, saveReview, announce, editor, answer, busy });
   showWaiting(run);
   updateNavigation();
 }
@@ -182,28 +228,42 @@ function clearResults() {
   setScreen(false);
 }
 
-function chooseScenario(id) {
+function chooseScenario(id, { stashDraft = true } = {}) {
+  if (stashDraft && scenario && prompt.value !== generatedPrompt) {
+    promptDrafts.set(scenario.id, prompt.value);
+  }
   anchorUtc = live ? new Date().toISOString() : sampleAnchor;
-  scenario = materializeScenario(id, anchorUtc);
+  const partIds = selectedPartIds(id);
+  scenario = partIds.length ? materializeScenario(id, anchorUtc, partIds) : materializeScenario(id, anchorUtc);
   scenarioPicker.value = id;
-  prompt.value = scenario.prompt;
+  prompt.value = promptDrafts.get(id) ?? scenario.prompt;
+  generatedPrompt = scenario.prompt;
   prompt.scrollTop = 0;
+  if (!partSelections.has(id)) partSelections.set(id, partIds);
+  scenarioBrowser.render(scenarios, id, partIds);
   buildChecklist();
   render();
 }
 
+async function saveReview(original, input) {
+  const current = run?.id === original.id ? run : original;
+  const updated = current.example ? reviewExample(current, input) : await api.review(current.id, input);
+  if (current.example) {
+    localRuns.set(current.id, updated);
+    try { saveExample(updated); }
+    catch { notice('This review is visible for this session. Browser storage is unavailable.'); }
+  }
+  if (run?.id === current.id) {
+    run = updated;
+    render();
+    announce('Review saved.');
+  }
+}
+
 function review(answers) {
   const original = run;
-  recordReview(answers, original.scenario.criteria ?? [], async input => {
-    const current = run?.id === original.id ? run : original;
-    const updated = current.example ? reviewExample(current, input) : await api.review(current.id, input);
-    if (current.example) saveExample(updated);
-    if (run?.id === current.id) {
-      run = updated;
-      render();
-      announce('Review saved.');
-    }
-  });
+  recordReview(answers, original.scenario.reviewCriteria ?? original.scenario.criteria ?? [],
+    input => saveReview(original, input), original);
 }
 
 function applySnapshot(next, expected) {
@@ -361,14 +421,21 @@ byId('composer').addEventListener('submit', event => {
   submitRun();
 });
 scenarioPicker.addEventListener('change', () => chooseScenario(scenarioPicker.value));
-prompt.addEventListener('input', updateControls);
+prompt.addEventListener('input', () => {
+  if (scenario && prompt.value === generatedPrompt) promptDrafts.delete(scenario.id);
+  else if (scenario) promptDrafts.set(scenario.id, prompt.value);
+  updateControls();
+});
 function updateQuestionMode() {
   byId('questionModeHelp').textContent = autoAnswer.checked
     ? 'Routine questions are answered automatically. Approvals still need you.'
     : 'The affected work pauses until you answer a question.';
 }
 autoAnswer.addEventListener('change', updateQuestionMode);
-byId('restore').onclick = () => chooseScenario(scenario.id);
+byId('restore').onclick = () => {
+  promptDrafts.delete(scenario.id);
+  chooseScenario(scenario.id, { stashDraft: false });
+};
 byId('expand').onclick = () => {
   const expanded = prompt.classList.toggle('expanded');
   const label = expanded ? 'Collapse prompt' : 'Expand prompt';
@@ -389,7 +456,9 @@ byId('newRun').onclick = () => {
   updateQuestionMode();
   selected = selected.filter(id => models.some(model => model.id === id));
   if (!selected.length) selected = models.slice(0, 1).map(model => model.id);
-  chooseScenario(scenario.id);
+  promptDrafts.clear();
+  partSelections.clear();
+  chooseScenario(scenario.id, { stashDraft: false });
 };
 byId('settings').onclick = () => changeSettings(live, settings, playbackSpeed, null, applySettings);
 byId('history').onclick = () => browseHistory(live, live ? api.history : exampleHistory, async item => {
@@ -419,7 +488,7 @@ for (const name of ['previous', 'next']) {
   };
 }
 document.addEventListener('keydown', event => {
-  if (event.isComposing || event.repeat || byId('dialog').open || byId('setupScreen').hidden) return;
+  if (event.isComposing || event.repeat || byId('dialog').open || byId('scenarioLibrary').open || byId('setupScreen').hidden) return;
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isActive(run)) {
     event.preventDefault();
     if (!runButton.disabled) byId('composer').requestSubmit();
