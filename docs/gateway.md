@@ -33,7 +33,9 @@ Set `SPECMARK_GATEWAY_URL` to `https://gateway.example/gateway`. Use separate se
     "allowTemperature": false,
     "allowMaxTokens": false,
     "reasoningSummaries": true,
-    "efforts": ["low", "high"]
+    "efforts": ["low", "high"],
+    "modes": ["fast"],
+    "modeMap": { "fast": "imaginary-writer-v2-fast" }
   },
   {
     "id": "reviewer",
@@ -78,6 +80,8 @@ The public catalogue contains model IDs, labels, provider labels, tariffs, effor
 Set `instructions` to supply Responses instructions or the first Messages system block. Use `streamOnly` for upstreams that require streaming. Set `allowTemperature` or `allowMaxTokens` to false to omit fields the selected model rejects. When the run omits a setting, the server uses the model's `temperature`, `maxTokens` or `effort` default if configured.
 
 Set `efforts` to list the accepted effort settings. Use `effortMap` to translate those settings to wire values per model. When only `effortMap` is present, its keys define the choices. A null mapping omits the provider setting. Set `allowEffort` to false for a model that rejects effort.
+
+Set `modes` only for provider-backed model variations. `modeMap` must contain one upstream model ID for each advertised mode. The gateway sends that model ID in the provider's existing `model` field. It does not send a provider-specific `mode` field or convert a mode into a reasoning effort. `settings.mode` selects one advertised mode. Omit it to use the configured default model. Unknown modes, missing mappings and mode values that are not model IDs fail closed. Routes advertise only modes supported by every direct step.
 
 The catalogue advertises the union of named effort choices across the route's steps. A step that cannot apply the shared effort uses its configured default if available. Legacy direct Chat Completions models accept a supplied effort without a list. Set `allowEffort` to true to allow direct pass-through on other models without a list or map. These direct models omit `efforts` from the catalogue. An empty array means the model or route has no named choices.
 

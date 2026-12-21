@@ -13,6 +13,7 @@ const protocols = new Map([
 ]);
 const safePath = /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/?$/;
 const modelName = /^[A-Za-z0-9_-][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._:-]*)*$/;
+const modeName = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const credentialAlias = /^[A-Z][A-Z0-9_]*$/;
 const tokenFields = ['inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'reasoningTokens'];
 const tariffFields = ['inputUsdPerMillion', 'cacheReadUsdPerMillion', 'cacheWriteUsdPerMillion',
@@ -44,6 +45,23 @@ function safeModel(entry) {
     label: text(entry.label) ?? entry.id,
     provider: text(entry.provider) ?? 'gateway',
   };
+  if (entry.modes !== undefined) {
+    if (!Array.isArray(entry.modes) || !entry.modes.length
+      || entry.modes.some(mode => typeof mode !== 'string' || !modeName.test(mode))) return null;
+    const modes = [...new Set(entry.modes)];
+    if (modes.length !== entry.modes.length || !entry.modeMap || typeof entry.modeMap !== 'object'
+      || Array.isArray(entry.modeMap) || Object.keys(entry.modeMap).some(mode => !modes.includes(mode))) return null;
+    const modeMap = {};
+    for (const mode of modes) {
+      const mapping = entry.modeMap[mode];
+      if (typeof mapping !== 'string' || !modelName.test(mapping)) return null;
+      modeMap[mode] = mapping;
+    }
+    model.modes = modes;
+    model.modeMap = modeMap;
+  } else if (entry.modeMap !== undefined) {
+    return null;
+  }
   if (entry.steps !== undefined) {
     if (!Array.isArray(entry.steps) || entry.steps.length < 2
       || entry.steps.some(step => typeof step !== 'string' || !step.trim())) return null;
@@ -132,8 +150,18 @@ function effortChoices(entry) {
   return legacy || entry.allowEffort === true ? undefined : [];
 }
 
+function modeChoices(entry) {
+  return Array.isArray(entry.modes) ? [...entry.modes] : [];
+}
+
 function settingsFor(settings, { entry, adapter }, isRoute) {
   const requestedEffort = text(text(settings.effort)?.trim());
+  const requestedMode = text(text(settings.mode)?.trim());
+  const modes = modeChoices(entry);
+  if (requestedMode !== undefined && (!modes.includes(requestedMode) || !entry.modeMap?.[requestedMode])) {
+    throw new GatewayError('INVALID_SETTINGS', `Unsupported mode: ${requestedMode}`);
+  }
+  const modeMapping = requestedMode === undefined ? undefined : entry.modeMap[requestedMode];
   const defaultEffort = effortValue(entry.effort);
   const map = entry.effortMap;
   const mapped = requestedEffort !== undefined && map && Object.hasOwn(map, requestedEffort);
@@ -150,6 +178,9 @@ function settingsFor(settings, { entry, adapter }, isRoute) {
   const format = settings.responseFormat ?? (settings.json ? 'json_object' : undefined);
   return {
     requestedEffort,
+    requestedMode,
+    appliedMode: requestedMode,
+    model: modeMapping ?? undefined,
     temperature: entry.allowTemperature === false ? undefined : numberOrUndefined(settings.temperature ?? entry.temperature),
     maxTokens: entry.allowMaxTokens === false ? undefined : numberOrUndefined(settings.maxTokens ?? entry.maxTokens),
     effort,
@@ -540,13 +571,18 @@ async function callModel({ trust, project, runId, binding, model, prompt, settin
   const requestSignal = signal && timeoutSignal ? AbortSignal.any([signal, timeoutSignal]) : signal ?? timeoutSignal;
   const wirePrompt = redactText(redact.text(prompt));
   const requestedModel = redact.text(binding.model);
+  const forwardedModel = redact.text(requestSettings.model ?? binding.model);
   const appliedEffort = redact.text(requestSettings.effort) ?? null;
+  const appliedMode = redact.text(requestSettings.appliedMode) ?? null;
   const provenance = {
     requestedModel,
-    forwardedModel: requestedModel,
+    forwardedModel,
     appliedEffort,
+    appliedMode,
     effectiveSettings: {
       requestedEffort: redact.text(requestSettings.requestedEffort) ?? null,
+      requestedMode: redact.text(requestSettings.requestedMode) ?? null,
+      mode: appliedMode,
       effort: appliedEffort,
       stream,
       json: requestSettings.json,
@@ -559,7 +595,7 @@ async function callModel({ trust, project, runId, binding, model, prompt, settin
       ...(questionMode && { questionMode }),
     },
   };
-  const endpoint = new URL(base + adapter.path(binding.model, stream), trust.origin);
+  const endpoint = new URL(base + adapter.path(requestSettings.model ?? binding.model, stream), trust.origin);
   const startedAt = performance.now();
   let response;
   const collectorOptions = { model, adapter, provenance, redact, emit, startedAt, signal: requestSignal, questionMode };
@@ -576,7 +612,7 @@ async function callModel({ trust, project, runId, binding, model, prompt, settin
         ...(runId && { 'x-session-id': runId }),
         ...adapter.headers,
       },
-      body: JSON.stringify(adapter.payload(binding.model, wirePrompt, requestSettings, stream)),
+      body: JSON.stringify(adapter.payload(requestSettings.model ?? binding.model, wirePrompt, requestSettings, stream)),
       signal: requestSignal,
     }));
     cancellation(requestSignal);
@@ -673,12 +709,19 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
   const { models, bindings, trust, project } = readConfiguration(env);
   const redact = redactor(env);
   const directEfforts = new Map(models.filter(model => !model.steps).map(model => [model.id, model.efforts ?? []]));
+  const directModes = new Map(models.filter(model => !model.steps).map(model => [model.id, model.modes ?? []]));
   const publicModels = models.map(model => {
     const efforts = model.steps ? [...new Set(model.steps.flatMap(id => directEfforts.get(id)))] : model.efforts;
+    const modes = model.steps
+      ? model.steps.map(id => directModes.get(id) ?? []).reduce((common, choices) =>
+        common.filter(mode => choices.includes(mode)), directModes.get(model.steps[0]) ?? [])
+      : model.modes;
+    const { modeMap: _modeMap, ...publicModel } = model;
     return {
-      ...model, id: redact.text(model.id), label: redact.text(model.label), provider: redact.text(model.provider),
+      ...publicModel, id: redact.text(model.id), label: redact.text(model.label), provider: redact.text(model.provider),
       ...(model.steps && { steps: model.steps.map(redact.text) }),
       ...(efforts && { efforts: efforts.map(redact.text) }),
+      ...(modes?.length && { modes: modes.map(redact.text) }),
     };
   });
   const configured = bindings.size > 0 && models.every(model => model.steps || bindings.has(model.id))
