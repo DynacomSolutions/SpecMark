@@ -1,3 +1,5 @@
+import { metricNumber } from '../scenarios/common.js';
+
 // View data is always derived from one server snapshot, including its recorded criteria.
 export const isActive = run => ['queued', 'running'].includes(run?.status);
 export const laneScore = lane => lane.reviewedScore ?? lane.evaluation?.score ?? null;
@@ -21,12 +23,40 @@ export function sumIfKnown(items) {
   return items.length && items.every(Number.isFinite) ? items.reduce((a, b) => a + b, 0) : null;
 }
 
+export function firstPassClean(run, lane) {
+  if (lane.status === 'failed' || lane.status === 'cancelled') return false;
+  if (lane.status && lane.status !== 'completed') return null;
+  if (run.events?.some(event => event.laneId === lane.modelId && event.type === 'lane.retried')) return false;
+  return lane.evaluation?.firstPassClean ?? null;
+}
+
+function rankTier(run, lane) {
+  if (firstPassClean(run, lane) === true) return 3;
+  if (lane.evaluation?.gatePassed === true) return 2;
+  if (lane.evaluation?.gatePassed === false || ['failed', 'cancelled'].includes(lane.status)) return 0;
+  return 1;
+}
+
+function sharedScore(lane, weights) {
+  const { quality, coverage } = lane.evaluation?.dimensions ?? {};
+  if (!weights || !Number.isFinite(quality) || !Number.isFinite(coverage)) return -1;
+  return (quality * weights.quality + coverage * weights.coverage) / (weights.quality + weights.coverage);
+}
+
 export function rankedLanes(run) {
-  return [...run.lanes].sort((a, b) => (laneScore(b) ?? -1) - (laneScore(a) ?? -1));
+  const groups = Map.groupBy(run.lanes, lane => rankTier(run, lane));
+  return [3, 2, 1, 0].flatMap(tier => {
+    const lanes = groups.get(tier) ?? [];
+    const bases = new Set(lanes.filter(lane => laneScore(lane) !== null)
+      .map(lane => Number.isFinite(lane.reviewedScore) ? 'reviewed' : lane.evaluation?.scoreBasis));
+    const comparable = bases.size <= 1;
+    const score = lane => comparable ? laneScore(lane) ?? -1 : sharedScore(lane, run.scenario?.weights);
+    return lanes.sort((a, b) => score(b) - score(a));
+  });
 }
 
 export function checkSummary(evaluation) {
-  const checks = evaluation?.checks ?? [];
+  const checks = [...(evaluation?.checks ?? []), ...(evaluation?.manualChecks ?? [])];
   if (!checks.length) return '—';
   const reviewed = checks.filter(check => typeof check.passed === 'boolean');
   if (!reviewed.length) return 'Manual review';
@@ -36,18 +66,36 @@ export function checkSummary(evaluation) {
 }
 
 export function runTotals(run) {
-  const metrics = run.lanes.map(lane => lane.metrics || {});
+  const metrics = run.lanes.map(lane => lane.metrics);
+  const finalMetrics = run.lanes.map(lane => ['queued', 'running'].includes(lane.status) ? null : lane.metrics);
   const elapsed = Date.parse(run.finishedAt) - Date.parse(run.createdAt);
+  const costUsd = sumIfKnown(finalMetrics.map(usage => metricNumber(usage, 'costUsd')));
+  const knownCosts = metrics.map(usage => {
+    const direct = metricNumber(usage, 'costUsd') ?? metricNumber(usage, 'knownCostUsd');
+    if (direct !== null) return direct;
+    const steps = Array.isArray(usage?.models) ? usage.models : [];
+    const costs = steps.map(step => metricNumber(step, 'costUsd')).filter(Number.isFinite);
+    return sumIfKnown(costs);
+  }).filter(Number.isFinite);
+  const knownCostUsd = sumIfKnown(knownCosts);
+  const firstPasses = run.lanes.map(lane => firstPassClean(run, lane));
+  const firstPassCleanCount = firstPasses.filter(clean => clean === true).length;
   return {
     wall: duration(Number.isFinite(elapsed) ? elapsed : run.resources?.durationMs),
-    tokens: formatNumber(sumIfKnown(metrics.flatMap(m => [m.inputTokens, m.outputTokens]))),
-    cost: money(sumIfKnown(metrics.map(m => m.costUsd))),
+    tokens: formatNumber(sumIfKnown(finalMetrics.flatMap(m => [metricNumber(m, 'inputTokens'), metricNumber(m, 'outputTokens')]))),
+    cost: money(costUsd),
+    costUsd,
+    knownCostUsd,
+    partialSpend: costUsd === null && knownCostUsd !== null,
+    firstPassCleanCount,
+    firstPassUnknownCount: firstPasses.filter(clean => clean === null).length,
+    costPerCleanPass: costUsd !== null && firstPassCleanCount > 0 ? costUsd / firstPassCleanCount : null,
   };
 }
 
 export function settingsFrom(fields) {
   const settings = {};
-  for (const name of ['temperature', 'maxTokens', 'effort']) {
+  for (const name of ['temperature', 'maxTokens', 'effort', 'deadlineMs', 'timeoutMs', 'maxCostUsd']) {
     const value = String(fields.get(name) ?? '').trim();
     if (value) settings[name] = name === 'effort' ? value : Number(value);
   }

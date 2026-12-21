@@ -1,26 +1,37 @@
 import { cloneScenario, evidence, jsonBlock, readJson, scoreScenario } from './common.js';
 import { normaliseMarkdownTable, vectors } from './bm01-vectors.js';
 
-const inputs = vectors.map(([id, input]) => id + ': ' + (id === 'long' ? 'a repeated 10000 times, framed by pipes' : JSON.stringify(input)));
+const boundaryVectors = [
+  ['singlePipe', '|', [['']]],
+  ['backslashParity', '|x\\\\|y|', [['x\\', 'y']]],
+  ['unknownEscape', '|x\\q|\\|y|', [['x\\q', '|y']]],
+  ['interiorWhitespace', '|  a  b  | c |', [['a  b', 'c']]],
+];
+const allVectors = [...vectors, ...boundaryVectors];
+const inputs = allVectors.map(([id, input]) => id + ': ' + (id === 'long' ? 'a repeated 10000 times, framed by pipes' : JSON.stringify(input)));
 export const scenario = {
-  id: 'BM-01', version: '1', title: 'Assistant brief and patch',
+  id: 'BM-01', version: '2', title: 'Assistant brief and patch',
   prompt: [
     'KestrelDocs needs a dependency-free TypeScript or JavaScript helper normaliseMarkdownTable(input) that returns string rows.',
     'Leading and trailing unescaped pipes frame a row. Interior unescaped pipes split cells. A single pipe frames one empty cell. Backslash escapes only pipe and backslash.',
     'Trim cell edges and preserve interior whitespace, empty cells, Unicode and row order. Pad short rows to the widest row with empty strings.',
     'LF and CRLF delimit rows. Empty input returns no rows. Preserve arbitrarily long lines. Return cell strings without visual alignment.',
     '',
-    'Provide a fenced ts or js code block with the helper. Then provide a fenced JSON object with options [{id, approach, benefit, drawback}], recommendation {option, criteria}, risks {escapedPipe, emptyCells, unicode, longLines}, and results keyed by vector ID.',
-    'Compare scan, tokenize, and split-rejoin. Cite AC-01.1 through AC-01.3 in criteria. Results are arrays of rows. The long output cell can use {"repeat":"a","count":10000}.',
+    'Return one fenced JSON object with results keyed by every vector ID. Each result is an array of rows. The long output cell can use {"repeat":"a","count":10000}.',
+    'In the same JSON object, compare three designs in options [{id, approach, benefit, drawback}] with distinct string IDs.',
+    'The designs are scan (build cells directly while scanning), tokenize (materialise separately testable tokens), and split-rejoin (use built-in splitting, then repair splits based on backslash parity).',
+    'Use each benefit code once (no-intermediate-list, testable-lexer, built-in-split) and each drawback code once (scanner-state, token-allocation, escape-parity-repair). Match each code to its design.',
+    'Add recommendation {option, priority, criteria}. Choose any option. Set priority to its benefit code and cite AC-01.1, AC-01.2 and AC-01.3.',
+    'Supply the dependency-free helper in one separate fenced ts or js block. The helper and its runtime behaviour require manual verification. The benchmark checks the JSON results against the supplied inputs.',
     '',
     'Vector inputs:',
     ...inputs,
   ].join('\n'),
   criteria: [
-    { id: 'AC-01.1', label: 'Compares three viable approaches with concrete trade-offs.' },
-    { id: 'AC-01.2', label: 'Supplies the helper and gives exact outcomes for all twelve vectors.' },
-    { id: 'AC-01.3', label: 'Preserves escaped pipes, empty cells, Unicode and long input without imports.' },
-    { id: 'AC-01.4', label: 'Recommends one option and traces the choice to the other three criteria.' },
+    { id: 'AC-01.1', label: 'Matches each design with its benefit and drawback.' },
+    { id: 'AC-01.2', label: 'Reports exact outputs for all twelve primary inputs.' },
+    { id: 'AC-01.3', label: 'Reports exact outputs for all four boundary inputs.' },
+    { id: 'AC-01.4', label: 'Links the chosen design to its benefit and the three criteria.' },
   ],
   optionCount: 3,
   weights: { quality: .45, coverage: .35, efficiency: .20 },
@@ -31,18 +42,11 @@ export const scenario = {
 };
 
 const approaches = {
-  scan: { benefit: /single pass|one pass|linear/i, drawback: /state|branch/i },
-  tokenize: { benefit: /test|separat|diagnos/i, drawback: /allocat|memory|buffers/i },
-  'split-rejoin': { benefit: /reuse|short|simple/i, drawback: /parity|backslash|rejoin/i },
+  scan: { benefit: 'no-intermediate-list', drawback: 'scanner-state' },
+  tokenize: { benefit: 'testable-lexer', drawback: 'token-allocation' },
+  'split-rejoin': { benefit: 'built-in-split', drawback: 'escape-parity-repair' },
 };
-const expected = Object.fromEntries(vectors.map(([id, , result]) => [id, result]));
-const referenceSource = normaliseMarkdownTable.toString();
-const riskRules = {
-  escapedPipe: /backslash.*pipe|pipe.*escaped/i,
-  emptyCells: /preserv.*empty|keep.*empty/i,
-  unicode: /preserv.*(unicode|utf)|no.*(width|byte)/i,
-  longLines: /no.*(truncat|cap)|preserv.*long/i,
-};
+const expected = Object.fromEntries(allVectors.map(([id, , result]) => [id, result]));
 
 function matchesResult(actual, target) {
   if (!Array.isArray(actual) || actual.length !== target.length) return false;
@@ -52,69 +56,101 @@ function matchesResult(actual, target) {
       const provided = actual[index][column];
       return typeof cell === 'string' ? provided === cell
         : provided === cell.repeat.repeat(cell.count)
-          || (provided?.repeat === cell.repeat && provided?.count === cell.count);
+          || (provided && typeof provided === 'object' && !Array.isArray(provided)
+            && Object.keys(provided).length === 2
+            && Object.hasOwn(provided, 'repeat') && Object.hasOwn(provided, 'count')
+            && provided.repeat === cell.repeat && provided.count === cell.count);
     }));
 }
 
 export function materialize() { return cloneScenario(scenario); }
 
-export function evaluate(output, metrics, provided = scenario) {
-  const answer = String(output ?? '');
-  const payload = readJson(answer.match(/\x60\x60\x60json\s*\n[\s\S]*?\n\x60\x60\x60/i)?.[0]);
-  const code = answer.match(/\x60\x60\x60(?:ts|js)\s*\n([\s\S]*?)\n\x60\x60\x60/i)?.[1]?.trim();
-  const dependency = /\bimport\s|\bimport\s*\(|\brequire\s*\(|\bexport[^\n]*\sfrom\s/;
-  const helperGate = !code || dependency.test(code) ? false : code === referenceSource ? true : null;
-  const options = Array.isArray(payload?.options) ? payload.options : [];
-  const supported = new Set();
-  const optionIds = new Set();
-  for (const option of options) {
-    if (typeof option?.id !== 'string' || !Object.hasOwn(approaches, option.approach)) continue;
-    const patterns = approaches[option.approach];
-    if (patterns.benefit.test(option.benefit ?? '') && patterns.drawback.test(option.drawback ?? '')) {
-      supported.add(option.approach);
-      optionIds.add(option.id);
+function submissionBlocks(answer) {
+  const blocks = { json: [], code: [] };
+  let open;
+  for (const match of answer.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)/gm)) {
+    const [line, delimiter, info] = match;
+    if (!open) {
+      open = { delimiter, language: info.trim().toLowerCase(), end: match.index + line.length };
+      continue;
     }
+    if (info.trim() || delimiter[0] !== open.delimiter[0] || delimiter.length < open.delimiter.length) continue;
+    const content = answer.slice(open.end, match.index).trim();
+    if (open.language === 'json') blocks.json.push(content);
+    if (['ts', 'js', 'typescript', 'javascript'].includes(open.language)) blocks.code.push(content);
+    open = null;
   }
-  const tradeOffs = Math.min(supported.size, optionIds.size, provided.optionCount);
-  const matches = vectors.filter(([id, , target]) => matchesResult(payload?.results?.[id], target)).length;
-  const allVectors = vectors.length === matches;
-  const risks = Object.entries(riskRules).filter(([key, pattern]) => pattern.test(payload?.risks?.[key] ?? '')).length;
-  const allRisks = risks === Object.keys(riskRules).length;
+  return blocks;
+}
+
+export function evaluate(output, metrics, provided = scenario) {
+  const blocks = submissionBlocks(String(output ?? ''));
+  const payload = blocks.json.length === 1 && blocks.json[0].startsWith('{') ? readJson(blocks.json[0]) : null;
+  const codePresent = blocks.code.length === 1 && Boolean(blocks.code[0]);
+  const options = Array.isArray(payload?.options) ? payload.options : [];
+  const byId = Map.groupBy(options, option => option?.id);
+  const byApproach = Map.groupBy(options, option => option?.approach);
+  const supported = options.filter(option => typeof option?.id === 'string' && option.id.trim()
+    && typeof option.approach === 'string' && Object.hasOwn(approaches, option.approach)
+    && option.benefit === approaches[option.approach].benefit
+    && option.drawback === approaches[option.approach].drawback);
+  const tradeOffs = supported.filter(({ id, approach }) =>
+    byId.get(id).length === 1 && byApproach.get(approach).length === 1).length;
+  const allOptions = options.length === provided.optionCount && tradeOffs === provided.optionCount;
+  const results = payload?.results;
+  const resultObject = results && typeof results === 'object' && !Array.isArray(results);
+  const extraResults = resultObject && Object.keys(results).some(id => !Object.hasOwn(expected, id));
+  const countMatches = cases => cases.filter(([id, , target]) =>
+    resultObject && Object.hasOwn(results, id) && matchesResult(results[id], target)).length;
+  const primaryMatches = countMatches(vectors);
+  const boundaryMatches = countMatches(boundaryVectors);
+  const primaryPass = primaryMatches === vectors.length && !extraResults;
+  const boundaryPass = boundaryMatches === boundaryVectors.length;
   const rec = payload?.recommendation;
-  const linked = optionIds.has(rec?.option) && Array.isArray(rec.criteria)
-    && provided.criteria.slice(0, 3).every(({ id }) => rec.criteria.includes(id));
-  const manual = 'Manual review required for submitted code. The evaluator compares response data without executing it.';
+  const picks = supported.filter(option => option.id === rec?.option);
+  const linked = picks.length === 1 && byId.get(rec.option).length === 1
+    && rec.priority === picks[0].benefit && Array.isArray(rec.criteria)
+    && rec.criteria.length === 3 && provided.criteria.slice(0, 3).every(({ id }) => rec.criteria.includes(id));
   const checks = {
-    'AC-01.1': () => evidence(tradeOffs === provided.optionCount, 'Three distinct options have concrete implementation trade-offs.',
-      String(tradeOffs) + ' distinct options have supported trade-offs.', options.length > 0),
-    'AC-01.2': () => evidence(allVectors && helperGate, 'All twelve outcomes match the oracle and the built-in helper is recognised.',
-      allVectors && helperGate === null ? manual : String(matches) + ' of twelve vector outcomes match. Supply a dependency-free helper.', Boolean(payload?.results && code && helperGate === true)),
-    'AC-01.3': () => evidence(allRisks && helperGate, 'Four risk treatments and the dependency-free fixture helper match.',
-      allRisks && helperGate === null ? manual : String(risks) + ' of four risk treatments are supported. Check the helper and imports.', Boolean(payload?.risks && helperGate === true)),
-    'AC-01.4': () => evidence(linked, 'The recommendation cites a supported option and all three criteria.',
-      'Recommendation lacks a supported option or criterion links.', Boolean(rec)),
+    'AC-01.1': () => evidence(allOptions, 'All three designs have the correct benefit and drawback.',
+      `${tradeOffs} of ${provided.optionCount} designs have distinct IDs and supported trade-offs.`, options.length > 0),
+    'AC-01.2': () => evidence(primaryPass, 'All twelve reported primary outcomes match the expected outputs.',
+      `${primaryMatches} of ${vectors.length} primary outcomes match.${extraResults ? ' Unexpected result IDs are present.' : ''}`, primaryMatches > 0),
+    'AC-01.3': () => evidence(boundaryPass, 'All four reported boundary outcomes match the expected outputs.',
+      `${boundaryMatches} of ${boundaryVectors.length} boundary outcomes match.`, boundaryMatches > 0),
+    'AC-01.4': () => evidence(linked, 'The recommendation links a supported design, its benefit and all three criteria.',
+      'The recommendation must link a supported design, its benefit and all three criteria.', Boolean(rec)),
   };
-  const quality = 100 * (provided.qualityWeights.outcomes * (helperGate === true ? matches / vectors.length : 0)
+  const quality = 100 * (provided.qualityWeights.outcomes * (primaryMatches + boundaryMatches) / allVectors.length
     + provided.qualityWeights.tradeOffs * tradeOffs / provided.optionCount);
-  return scoreScenario(provided, output, metrics, checks, [], { gatePassed: helperGate, quality });
+  const evaluation = scoreScenario(provided, output, metrics, checks, [], {
+    gatePassed: primaryPass && boundaryPass && codePresent ? null : false,
+    quality,
+  });
+  return {
+    ...evaluation,
+    manualChecks: [{
+      id: 'MR-01',
+      label: 'Verify the helper, runtime behaviour and dependency claims.',
+      passed: codePresent ? null : false,
+      evidence: codePresent
+        ? 'Manual review required. Review the helper for dependencies and correctness, including inputs beyond the supplied vectors.'
+        : 'Supply one non-empty JavaScript or TypeScript code block.',
+    }],
+  };
 }
 
 const reply = {
-  options: [
-    { id: 'A', approach: 'scan', benefit: 'Single pass over each row.', drawback: 'State is needed for delimiters and escapes.' },
-    { id: 'B', approach: 'tokenize', benefit: 'Separate lexer tests simplify diagnostics.', drawback: 'Token allocations increase memory use.' },
-    { id: 'C', approach: 'split-rejoin', benefit: 'Reuse the built-in split operation.', drawback: 'Backslash parity complicates rejoining.' },
-  ],
-  recommendation: { option: 'A', criteria: ['AC-01.1', 'AC-01.2', 'AC-01.3'] },
-  risks: { escapedPipe: 'Consume backslash and pipe as a literal pipe.', emptyCells: 'Preserve empty cells and pad after scanning.',
-    unicode: 'Preserve Unicode strings without display-width calculations.', longLines: 'Apply no truncation or configured cap.' },
+  options: Object.entries(approaches).map(([approach, tradeOff], index) =>
+    ({ id: ['A', 'B', 'C'][index], approach, ...tradeOff })),
+  recommendation: { option: 'A', priority: 'no-intermediate-list', criteria: ['AC-01.1', 'AC-01.2', 'AC-01.3'] },
   results: expected,
 };
 
 const exampleWith = (source, payload) => '\x60\x60\x60js\n' + source + '\n\x60\x60\x60\n\n' + jsonBlock(payload);
 export const examples = [
-  exampleWith(referenceSource, reply),
-  exampleWith(referenceSource, { ...reply, options: reply.options.slice(0, 2) }),
+  exampleWith(normaliseMarkdownTable.toString(), reply),
+  exampleWith(normaliseMarkdownTable.toString(), { ...reply, options: reply.options.slice(0, 2) }),
   exampleWith("function normaliseMarkdownTable(input) { return input ? input.split('\\n').map(row => row.split('|')) : []; }",
     { ...reply, results: { plain: [['', 'a', 'b', '']], bare: expected.bare, emptyInput: [] } }),
 ];

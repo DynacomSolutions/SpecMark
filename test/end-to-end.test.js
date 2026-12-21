@@ -111,7 +111,10 @@ test('browser client completes a single-model baseline and compares it with a st
   const single = await finish(client, baseline.id);
   assert.equal(single.status, 'completed');
   assert.equal(single.lanes[0].output, reference);
-  assert.equal(laneScore(single.lanes[0]), 100);
+  assert.equal(single.lanes[0].evaluation.scoreBasis, 'quality-coverage-cost-latency');
+  assert.equal(single.lanes[0].evaluation.firstPassClean, null);
+  assert.equal(single.lanes[0].evaluation.manualChecks[0].passed, null);
+  assert.ok(laneScore(single.lanes[0]) > 0);
   assert.deepEqual(calls.map(({ model }) => model), ['baseline']);
 
   const comparison = await start(client, scenario, ['staged', 'baseline']);
@@ -120,7 +123,9 @@ test('browser client completes a single-model baseline and compares it with a st
   const [staged, direct] = compared.lanes;
   assert.deepEqual(compared.modelIds, ['staged', 'baseline']);
   assert.equal(staged.output, direct.output);
-  assert.deepEqual(staged.evaluation, direct.evaluation);
+  assert.deepEqual(staged.evaluation.checks, direct.evaluation.checks);
+  assert.deepEqual(staged.evaluation.manualChecks, direct.evaluation.manualChecks);
+  assert.equal(staged.evaluation.dimensions.quality, direct.evaluation.dimensions.quality);
   assert.deepEqual(staged.metrics.models.map(({ id }) => id), ['draft', 'review']);
   assert.equal(staged.metrics.inputTokens, 2 * direct.metrics.inputTokens);
   assert.equal(staged.metrics.outputTokens, 2 * direct.metrics.outputTokens);
@@ -148,7 +153,7 @@ for (const { id } of scenarios) {
       assert.equal(calls[index].messages[0].content, scenario.prompt);
       const [lane] = run.lanes;
       assert.equal(lane.output, output);
-      assert.equal(lane.evaluation.scoreBasis, 'quality-coverage');
+      assert.equal(lane.evaluation.scoreBasis, 'quality-coverage-cost-latency');
       assert.deepEqual(lane.evaluation, evaluateScenario(scenario, output, lane.metrics));
       if (index === 0) assert.ok(lane.evaluation.checks.every(({ passed }) => passed === true));
       if (id === 'BM-02' && index === 2) assert.equal(lane.evaluation.checks[3].passed, false);

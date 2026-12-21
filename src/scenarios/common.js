@@ -18,19 +18,33 @@ export function metricNumber(metrics, name) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-export function efficiencyScore(config, metrics, qualityGateFactor) {
-  const names = [['costUsd', 'cost', config.efficiencyWeights.cost], ['latencyMs', 'latency', config.efficiencyWeights.latency], ['resourceUnits', 'resource', config.efficiencyWeights.resource]];
-  const ratios = [];
-  for (const [metricName, budgetName, weight] of names) {
+function measureEfficiency(config, metrics, qualityGateFactor) {
+  const ratios = [
+    ['costUsd', 'cost'],
+    ['latencyMs', 'latency'],
+    ['resourceUnits', 'resource'],
+  ].map(([metricName, budgetName]) => {
     const actual = metricNumber(metrics, metricName);
-    const budget = Number(config.budgets[budgetName]);
-    if (actual === null || !(budget > 0) || !(weight > 0)) continue;
-    ratios.push({ ratio: Math.min(2, actual / budget), weight });
-  }
-  if (!ratios.length || ratios.length !== names.filter(([, , weight]) => weight > 0).length) return null;
-  const weightTotal = ratios.reduce((sum, item) => sum + item.weight, 0);
-  const weightedRatio = ratios.reduce((sum, item) => sum + item.ratio * item.weight, 0) / weightTotal;
-  return Math.max(0, Math.min(100, 100 * (1 - 0.5 * weightedRatio) * qualityGateFactor));
+    const budget = config.budgets[budgetName];
+    const weight = config.efficiencyWeights[budgetName];
+    return { budgetName, weight, ratio: actual === null || !(budget > 0) ? null : Math.min(2, actual / budget) };
+  }).filter(({ weight }) => weight > 0);
+  const missing = ratios.filter(({ ratio }) => ratio === null);
+  const measured = ratios.filter(({ ratio }) => ratio !== null);
+  const reduced = missing.length === 1 && missing[0].budgetName === 'resource'
+    && measured.some(({ budgetName }) => budgetName === 'cost')
+    && measured.some(({ budgetName }) => budgetName === 'latency');
+  if (!measured.length || (missing.length && !reduced)) return { value: null, basis: null };
+  const weightTotal = measured.reduce((sum, item) => sum + item.weight, 0);
+  const weightedRatio = measured.reduce((sum, item) => sum + item.ratio * item.weight, 0) / weightTotal;
+  return {
+    value: Math.max(0, Math.min(100, 100 * (1 - 0.5 * weightedRatio) * qualityGateFactor)),
+    basis: reduced ? 'cost-latency' : 'full',
+  };
+}
+
+export function efficiencyScore(config, metrics, qualityGateFactor) {
+  return measureEfficiency(config, metrics, qualityGateFactor).value;
 }
 
 export function evaluateChecks(scenario, outputString, checkers) {
@@ -51,10 +65,14 @@ export function scoreScenario(scenario, outputString, metrics, checkers, gateIds
   const quality = assessment.quality ?? (answered.length ? (passed / checks.length) * 100 : null);
   const gateChecks = gateIds.map((id) => checks.find((check) => check.id === id));
   const gatePassed = Object.hasOwn(assessment, 'gatePassed') ? assessment.gatePassed : gateChecks.length ? (gateChecks.every((check) => check?.passed === true) ? true : gateChecks.some((check) => check?.passed === false) ? false : null) : null;
+  const hardGateRequired = Object.hasOwn(assessment, 'gatePassed') || gateChecks.length > 0;
+  const firstPassClean = gatePassed === false || checks.some(check => check.passed === false) ? false
+    : checks.length && passed === checks.length && (!hardGateRequired || gatePassed === true) ? true : null;
   const minimumCoverage = scenario.minimumEfficiencyCoverage ?? 100;
-  const qualityGateFactor = quality === null || coverage === null ? 0
-    : quality === 0 ? 0 : Math.min(1, minimumCoverage > 0 ? coverage / minimumCoverage : 1);
-  const efficiency = quality === null ? null : efficiencyScore(scenario, metrics, qualityGateFactor);
+  const qualityGateFactor = quality === null || coverage === null || quality === 0 || gatePassed === false ? 0
+    : Math.min(1, minimumCoverage > 0 ? coverage / minimumCoverage : 1);
+  const { value: efficiency, basis: efficiencyBasis } = quality === null ? { value: null, basis: null }
+    : measureEfficiency(scenario, metrics, qualityGateFactor);
   const dimensions = { quality, coverage, efficiency };
   const weighted = [
     [quality, scenario.weights.quality],
@@ -63,10 +81,12 @@ export function scoreScenario(scenario, outputString, metrics, checkers, gateIds
   ].filter(([value]) => value !== null);
   let score = quality !== null && weighted.length ? weighted.reduce((sum, [value, weight]) => sum + value * weight, 0) / weighted.reduce((sum, [, weight]) => sum + weight, 0) : null;
   if (score !== null && gatePassed === false) score = Math.min(score, scenario.gateCeiling);
-  // Provisional results omit the efficiency weight. Compare gated lanes by
-  // gatePassed before comparing scores, and compare like score bases.
-  const scoreBasis = score === null ? 'manual' : efficiency === null ? 'quality-coverage' : 'full';
-  return { score: score === null ? null : Number(score.toFixed(2)), scoreBasis, checks, dimensions, gatePassed };
+  const scoreBasis = score === null ? 'manual' : efficiency === null ? 'quality-coverage'
+    : efficiencyBasis === 'cost-latency' ? 'quality-coverage-cost-latency' : 'full';
+  return {
+    score: score === null ? null : Number(score.toFixed(2)), scoreBasis, efficiencyBasis,
+    checks, dimensions, gatePassed, firstPassClean,
+  };
 }
 
 export function readJson(output) {

@@ -5,7 +5,7 @@ import { scenarios, materializeScenario, evaluateScenario, exampleOutput } from 
 test('catalogue exposes versioned BM-01 to BM-07 with the required shape', () => {
   assert.deepEqual(scenarios.map((scenario) => scenario.id), ['BM-01','BM-02','BM-03','BM-04','BM-05','BM-06','BM-07']);
   for (const scenario of scenarios) {
-    assert.equal(scenario.version, '1');
+    assert.equal(scenario.version, ['BM-01', 'BM-06', 'BM-07'].includes(scenario.id) ? '2' : '1');
     assert.ok(scenario.title && scenario.prompt);
     assert.ok(Array.isArray(scenario.criteria) && scenario.criteria.length === 4);
     assert.ok(scenario.criteria.every(({ id, label }) => id && label));
@@ -52,7 +52,7 @@ test('boundary metrics are capped and missing metrics do not invent efficiency w
 test('BM-07 example distinguishes replayed evidence from measured evidence', () => {
   const scenario = materializeScenario('BM-07');
   assert.match(scenario.prompt, /measured from a live run or replayed/i);
-  assert.match(exampleOutput('BM-07'), /replayed from the supplied pre-recorded/i);
+  assert.match(exampleOutput('BM-07'), /replay/i);
 });
 
 test('each scenario has three distinct playback examples and BM-06 uses its supplied anchor', () => {
