@@ -105,6 +105,49 @@ test('redacts streamed route drafts before forwarding them to the next model', a
   assert.equal(calls[0].messages[0].content, 'Keep this task');
 });
 
+for (const stream of [false, true]) {
+  test('removes complete protected JSON values from a ' + (stream ? 'split' : 'buffered') + ' routed draft', async () => {
+    const calls = [];
+    const draft = JSON.stringify({
+      before: 'a useful result',
+      credentials: [{ data: 'synthetic-array-value', nested: ['a ] bracket', 'a "quote"'] }],
+      details: {
+        api_key: { nested: ['synthetic-object-value', { data: 'a } brace' }] },
+        cookies: ['synthetic-cookie-value'], password: 1234, token: false, other: null,
+      },
+      after: '14:20 UTC',
+    }, null, 2).replace('"credentials"', '"cred\\u0065ntials"');
+    const gateway = createGateway(env(), async (_url, options) => {
+      const request = JSON.parse(options.body);
+      calls.push(request);
+      const content = request.model === 'draft' ? 'X-axis: elapsed seconds\n' + draft : 'reviewed';
+      if (!stream) return { ok: true, status: 200, async json() {
+        return { choices: [{ message: { content } }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
+      } };
+      return streamResponse([
+        ...content.match(/[\s\S]{1,7}/g).map(part =>
+          'data: ' + JSON.stringify({ choices: [{ delta: { content: part } }] }) + '\n\n'),
+        'data: [DONE]\n\n',
+      ]);
+    });
+    const result = await gateway.run({ modelId: 'route', prompt: 'Keep this task', settings: { stream } });
+    assert.equal(result.output, 'reviewed');
+    const prompt = calls[1].messages[0].content;
+    assert.doesNotMatch(prompt, /synthetic-|1234|a \] bracket|a \} brace/);
+    const prefix = 'Keep this task\n\nDraft response:\nX-axis: elapsed seconds\n';
+    assert.ok(prompt.startsWith(prefix));
+    const forwarded = prompt.slice(prefix.length).split('\n\nReview the draft')[0];
+    assert.deepEqual(JSON.parse(forwarded), {
+      before: 'a useful result', credentials: '[REDACTED]',
+      details: {
+        api_key: '[REDACTED]', cookies: '[REDACTED]', password: '[REDACTED]', token: '[REDACTED]', other: null,
+      },
+      after: '14:20 UTC',
+    });
+    assert.ok(forwarded.includes('  "before": "a useful result",\n'));
+  });
+}
+
 test('forwards only a server-shaped run UUID as x-session-id', async () => {
   const headers = [];
   const gateway = createGateway(env(), async (_url, options) => {

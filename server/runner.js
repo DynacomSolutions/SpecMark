@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createAdmissionPolicy } from './admission.js';
-import { redact, redactText } from './storage/redact.js';
+import { endsWithProtectedName, redact, redactText } from './storage/redact.js';
 
 export class RequestError extends Error {
   constructor(status, message) {
@@ -233,7 +233,7 @@ function safeStream(publish, safeText, multilineKey) {
     if (multilineKey || state.held || !event.text.includes('\n')) return;
     const end = state.text.lastIndexOf('\n') + 1;
     const lines = state.text.slice(0, end);
-    if (safeText(lines) !== lines || sensitiveLine.test(lines)) {
+    if (safeText(lines) !== lines || sensitiveLine.test(lines) || endsWithProtectedName(lines)) {
       state.held = true;
       return;
     }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRunner } from '../server/runner.js';
+import { redactText } from '../server/storage/redact.js';
 
 const defaultKey = 'fixture-default.credential';
 const writerKey = 'fixture-writer+credential';
@@ -57,6 +58,30 @@ function assertSafe(value) {
   const json = JSON.stringify(value);
   for (const key of [defaultKey, writerKey, readerKey]) assert.ok(!json.includes(key), 'Gateway key reached a public boundary');
 }
+
+test('retains chart evidence, strips credential headers and hides incomplete protected objects', () => {
+  const draft = 'X-axis: elapsed seconds\nX-API-Key: hidden\n  folded\nX-session-id: hidden\nX-axis: count';
+  assert.equal(redactText(draft), 'X-axis: elapsed seconds\nX-API-Key: [REDACTED]\nX-session-id: [REDACTED]\nX-axis: count');
+  for (const input of ['{"credentials":[{"data":"private"}', '{"headers":{"field":"private"]more']) {
+    const cleaned = redactText(input);
+    assert.doesNotMatch(cleaned, /private|more/);
+    assert.equal(redactText(cleaned), cleaned);
+  }
+});
+
+test('holds a split protected JSON name through its complete value in the run journal', async () => {
+  const pieces = ['{\n  "headers"\n', '  : [\n', '    {"data": "private-contents"}\n', '  ],\n  "note": "kept"\n}'];
+  const { runner, events, snapshots } = fixture(async ({ onEvent }) => {
+    for (const text of pieces) await onEvent({ type: 'output.delta', text });
+    return { output: pieces.join(''), metrics: {} };
+  });
+  const { id } = await runner.create(input);
+  await runner.drain();
+  const log = events.get(id);
+  const stream = log.filter(event => event.type === 'output.delta').map(event => event.text).join('');
+  assert.deepEqual(JSON.parse(stream), { headers: '[REDACTED]', note: 'kept' });
+  assert.doesNotMatch(JSON.stringify([log, snapshots.get(id)]), /private-contents/);
+});
 
 test('filters public model metadata and rejects inputs containing any gateway key', async () => {
   for (const key of [defaultKey, writerKey, readerKey]) {
