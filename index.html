@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="SpecMark model benchmark and orchestration workspace" />
+    <title>SpecMark · Benchmark workspace</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Workspace navigation">
+        <div class="brand"><span class="brand-mark">S</span><span>SpecMark</span><span class="beta">BETA</span></div>
+        <div class="workspace-picker"><span class="workspace-dot"></span><span>Model lab</span><span class="chevron">⌄</span></div>
+        <nav class="nav-group" aria-label="Primary">
+          <p class="nav-label">Workspace</p>
+          <a class="nav-item active" href="#run"><span class="nav-icon">◈</span>Run workspace</a>
+          <a class="nav-item" href="#scenarios"><span class="nav-icon">◇</span>Scenarios <span class="nav-count">12</span></a>
+          <a class="nav-item" href="#benchmarks"><span class="nav-icon">▦</span>Benchmarks</a>
+          <a class="nav-item" href="#history"><span class="nav-icon">↗</span>Run history</a>
+        </nav>
+        <nav class="nav-group" aria-label="Manage">
+          <p class="nav-label">Manage</p>
+          <a class="nav-item" href="#models"><span class="nav-icon">✦</span>Model catalogue</a>
+          <a class="nav-item" href="#routing"><span class="nav-icon">⌘</span>Routing recipes</a>
+          <a class="nav-item" href="#settings"><span class="nav-icon">⚙</span>Settings</a>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="gateway-status"><span class="status-dot live"></span><div><strong>AIS Gateway</strong><small>Connected · private network</small></div><span class="signal">◔</span></div>
+          <div class="user-chip"><span class="avatar avatar-user">TM</span><div><strong>Test operator</strong><small>Workspace owner</small></div><span class="more">•••</span></div>
+        </div>
+      </aside>
+
+      <main class="main-content" id="run">
+        <header class="topbar"><div class="breadcrumbs"><span>Run workspace</span><span class="slash">/</span><strong>New comparison</strong></div><div class="top-actions"><button class="icon-button" aria-label="Notifications">♧<span class="notification-dot"></span></button><button class="avatar avatar-user" aria-label="Account">TM</button></div></header>
+
+        <section class="page-heading"><div><div class="eyebrow"><span class="eyebrow-mark">✦</span>MODEL EVALUATION</div><h1>Compare models with confidence.</h1><p>Turn a real prompt into a repeatable benchmark. Inspect every decision, measure the trade-offs, and keep the evidence.</p></div><div class="heading-actions"><button class="button secondary">Import scenario</button><button class="button primary" id="saveScenario">＋ Save scenario</button></div></section>
+
+        <section class="prompt-card panel" aria-labelledby="prompt-title">
+          <div class="prompt-card-head"><div><span class="step-label">01 / PROMPT</span><h2 id="prompt-title">What should the models solve?</h2></div><div class="prompt-meta"><span class="privacy-chip">◉ Anonymised fixture</span><span class="mono">SCN-014</span></div></div>
+          <textarea id="promptInput" aria-label="Benchmark prompt">Review this anonymised product brief and propose three implementation options. Explain the key trade-offs, identify risks, and recommend one option against the acceptance criteria.</textarea>
+          <div class="prompt-footer"><div class="prompt-tags"><button class="tag active">Product reasoning</button><button class="tag">No tools</button><button class="tag">Structured output</button><button class="tag add-tag">＋</button></div><div class="prompt-hint"><span class="kbd">⌘ ↵</span> to run</div></div>
+        </section>
+
+        <section class="setup-grid">
+          <div class="panel setup-panel"><div class="panel-head"><div><span class="step-label">02 / SCENARIO</span><h2>Evaluation setup</h2></div><button class="text-button">Edit scenario <span>↗</span></button></div>
+            <div class="scenario-row"><span class="scenario-icon">◎</span><div><strong>Product brief review</strong><small>Reasoning · consistency · decision quality</small></div><span class="scenario-state">Ready</span></div>
+            <div class="criteria-list"><div class="criteria-head"><span>Acceptance criteria</span><span class="mono">4 checks</span></div><label><input type="checkbox" checked /> Names at least three viable options</label><label><input type="checkbox" checked /> States concrete trade-offs</label><label><input type="checkbox" checked /> Addresses every supplied risk</label><label><input type="checkbox" checked /> Recommendation is traceable to criteria</label></div>
+          </div>
+          <div class="panel setup-panel"><div class="panel-head"><div><span class="step-label">03 / MODELS</span><h2>Choose the lanes</h2></div><button class="text-button" id="manageModels">Manage <span>↗</span></button></div>
+            <div class="model-select-list">
+              <label class="model-select selected"><input type="checkbox" checked data-model="opus" /><span class="model-avatar opus">O</span><span><strong>Claude Opus 5.5</strong><small>Anthropic · frontier</small></span><span class="model-check">✓</span></label>
+              <label class="model-select selected"><input type="checkbox" checked data-model="astra" /><span class="model-avatar astra">A</span><span><strong>GPT-6 Astra</strong><small>OpenAI · frontier</small></span><span class="model-check">✓</span></label>
+              <label class="model-select selected"><input type="checkbox" checked data-model="helium" /><span class="model-avatar helium">H</span><span><strong>Gemini Helium</strong><small>Google · large</small></span><span class="model-check">✓</span></label>
+              <label class="model-select selected"><input type="checkbox" checked data-model="neon" /><span class="model-avatar neon">N</span><span><strong>Gemini Neon</strong><small>Google · frontier</small></span><span class="model-check">✓</span></label>
+            </div>
+            <div class="model-footer"><span><span class="status-dot ready"></span><b id="selectedCount">4</b> lanes selected</span><span class="mono">Concurrency 4</span></div>
+          </div>
+        </section>
+
+        <section class="run-toolbar"><div class="run-context"><span class="run-status-dot"></span><div><strong id="runState">Ready to run</strong><small>Baseline · independent lanes · same prompt</small></div></div><div class="run-actions"><button class="button ghost" id="resetRun">Reset</button><button class="button run-button" id="runButton"><span class="run-play">▶</span><span id="runButtonLabel">Run benchmark</span><span class="kbd dark">⌘ ↵</span></button></div></section>
+
+        <section class="results-section" aria-labelledby="results-title"><div class="results-head"><div><span class="step-label">04 / OBSERVE</span><h2 id="results-title">Parallel run</h2></div><div class="results-tools"><button class="view-toggle active" data-view="lanes">Lanes</button><button class="view-toggle" data-view="compare">Compare</button><span class="divider"></span><button class="icon-button small" aria-label="More options">•••</button></div></div>
+          <div class="lead-strip"><div class="lead-mark">L</div><div class="lead-copy"><div><strong>Lead evaluator</strong><span class="lead-model">SpecMark ruleset v0.1</span></div><p>Fan out the same prompt, collect evidence from each lane, then score the final answers against the acceptance criteria.</p></div><div class="lead-metrics"><span><b id="wallTime">00:00</b><small>wall time</small></span><span><b id="totalTokens">0</b><small>tokens</small></span><span><b id="totalCost">$0.00</b><small>estimated cost</small></span></div></div>
+          <div class="lane-grid" id="laneGrid"></div>
+        </section>
+
+        <section class="summary-panel panel"><div class="summary-head"><div><span class="step-label">05 / SCORE</span><h2>Cross-lane scorecard</h2></div><span class="pending-chip" id="scoreState">Awaiting run</span></div><div class="score-grid"><div class="score-overview"><div class="score-ring"><span id="overallScore">—</span><small>/ 100</small></div><div><strong>Overall benchmark score</strong><p>Weighted across quality, criteria coverage, and reliability.</p></div></div><div class="score-bars"><div class="score-line"><span>Decision quality</span><div class="bar"><i id="qualityBar" style="width:0%"></i></div><b id="qualityScore">—</b></div><div class="score-line"><span>Criteria coverage</span><div class="bar"><i id="coverageBar" style="width:0%"></i></div><b id="coverageScore">—</b></div><div class="score-line"><span>Efficiency</span><div class="bar"><i id="efficiencyBar" style="width:0%"></i></div><b id="efficiencyScore">—</b></div></div></div><div class="recommendation" id="recommendation"><span class="recommendation-icon">✦</span><div><strong>Run the benchmark to generate a recommendation.</strong><p>Scores are explainable. Every point links back to a criterion and a lane event.</p></div></div></section>
+        <footer class="footer"><span>SpecMark <span class="mono">v0.1</span></span><span>Public fixtures only · No sensitive data</span><span><a href="docs/benchmark-plan.md">Benchmark specification</a><span class="footer-dot">•</span><a href="#docs">API contract</a></span></footer>
+      </main>
+    </div>
+    <script type="module" src="/src/app.js"></script>
+  </body>
+</html>

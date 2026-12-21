@@ -1,0 +1,7 @@
+{
+  "name": "specmark",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "scripts": {"dev": "python3 -m http.server 4173", "check": "node --check src/app.js"}
+}
