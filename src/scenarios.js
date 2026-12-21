@@ -7,8 +7,9 @@ import * as bm06 from './scenarios/bm06.js';
 import * as bm07 from './scenarios/bm07.js';
 import * as bm08 from './scenarios/bm08.js';
 import { cloneScenario } from './scenarios/common.js';
+import { creativeBenchmarks } from './scenarios/creative.js';
 
-const modules = [bm01, bm02, bm03, bm04, bm05, bm06, bm07, bm08];
+const modules = [bm01, bm02, bm03, bm04, bm05, bm06, bm07, bm08, ...creativeBenchmarks];
 export const scenarios = modules.map(({ scenario }) => cloneScenario(scenario));
 const byId = new Map(modules.map((module) => [module.scenario.id, module]));
 
@@ -50,6 +51,7 @@ const taskDetails = {
 export function scenarioParts(id) {
   const module = byId.get(id);
   if (!module) throw new RangeError(`Unknown scenario: ${id}`);
+  if (module.parts) return module.parts.map(({ id, label, description }) => ({ id, label, description }));
   return module.scenario.criteria.map(({ id }) => {
     const [label, description] = taskDetails[id];
     return { id, label, description };
@@ -68,6 +70,7 @@ export function materializeScenario(id, anchorUtcISO = new Date().toISOString(),
     throw new RangeError('Select distinct criterion IDs from the registered scenario.');
   }
   if (chosen.length === parts.length) return scenario;
+  if (module.parts) return module.materialize(anchorUtcISO, chosen.map(part => part.id));
   return {
     ...scenario,
     partIds: chosen.map(part => part.id),

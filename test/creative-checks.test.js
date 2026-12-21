@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { creativeBenchmarks } from '../src/scenarios/creative.js';
+import { checkCreativeProduct, extractCreativeData } from '../src/scenarios/creative-checks.js';
+import { evaluateScenario, exampleOutput, materializeScenario } from '../src/scenarios.js';
+
+const modules = new Map(creativeBenchmarks.map(module => [module.scenario.id, module]));
+
+test('objective fixtures pass every creative product without executing submitted code', () => {
+  for (const module of creativeBenchmarks) {
+    const evaluation = module.evaluateExample(0);
+    assert.equal(evaluation.score, 100, module.scenario.id);
+    assert.ok(evaluation.checks.every(check => check.passed === true), module.scenario.id);
+    const hostile = module.fixtureFor(0).replace('</body>', '<script>throw new Error("must not run")</script></body>');
+    assert.equal(module.evaluate(hostile, {}, module.scenario).score, 100, module.scenario.id);
+  }
+});
+
+test('visible concepts are not treated as product evidence', () => {
+  for (const module of creativeBenchmarks) {
+    const result = evaluateScenario(module.scenario, exampleOutput(module.scenario.id), {});
+    assert.equal(result.score, 0, module.scenario.id);
+    assert.ok(result.checks.every(check => check.passed === false), module.scenario.id);
+  }
+});
+
+test('strict application/json is required and malformed products score zero', () => {
+  const module = modules.get('BM-09');
+  const fixture = module.fixtureFor();
+  assert.equal(module.evaluate(fixture + '\n```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>\n```', {}, module.scenario).score, 100);
+  assert.equal(module.evaluate(fixture.replace('id="specmark-product"', 'id="other"'), {}, module.scenario).score, 0);
+  assert.equal(module.evaluate(fixture.replace('{"product"', '{bad'), {}, module.scenario).score, 0);
+  assert.equal(module.evaluate('```html\n<html><body><script type="application/json">{"product":{"name":"Kestrel R1"}}</script></body></html>\n```', {}, module.scenario).score, 0);
+  assert.equal(extractCreativeData(fixture).data.product.name, 'Kestrel R1');
+});
+
+test('focused creative runs retain only selected checks and score selected evidence', () => {
+  for (const module of creativeBenchmarks) {
+    const id = module.scenario.id;
+    const part = module.parts[1].id;
+    const scenario = materializeScenario(id, '2026-12-22T00:00:00.000Z', [part]);
+    const result = evaluateScenario(scenario, module.fixtureFor(0), {});
+    assert.deepEqual(result.checks.map(check => check.id), [part]);
+    assert.equal(result.score, 100);
+    assert.equal(result.scoreBasis, 'objective');
+    assert.equal(result.gatePassed, null);
+  }
+});
+
+test('creative checks reject genuine broken outcomes instead of pass flags', () => {
+  const site = modules.get('BM-09');
+  const siteBad = site.fixtureFor().replace('"confirmation":"flight-kit"', '"confirmation":"drone"');
+  assert.equal(checkCreativeProduct('site', siteBad)['AC-09.3'].passed, false);
+
+  const film = modules.get('BM-10');
+  const filmBad = film.fixtureFor().replace('"start":1,"duration":1', '"start":4,"duration":1');
+  assert.equal(checkCreativeProduct('promo', filmBad)['AC-10.1'].passed, false);
+
+  const cinematic = modules.get('BM-11');
+  const cinematicBad = cinematic.fixtureFor().replace('"leaderAfter":"trailer"', '"leaderAfter":"leader"');
+  assert.equal(checkCreativeProduct('cinematic', cinematicBad)['AC-11.3'].passed, false);
+
+  const game = modules.get('BM-12');
+  const duplicate = game.fixtureFor().replace('{"type":"gate","id":"gate-3"', '{"type":"gate","id":"gate-2"');
+  assert.equal(checkCreativeProduct('game', duplicate)['AC-12.3'].passed, false);
+  const paused = game.fixtureFor().replace('"elapsed":3,"events"', '"elapsed":4,"events"');
+  assert.equal(checkCreativeProduct('game', paused)['AC-12.4'].passed, false);
+
+  const models = modules.get('BM-13');
+  const geometry = models.fixtureFor().replace('"vertices":100', '"vertices":0');
+  assert.equal(checkCreativeProduct('models', geometry)['AC-13.1'].passed, false);
+});

@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scenarios, materializeScenario, evaluateScenario, exampleOutput } from '../src/scenarios.js';
 
-test('catalogue exposes versioned BM-01 to BM-08 with the required shape', () => {
-  assert.deepEqual(scenarios.map((scenario) => scenario.id), ['BM-01','BM-02','BM-03','BM-04','BM-05','BM-06','BM-07','BM-08']);
+test('catalogue exposes versioned BM-01 to BM-13 with the required shape', () => {
+  assert.deepEqual(scenarios.map((scenario) => scenario.id), ['BM-01','BM-02','BM-03','BM-04','BM-05','BM-06','BM-07','BM-08','BM-09','BM-10','BM-11','BM-12','BM-13']);
   for (const scenario of scenarios) {
     assert.equal(scenario.version, ['BM-01', 'BM-06', 'BM-07'].includes(scenario.id) ? '2' : '1');
     assert.ok(scenario.title && scenario.prompt);
@@ -26,6 +26,13 @@ test('illustrative outputs score positively, with efficiency only when metrics e
   for (const scenario of scenarios) {
     const result = evaluateScenario(scenario, exampleOutput(scenario.id), { costUsd: 0.01, latencyMs: 1000, resourceUnits: 10 });
     assert.equal(result.checks.length, 4);
+    if (scenario.reviewCriteria) {
+      assert.equal(result.score, 0);
+      assert.equal(result.scoreBasis, 'objective');
+      assert.ok(result.checks.every(check => check.passed === false));
+      assert.equal(result.dimensions.efficiency, null);
+      continue;
+    }
     assert.ok(result.checks.some((check) => check.passed === true), scenario.id);
     assert.equal(typeof result.score, 'number');
     assert.equal(typeof result.dimensions.efficiency, 'number');

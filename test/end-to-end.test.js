@@ -153,9 +153,14 @@ for (const { id } of scenarios) {
       assert.equal(calls[index].messages[0].content, scenario.prompt);
       const [lane] = run.lanes;
       assert.equal(lane.output, output);
-      assert.equal(lane.evaluation.scoreBasis, 'quality-coverage-cost-latency');
+      if (scenario.reviewCriteria) {
+        assert.equal(lane.evaluation.scoreBasis, 'objective');
+        assert.equal(lane.evaluation.score, 0);
+        assert.deepEqual(run.scenario.reviewCriteria, scenario.reviewCriteria);
+        assert.ok(lane.evaluation.checks.every(check => check.passed === false));
+      } else assert.equal(lane.evaluation.scoreBasis, 'quality-coverage-cost-latency');
       assert.deepEqual(lane.evaluation, evaluateScenario(scenario, output, lane.metrics));
-      if (index === 0) assert.ok(lane.evaluation.checks.every(({ passed }) => passed === true));
+      if (index === 0 && !scenario.reviewCriteria) assert.ok(lane.evaluation.checks.every(({ passed }) => passed === true));
       if (id === 'BM-02' && index === 2) assert.equal(lane.evaluation.checks[3].passed, false);
       assert.deepEqual(run.events.filter(({ type }) => type === 'criterion.checked').map(({ id, passed }) => [id, passed]),
         lane.evaluation.checks.map(({ id, passed }) => [id, passed]));

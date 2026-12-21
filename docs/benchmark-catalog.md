@@ -18,6 +18,11 @@ Each criterion is a selectable task. A focused run asks for the selected tasks a
 | [BM-06 v2](../src/scenarios/bm06.js) | Temporal anchoring and windows | Checks exact time differences, Bangkok and UK timestamps with GMT or BST, and the record IDs outside the supplied window. | 50/35/15% | 60 |
 | [BM-07 v2](../src/scenarios/bm07.js) | End-to-end resource envelope | Checks the supplied trace digest, provenance, OOM delta, memory, throttling, I/O, pressure, network, P95 latency and scratch cleanup. | 35/25/40% | 50 |
 | [BM-08 v1](../src/scenarios/bm08.js) | Release handover brief | Checks the HOLD decision, 18/24 and 75% QA results, action owners and UTC times, and the unconfirmed support status. | 45/35/20% | 50 |
+| [BM-09 v1](../src/scenarios/creative.js) | Interactive launch website | Reads the Kestrel R1 hero, three keyboard-reachable hotspots, synchronised kit contents, and phone/desktop accessibility settings. | Objective percent | No gate |
+| [BM-10 v1](../src/scenarios/creative.js) | Product launch film | Reads lens-to-airframe reveal order, flight feature timing, a two-second closing pack shot, and playback/export pacing. | Objective percent | No gate |
+| [BM-11 v1](../src/scenarios/creative.js) | Game cinematic | Reads ordered landmarks, two continuous flight tracks, the forward-axis leader change, and the resolved replayable ending. | Objective percent | No gate |
+| [BM-12 v1](../src/scenarios/creative.js) | Playable WebGL race | Reads course gates, elapsed-time movement, ordered single-count crossings, recovered misses, pause arithmetic and restart reset data. | Objective percent | No gate |
+| [BM-13 v1](../src/scenarios/creative.js) | 3D product collection | Reads named mesh geometry, matched accessories, distinct studio materials, viewer controls and a reopening glTF export. | Objective percent | No gate |
 
 BM-01 compares reported vector results. A reviewer must verify the submitted helper and its runtime behaviour. Correct reported results and a code block leave the gate pending manual verification.
 
@@ -38,6 +43,24 @@ Quality measures correctness. Coverage measures criterion evidence. Efficiency u
 | `manual` | Automated score unavailable, including for an edited prompt. |
 
 An incomplete spend subtotal cannot substitute for total cost. Runner samples cannot stand in for a model's resource measurement. Replay scores and metrics describe the simulated fixtures.
+
+## BM-09 to BM-13 objective contract
+
+The five creative scenarios have two separate score paths. The product score is deterministic and independent from the human rubric. Human review criteria remain available for the finished visual experience, but they do not change `evaluation.score`.
+
+The submitted HTML must contain exactly one element with `id="specmark-product"` and `type="application/json"`. The evaluator parses this data as JSON and never executes submitted HTML, JavaScript or media. Missing HTML, a missing block, malformed JSON or missing target data gives zero for every selected criterion. A prose list of keywords or a self-reported pass flag has no effect.
+
+BM-09 checks the Kestrel R1 hero and CTA, exactly three distinct camera, airframe and rotor reveals with keyboard evidence, both kit options with matching contents and confirmation, and phone/desktop breakpoints with keyboard and reduced-motion settings.
+
+BM-10 checks contiguous clip timing from zero, a controlled lens-to-airframe reveal, a water flight clip with visible feature copy, a final Kestrel R1 pack shot held for at least two seconds, and pause, seek, replay and constant-frame-rate local export data.
+
+BM-11 checks ordered start, arch and finish timestamps, two continuous drone tracks with acceleration, banking and rotor motion, a forward-axis first-person overtake with a recorded leader change, and a settled resolved ending with replay and local export.
+
+BM-12 checks three rendered gates in order, movement bounded by elapsed time and speed, keyboard and touch controls, one crossing event per gate, recovered misses, and clock arithmetic that subtracts paused time and resets on restart. The gate and clock checks use event records and cannot be satisfied by declared booleans alone.
+
+BM-13 checks named airframe, shell, four rotor guards, camera, controller and goggles with positive geometry and clearances, five distinct studio material responses, matched accessory scale, viewer controls and a reopening glTF export.
+
+Focused runs retain the requested criterion order and calculate the percent from those checks only. They do not apply a full-run gate. The catalogue examples remain short illustrative concepts. Deterministic replay fixtures are available through the separate `evaluateExample` path and are not inserted into the visible sample transcript.
 
 ## Human review
 
