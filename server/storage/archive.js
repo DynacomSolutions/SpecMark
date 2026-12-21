@@ -13,7 +13,8 @@ function safeText(text) {
   return redactText(text)
     .replace(/\bBasic\s+[A-Za-z0-9+/=]+/gi, '[REDACTED]')
     .replace(/\b(?:sk|pk)_[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]')
-    .replace(/([?&](?:token|key|secret|password)=)[^&\s]+/gi, '$1[REDACTED]');
+    .replace(/([?&](?:token|key|secret|password)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/\[REDACTED\][A-Za-z0-9._~+\/=-]+/g, '[REDACTED]');
 }
 
 function safe(value) {
@@ -118,7 +119,7 @@ export function createArchive(env = process.env) {
   const transport = env.ARCHIVE_TRANSPORT ?? defaultTransport(config);
   let closed = false;
 
-  async function write({ runId, metadata, events = [] }) {
+  async function write({ id, runId = id, metadata, eventStream, events = eventStream ?? [] }) {
     if (closed) throw new Error('Archive is closed');
     if (typeof runId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || safeText(runId) !== runId) {
       throw new Error('Archive runId is required and must be stable');

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { createArchive } from '../server/archive.js';
 
 const config = () => ({
@@ -52,4 +53,30 @@ test('repeat publish uses stable keys and stable manifest', async () => {
 
 test('enabled archive rejects incomplete configuration', () => {
   assert.throws(() => createArchive({ SPECMARK_ARCHIVE_ENABLED: '1' }), /requires bucket/);
+});
+
+test('redacts interleaved model streams and retains usable NDJSON and checksums', async () => {
+  const store = transport();
+  const archive = createArchive({ ...config(), ARCHIVE_TRANSPORT: store });
+  const input = [
+    { type: 'output.delta', modelId: 'a', text: 'Bea' },
+    { type: 'output.delta', modelId: 'b', text: 'Answer ' },
+    { type: 'reasoning.summary', modelId: 'a', text: 'password=\u0022' },
+    { type: 'output.delta', modelId: 'a', text: 'rer synthetic-value' },
+    { type: 'output.delta', modelId: 'b', text: 'retained' },
+    { type: 'reasoning.summary', modelId: 'a', text: 'synthetic-passphrase\u0022' },
+    { type: 'output.delta', modelId: 'c', text: '[REDACTED]' },
+    { type: 'output.delta', modelId: 'c', text: 'synthetic-tail' },
+  ].map((event, index) => ({ ...event, sequence: index + 1 }));
+  const manifest = await archive.write({ runId: 'interleaved', events: input });
+  const ndjson = gunzipSync(store.objects.get('interleaved/events.ndjson.gz')).toString();
+  assert.doesNotMatch(ndjson, /synthetic-(?:value|passphrase|tail)/);
+  const records = ndjson.trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(records.map(event => event.sequence), input.map(event => event.sequence));
+  assert.deepEqual(records.filter(event => event.modelId === 'b'), [input[1], input[4]]);
+  for (const { key, bytes, sha256 } of manifest.objects) {
+    const body = store.objects.get(key);
+    assert.equal(bytes, body.length);
+    assert.equal(sha256, createHash('sha256').update(body).digest('hex'));
+  }
 });

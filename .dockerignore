@@ -13,8 +13,13 @@ server/**
 !server/gateway.js
 !server/telemetry.js
 !server/store.js
+!server/archive.js
+!server/providers/
+server/providers/**
+!server/providers/*.js
 !server/storage/
 server/storage/**
+!server/storage/archive*.js
 !server/storage/postgres.js
 !server/storage/redact.js
 !server/storage/schema.js
@@ -37,6 +42,8 @@ docs/**
 !docs/benchmark-plan.md
 !docs/benchmark-catalog.md
 !docs/api.md
+!docs/gateway.md
+!docs/archives.md
 
 **/*.test.js
 **/*.spec.js
@@ -45,3 +52,6 @@ docs/**
 **/fixtures/
 **/node_modules/
 **/.*
+!manifest.webmanifest
+!icon-192.png
+!icon-512.png

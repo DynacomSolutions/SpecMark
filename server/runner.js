@@ -82,6 +82,7 @@ function manualEvaluation(scenario) {
 }
 
 const terminal = new Set(['completed', 'partial', 'failed', 'cancelled']);
+const archiveOutcome = new Map([['archive.published', 'published'], ['archive.failed', 'failed']]);
 const byteLength = value => Buffer.byteLength(JSON.stringify(value));
 const sensitiveLine = /\bBearer\s*$|\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[_ -]?key|(?:(?:access|refresh|session|bearer)[_ -]?)token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd)["']?[ \t]*[:=]/i;
 
@@ -123,11 +124,14 @@ function safeStream(publish, safeText) {
 
 // Read the ordered log for unfinished output and human reviews. The immutable
 // automated evaluation stays available even after several reviewers score a lane.
-function projectRun(run) {
+function projectRun(run, archiveEnabled) {
   const lanes = new Map(run.lanes.map(lane => [lane.modelId, lane]));
   const streaming = new Map();
   run.reviews = [];
+  if (archiveEnabled && terminal.has(run.status)) run.archive = { status: 'pending' };
   for (const event of run.events) {
+    const outcome = archiveOutcome.get(event.type);
+    if (outcome && run.archive?.status !== 'published') run.archive = { status: outcome };
     const lane = lanes.get(event.laneId);
     if (!lane) continue;
     if (event.type === 'review.recorded') {
@@ -147,6 +151,7 @@ function projectRun(run) {
 
 export function createRunner({ gateway, store, catalogue, startTelemetry, env, archiveRun }) {
   const jobs = new Map();
+  const archiveWrites = new Map();
   const runs = { completed: 0, partial: 0, failed: 0, cancelled: 0 };
   const lanes = { completed: 0, failed: 0, cancelled: 0 };
   let draining = false;
@@ -165,7 +170,35 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   async function get(id) {
     const run = await store.get(id);
     if (!run) throw new RequestError(404, 'Run not found.');
-    return projectRun(run);
+    return projectRun(run, Boolean(archiveRun));
+  }
+
+  function publishArchive(id) {
+    if (archiveWrites.has(id)) return archiveWrites.get(id);
+    const write = (async () => {
+      const run = await store.get(id);
+      if (!run) throw new RequestError(404, 'Run not found.');
+      if (!terminal.has(run.status)) throw new RequestError(409, 'Only finished runs can be archived.');
+      if (run.events.some(event => event.type === 'archive.published')) return { status: 'published' };
+      run.events = run.events.filter(event => !archiveOutcome.has(event.type) && event.type !== 'review.recorded');
+      let status = 'published';
+      try {
+        await archiveRun(run);
+      } catch {
+        status = 'failed';
+        console.error('Unable to archive the run.');
+      }
+      await store.append(id, { type: 'archive.' + status });
+      return { status };
+    })().finally(() => archiveWrites.delete(id));
+    archiveWrites.set(id, write);
+    return write;
+  }
+
+  async function retryArchive(id) {
+    if (draining) throw new RequestError(503, 'This server is draining.');
+    if (!archiveRun) throw new RequestError(503, 'Run archiving is disabled.');
+    return publishArchive(id);
   }
 
   // Serialise only this run's journal writes. Gateway requests and other runs
@@ -305,9 +338,9 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     }).then(async () => {
       if (!archiveRun) return;
       try {
-        await archiveRun(await get(run.id));
+        await publishArchive(run.id);
       } catch {
-        console.error('Unable to archive the run.');
+        console.error('Unable to record the run archive status.');
       }
     }).finally(() => {
       jobs.delete(run.id);
@@ -350,13 +383,14 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
 
   return {
     get config() { return structuredClone(config); },
-    create, get, list: () => store.list(), cancel, review,
+    create, get, list: () => store.list(), cancel, review, retryArchive,
     metrics: () => ({ activeRuns: jobs.size, runs: { ...runs }, lanes: { ...lanes } }),
     get ready() { return !draining && config.configured; },
     beginDrain() { draining = true; },
     async drain() {
       draining = true;
       await Promise.all([...jobs.values()].map(job => job.done));
+      await Promise.allSettled(archiveWrites.values());
     },
   };
 }
