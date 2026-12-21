@@ -157,3 +157,109 @@ test('cancels when the stream aborts after a partial answer', async () => {
     return true;
   });
 });
+
+test('keeps earlier and attributable partial spend when a route step fails', async () => {
+  let requests = 0;
+  const gateway = createGateway(env(), async () => {
+    requests += 1;
+    if (requests === 1) return Response.json({
+      choices: [{ message: { content: 'Draft' } }], usage: { prompt_tokens: 6, completion_tokens: 2, cost_usd: 0.01 },
+    });
+    return streamResponse([
+      'data: {"model":"review-effective","usage":{"prompt_tokens":4,"prompt_tokens_details":{"cached_tokens":2}}}\n\n',
+      'data: {"error":{"message":"private error"}}\n\n',
+    ]);
+  });
+  await assert.rejects(gateway.run({ modelId: 'route' }), error => {
+    assert.equal(error.metrics.costUsd, null);
+    assert.equal(error.metrics.knownCostUsd, 0.010006);
+    assert.equal(error.metrics.costBasis, 'mixed');
+    assert.equal(error.metrics.partialUsage, true);
+    assert.equal(error.metrics.models[0].costUsd, 0.01);
+    assert.equal(error.metrics.failedStep.responseModel, 'review-effective');
+    assert.equal(error.metrics.failedStep.costUsd, null);
+    assert.equal(error.metrics.failedStep.knownCostUsd, 0.000006);
+    assert.equal(error.metrics.failedStep.uncachedInputTokens, 2);
+    assert.equal(error.metrics.failedStep.cacheReadTokens, 2);
+    assert.doesNotMatch(JSON.stringify(error), /private error/);
+    return true;
+  });
+});
+
+test('exposes a sanitised rate limit with cooldown and makes one request', async () => {
+  let requests = 0;
+  const gateway = createGateway(env(), async () => {
+    requests += 1;
+    return Response.json({ private: 'hidden response body' }, { status: 429, headers: {
+      'retry-after': '7', 'x-request-id': 'private-request-id',
+    } });
+  });
+  await assert.rejects(gateway.run({ modelId: 'draft' }), error => {
+    assert.equal(error.status, 429);
+    assert.equal(error.failureKind, 'rate_limited');
+    assert.equal(error.retryable, true);
+    assert.equal(error.retryAfterMs, 7000);
+    assert.doesNotMatch(JSON.stringify(error), /hidden response body|private-request-id/);
+    return true;
+  });
+  assert.equal(requests, 1);
+});
+
+test('times out a stalled stream using the shorter model timeout and preserves usage', async () => {
+  const config = JSON.parse(models);
+  config[0].timeoutMs = 15;
+  let requestSignal;
+  const gateway = createGateway(env({ SPECMARK_MODELS: JSON.stringify(config) }), async (_url, options) => {
+    requestSignal = options.signal;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"usage":{"prompt_tokens":10}}\n\n'));
+        requestSignal.addEventListener('abort', () => controller.error(requestSignal.reason), { once: true });
+      },
+    });
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+  });
+  // The native timeout signal does not retain the event loop.
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    await assert.rejects(gateway.run({ modelId: 'draft', settings: { timeoutMs: 100, deadlineMs: 1000 } }), error => {
+      assert.equal(error.code, 'TIMEOUT');
+      assert.equal(error.failureKind, 'timeout');
+      assert.equal(error.timeoutScope, 'step');
+      assert.equal(error.metrics.failedStep.effectiveSettings.timeoutMs, 15);
+      assert.equal(error.metrics.knownCostUsd, 0.00001);
+      return true;
+    });
+    assert.equal(requestSignal.aborted, true);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
+test('shares the route deadline and stops spending at the configured cost threshold', async () => {
+  let requests = 0;
+  const gateway = createGateway(env(), async () => {
+    requests += 1;
+    return Response.json({
+      choices: [{ message: { content: 'Answer' } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, cost_usd: 0.02 },
+    });
+  });
+  await assert.rejects(gateway.run({ modelId: 'route', settings: { deadlineMs: 0 } }), {
+    code: 'TIMEOUT', timeoutScope: 'route',
+  });
+  assert.equal(requests, 0);
+  await assert.rejects(gateway.run({ modelId: 'route', settings: { maxCostUsd: 0.02 } }), error => {
+    assert.equal(error.code, 'BUDGET_EXCEEDED');
+    assert.equal(error.metrics.knownCostUsd, 0.02);
+    assert.equal(error.metrics.models.length, 1);
+    return true;
+  });
+  assert.equal(requests, 1);
+  await assert.rejects(gateway.run({ modelId: 'draft', settings: { maxCostUsd: 0.01 } }), error => {
+    assert.equal(error.code, 'BUDGET_EXCEEDED');
+    assert.equal(error.metrics.costUsd, 0.02);
+    return true;
+  });
+  assert.equal(requests, 2);
+});

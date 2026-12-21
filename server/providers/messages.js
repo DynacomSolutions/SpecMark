@@ -2,12 +2,15 @@ import { normalUsage } from './shared.js';
 
 const tool = block => ({ name: block.name, id: block.id });
 const usageOf = usage => normalUsage(usage, {
-  input: usage?.input_tokens,
-  output: usage?.output_tokens,
-  extraInput: [usage?.cache_creation_input_tokens, usage?.cache_read_input_tokens],
+  uncachedInputTokens: usage?.input_tokens,
+  outputTokens: usage?.output_tokens,
+  cacheWriteTokens: usage?.cache_creation_input_tokens,
+  cacheReadTokens: usage?.cache_read_input_tokens,
+  reasoningTokens: usage?.reasoning_tokens,
 });
 
 export const messages = {
+  cacheTokensAddToInput: true,
   versions: ['v1'],
   path: () => '/messages',
   headers: { 'anthropic-version': '2023-06-01' },
@@ -26,6 +29,7 @@ export const messages = {
   json(body) {
     const blocks = body.content ?? [];
     return {
+      responseModel: body.response_model ?? body.model,
       output: blocks.filter(block => block.type === 'text').map(block => block.text).join(''),
       tools: blocks.filter(block => block.type === 'tool_use' || block.type === 'server_tool_use').map(tool),
       usage: usageOf(body.usage),
@@ -35,7 +39,7 @@ export const messages = {
   frame(body, event) {
     switch (body.type ?? event) {
       case 'message_start':
-        return { usage: usageOf(body.message?.usage) };
+        return { responseModel: body.message?.response_model ?? body.message?.model, usage: usageOf(body.message?.usage) };
       case 'message_delta':
         return { usage: usageOf(body.usage) };
       case 'content_block_start': {
@@ -49,7 +53,7 @@ export const messages = {
       case 'message_stop':
         return { done: true };
       case 'error':
-        return { error: true };
+        return { usage: usageOf(body.usage), error: true };
       default:
         return {};
     }

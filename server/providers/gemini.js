@@ -5,14 +5,17 @@ function read(body) {
   const parts = (candidate?.content?.parts ?? []).filter(part => !part.thought);
   const usage = body.usageMetadata;
   return {
+    responseModel: body.response_model ?? body.modelVersion,
     output: parts.map(part => part.text).join(''),
     tools: parts.filter(part => part.functionCall)
       .map(({ functionCall }) => ({ name: functionCall.name, id: functionCall.id })),
     usage: normalUsage(usage, {
-      input: usage?.promptTokenCount,
-      output: usage?.candidatesTokenCount,
-      extraInput: [usage?.toolUsePromptTokenCount],
-      extraOutput: [usage?.thoughtsTokenCount],
+      inputTokens: usage?.promptTokenCount,
+      toolInputTokens: usage?.toolUsePromptTokenCount,
+      answerTokens: usage?.candidatesTokenCount,
+      cacheReadTokens: usage?.cachedContentTokenCount,
+      cacheWriteTokens: usage?.cacheWriteTokenCount,
+      reasoningTokens: usage?.thoughtsTokenCount,
     }),
     finished: Boolean(candidate?.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED'),
     error: Boolean(body.error || body.promptFeedback?.blockReason
@@ -21,6 +24,7 @@ function read(body) {
 }
 
 export const gemini = {
+  reasoningTokensAddToOutput: true,
   versions: ['v1', 'v1beta'],
   path: (model, stream) => `/models/${encodeURIComponent(model)}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
   payload(_model, prompt, { temperature, maxTokens, effort, json }) {

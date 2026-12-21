@@ -12,11 +12,18 @@ const tool = item => ({
   name: namedTools.has(item.type) ? item.name : builtInTools.get(item.type),
   id: item.call_id ?? item.id,
 });
-const usageOf = usage => normalUsage(usage, { input: usage?.input_tokens, output: usage?.output_tokens });
+const usageOf = usage => normalUsage(usage, {
+  inputTokens: usage?.input_tokens,
+  outputTokens: usage?.output_tokens,
+  cacheReadTokens: usage?.input_tokens_details?.cached_tokens,
+  cacheWriteTokens: usage?.input_tokens_details?.cache_write_tokens,
+  reasoningTokens: usage?.output_tokens_details?.reasoning_tokens,
+});
 
 function read(body) {
   const parts = body.output ?? [];
   return {
+    responseModel: body.response_model ?? body.model,
     output: parts.filter(item => item.type === 'message' && item.role === 'assistant')
       .flatMap(message => message.content ?? []).filter(part => part.type === 'output_text')
       .map(part => part.text).join(''),
@@ -49,6 +56,9 @@ export const responses = {
   json: read,
   frame(body, event) {
     switch (body.type ?? event) {
+      case 'response.created':
+      case 'response.in_progress':
+        return { responseModel: body.response?.response_model ?? body.response?.model };
       case 'response.output_text.delta':
         return { output: body.delta };
       case 'response.reasoning_summary_text.delta':
@@ -60,9 +70,9 @@ export const responses = {
         return { ...read(body.response), done: true, snapshot: true };
       case 'response.failed':
       case 'response.incomplete':
-        return { usage: usageOf(body.response?.usage), error: true };
+        return { ...read(body.response ?? {}), snapshot: true, error: true };
       case 'error':
-        return { error: true };
+        return { usage: usageOf(body.usage), error: true };
       default:
         return {};
     }

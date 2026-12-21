@@ -2,13 +2,18 @@ import { normalUsage } from './shared.js';
 
 function read(body, streaming) {
   const message = streaming ? body.choices?.[0]?.delta : body.choices?.[0]?.message;
+  const usage = body.usage;
   return {
+    responseModel: body.response_model ?? body.model,
     output: message?.content,
     summaries: [message?.reasoning_summary ?? body.reasoning_summary],
     tools: (message?.tool_calls ?? []).map(call => ({ name: call.function?.name, id: call.id })),
-    usage: normalUsage(body.usage, {
-      input: body.usage?.prompt_tokens ?? body.usage?.input_tokens,
-      output: body.usage?.completion_tokens ?? body.usage?.output_tokens,
+    usage: normalUsage(usage, {
+      inputTokens: usage?.prompt_tokens ?? usage?.input_tokens,
+      outputTokens: usage?.completion_tokens ?? usage?.output_tokens,
+      cacheReadTokens: usage?.prompt_tokens_details?.cached_tokens ?? usage?.input_tokens_details?.cached_tokens,
+      cacheWriteTokens: usage?.prompt_tokens_details?.cache_write_tokens ?? usage?.input_tokens_details?.cache_write_tokens,
+      reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? usage?.output_tokens_details?.reasoning_tokens,
     }),
     error: Boolean(body.error),
   };

@@ -18,11 +18,13 @@ const writer = {
 const reviewer = {
   id: 'reviewer', protocol: 'anthropic-messages', route: '/gateway/sample-reviewer/v1',
   upstreamModel: 'imaginary-reviewer-v3', credential: 'REVIEWER', instructions: 'A test system instruction.',
-  maxTokens: 200, effortMap: { low: null }, inputUsdPerMillion: 1, outputUsdPerMillion: 2,
+  maxTokens: 200, efforts: ['low', 'high'], effortMap: { low: null },
+  inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.1, cacheWriteUsdPerMillion: 1.25,
 };
 const gemini = {
   id: 'generator', protocol: 'gemini-generate-content', route: '/gateway/sample-generator/v1beta',
-  upstreamModel: 'imaginary-generator-v4', effortMap: { low: 32 }, inputUsdPerMillion: 1, outputUsdPerMillion: 2,
+  upstreamModel: 'imaginary-generator-v4', efforts: ['low', 'high'], effortMap: { low: 32 },
+  inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.2,
 };
 
 const env = (models, overrides) => ({ ...base, SPECMARK_MODELS: JSON.stringify(models), ...overrides });
@@ -52,13 +54,13 @@ test('routes Responses to Messages with separate app credentials and private rou
       frame({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'safe-call', name: 'lookup', arguments: 'private arguments' } }),
       frame({ delta: 'Draft: café' }, 'response.output_text.delta'),
       frame({ type: 'response.completed', response: {
-        status: 'completed',
+        status: 'completed', model: 'imaginary-writer-effective',
         output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Draft: café' }] }],
         usage: { input_tokens: 12, output_tokens: 6 },
       } }),
     ]);
     return json({
-      type: 'message',
+      type: 'message', model: 'imaginary-reviewer-effective',
       content: [{ type: 'thinking', thinking: 'raw Anthropic thought' }, { type: 'text', text: 'Final answer.' }],
       usage: { input_tokens: 11, cache_creation_input_tokens: 2, cache_read_input_tokens: 1, output_tokens: 5, cost_usd: 0.01 },
     });
@@ -92,11 +94,18 @@ test('routes Responses to Messages with separate app credentials and private rou
   assert.equal(result.metrics.outputTokens, 11);
   assert.equal(result.metrics.models[0].costUsd, 0.000048);
   assert.equal(result.metrics.costUsd, 0.010048);
+  assert.equal(result.metrics.costBasis, 'mixed');
+  assert.deepEqual(result.metrics.models.map(model => [model.responseModel, model.modelSource, model.appliedEffort]), [
+    ['imaginary-writer-effective', 'response_body', 'low'],
+    ['imaginary-reviewer-effective', 'response_body', null],
+  ]);
+  assert.deepEqual(result.metrics.models.map(model => model.effectiveSettings.stream), [true, false]);
   assert.ok(result.metrics.latencyMs >= result.metrics.ttftMs && result.metrics.ttftMs >= 0);
   assert.deepEqual(events.filter(event => event.type === 'output.delta').map(event => event.text), ['Draft: café']);
   assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['Public summary.']);
   assert.deepEqual(events.filter(event => event.type === 'tool.called').map(event => [event.tool, event.toolCallId]), [['lookup', 'safe-call']]);
-  assert.doesNotMatch(JSON.stringify({ result, events, models: gateway.models }), /private|raw .*thought|example-key|sample-writer|imaginary/);
+  assert.doesNotMatch(JSON.stringify({ result, events, models: gateway.models }), /private|raw .*thought|example-key|sample-writer|sample-reviewer/);
+  assert.doesNotMatch(JSON.stringify(gateway.models), /imaginary/);
 });
 
 test('combines split Messages usage and keeps thinking, tool arguments and split credentials private', async () => {
@@ -106,7 +115,9 @@ test('combines split Messages usage and keeps thinking, tool arguments and split
     assert.equal(request.max_tokens, 200);
     assert.equal(request.output_config.effort, 'high');
     return sse([
-      frame({ type: 'message_start', message: { usage: { input_tokens: 4, cache_read_input_tokens: 2, output_tokens: 1 } } }),
+      frame({ type: 'message_start', message: { model: 'imaginary-reviewer-stream', usage: {
+        input_tokens: 4, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 1,
+      } } }),
       frame({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'raw thought' } }),
       frame({ type: 'content_block_start', content_block: { type: 'tool_use', id: 'call-1', name: 'lookup', input: { hidden: true } } }),
       frame({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: 'private tool arguments' } }),
@@ -119,9 +130,14 @@ test('combines split Messages usage and keeps thinking, tool arguments and split
   });
   const result = await gateway.run({ modelId: 'reviewer', settings: { effort: 'high' }, onEvent: event => events.push(event) });
   assert.equal(result.output, 'Answer [REDACTED].');
-  assert.equal(result.metrics.inputTokens, 6);
+  assert.equal(result.metrics.inputTokens, 9);
+  assert.equal(result.metrics.uncachedInputTokens, 4);
+  assert.equal(result.metrics.cacheReadTokens, 2);
+  assert.equal(result.metrics.cacheWriteTokens, 3);
   assert.equal(result.metrics.outputTokens, 7);
-  assert.equal(result.metrics.costUsd, 0.00002);
+  assert.equal(result.metrics.costUsd, 0.00002195);
+  assert.equal(result.metrics.models[0].responseModel, 'imaginary-reviewer-stream');
+  assert.equal(result.metrics.models[0].modelSource, 'stream_start');
   assert.equal(events.find(event => event.type === 'tool.called').tool, 'lookup');
   assert.doesNotMatch(JSON.stringify(events), /hidden|private tool|raw thought|reviewer-exam/);
 });
@@ -130,15 +146,16 @@ test('uses Gemini generateContent JSON and streams through the last usage frame'
   const calls = [];
   const events = [];
   const usageMetadata = { promptTokenCount: 3, toolUsePromptTokenCount: 1, candidatesTokenCount: 2, thoughtsTokenCount: 3 };
-  const answer = text => ({ candidates: [{ content: { parts: [
+  const answer = text => ({ modelVersion: 'imaginary-generator-effective', candidates: [{ content: { parts: [
     { thought: true, text: 'raw thought', thoughtSignature: 'hidden signature' },
     { functionCall: { name: 'lookup', id: 'call-2', args: { private: true } } },
     { text },
   ] }, finishReason: 'STOP' }] });
   const gateway = createGateway(env([gemini]), async (url, options) => {
     calls.push({ url: String(url), ...options, body: JSON.parse(options.body) });
-    return calls.length === 1 ? json({ ...answer('{"ok":true}'), usageMetadata })
-      : sse([frame(answer('Streamed.')), frame({ usageMetadata })], 'text/event-stream');
+    return calls.length === 1 ? json({ ...answer('{"ok":true}'), usageMetadata: { ...usageMetadata, cachedContentTokenCount: 2 } })
+      : sse([frame(answer('Streamed.')), frame({ usageMetadata }), frame({ usageMetadata: { cachedContentTokenCount: 2 } })],
+        'text/event-stream');
   });
   const buffered = await gateway.run({ modelId: 'generator', prompt: 'Question', settings: {
     stream: false, json: true, effort: 'low', maxTokens: 100, temperature: 0,
@@ -160,7 +177,11 @@ test('uses Gemini generateContent JSON and streams through the last usage frame'
   for (const run of [buffered, streamed]) {
     assert.equal(run.metrics.inputTokens, 4);
     assert.equal(run.metrics.outputTokens, 5);
-    assert.equal(run.metrics.costUsd, 0.000014);
+    assert.equal(run.metrics.uncachedInputTokens, 2);
+    assert.equal(run.metrics.cacheReadTokens, 2);
+    assert.equal(run.metrics.reasoningTokens, 3);
+    assert.equal(run.metrics.costUsd, 0.0000124);
+    assert.equal(run.metrics.models[0].responseModel, 'imaginary-generator-effective');
   }
   assert.equal(events.filter(event => event.type === 'tool.called').length, 2);
   assert.doesNotMatch(JSON.stringify(events), /raw thought|hidden signature|private/);
@@ -223,8 +244,12 @@ test('rejects invalid routes, aliases and route steps before sending a request',
     await assert.rejects(gateway.run({ modelId: 'writer' }), { code: 'NOT_CONFIGURED' });
   }
   const needsLimit = createGateway(env([{ ...reviewer, maxTokens: undefined }]), fetch);
-  await assert.rejects(needsLimit.run({ modelId: 'reviewer' }), {
-    code: 'INVALID_SETTINGS', metrics: { inputTokens: null, outputTokens: null, costUsd: null, latencyMs: null, ttftMs: null, models: [] },
+  await assert.rejects(needsLimit.run({ modelId: 'reviewer' }), error => {
+    assert.equal(error.code, 'INVALID_SETTINGS');
+    assert.equal(error.metrics.knownCostUsd, null);
+    assert.equal(error.metrics.latencyMs, null);
+    assert.deepEqual(error.metrics.models, []);
+    return true;
   });
 });
 
@@ -241,4 +266,93 @@ test('blocks native 3xx responses and forwards the abort signal to each request'
   controller.abort();
   await assert.rejects(gateway.run({ modelId: 'writer', signal: controller.signal }), { code: 'CANCELLED' });
   assert.equal(calls, 1);
+});
+
+test('advertises named effort choices and applies each step capability and default', async () => {
+  const configs = [
+    writer,
+    { ...reviewer, effort: 'medium', efforts: ['medium'] },
+    { ...gemini, allowEffort: false, effort: 'high' },
+    { id: 'route', steps: ['writer', 'reviewer', 'generator'], instructions: 'internal route instruction' },
+  ];
+  const calls = [];
+  const gateway = createGateway(env(configs), async (_url, { body }) => {
+    calls.push(JSON.parse(body));
+    return [
+      json({ status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Draft' }] }] }),
+      json({ type: 'message', content: [{ type: 'text', text: 'Review' }] }),
+      json({ candidates: [{ content: { parts: [{ text: 'Final' }] } }] }),
+    ][calls.length - 1];
+  });
+  assert.deepEqual(gateway.models.map(model => model.efforts), [['low', 'high'], ['medium'], [], ['low', 'high', 'medium']]);
+  assert.doesNotMatch(JSON.stringify(gateway.models), /internal route instruction/);
+  const result = await gateway.run({ modelId: 'route', settings: { effort: 'high' } });
+  assert.deepEqual([
+    calls[0].reasoning.effort, calls[1].output_config.effort, calls[2].generationConfig.thinkingConfig,
+  ], ['high', 'medium', undefined]);
+  assert.deepEqual(result.metrics.models.map(model => model.appliedEffort), ['high', 'medium', null]);
+  assert.equal(result.metrics.models[2].modelSource, 'missing');
+  assert.equal(result.metrics.models[2].responseModel, null);
+});
+
+test('redacts inactive aliases and overlapping credentials before emissions and draft forwarding', async () => {
+  const aliases = {
+    SPECMARK_GATEWAY_KEY_EXTRA: 'sample-prefix-secret',
+    SPECMARK_GATEWAY_KEY_OVERLAP: 'sample-prefix',
+  };
+  const events = [];
+  let reviewRequest;
+  const configs = [{ ...writer, label: 'Writer sample-prefix-secret' }, reviewer,
+    { id: 'route', steps: ['writer', 'reviewer'] }];
+  const gateway = createGateway(env(configs, aliases), async (url, { body }) => {
+    if (String(url).endsWith('/messages')) {
+      reviewRequest = JSON.parse(body);
+      return json({ content: [{ type: 'text', text: 'Review for default-example-key' }] });
+    }
+    return sse([
+      frame({ type: 'response.created', response: { model: 'release-sample-prefix-secret' } }),
+      frame({ type: 'response.output_text.delta', delta: 'Draft sample-prefix' }),
+      frame({ type: 'response.output_text.delta', delta: '-secret and reviewer-exam' }),
+      frame({ type: 'response.output_text.delta', delta: 'ple-key.' }),
+      frame({ type: 'response.reasoning_summary_text.delta', delta: 'writer-example' }),
+      frame({ type: 'response.reasoning_summary_text.delta', delta: '-key' }),
+      frame({ type: 'response.output_item.added', item: {
+        type: 'function_call', call_id: 'reviewer-example-key', name: 'sample-prefix-secret', arguments: 'hidden-tool-input',
+      } }),
+      frame({ type: 'response.completed', response: { status: 'completed' } }),
+    ]);
+  });
+  const result = await gateway.run({ modelId: 'route', prompt: 'Question sample-prefix-secret', onEvent: event => events.push(event) });
+  assert.equal(result.output, 'Review for [REDACTED]');
+  assert.equal(result.metrics.models[0].responseModel, 'release-[REDACTED]');
+  assert.equal(events.filter(event => event.type === 'output.delta').map(event => event.text).join(''),
+    'Draft [REDACTED] and [REDACTED].');
+  assert.match(reviewRequest.messages[0].content, /Question \[REDACTED\][\s\S]*Draft \[REDACTED\] and \[REDACTED\]\./);
+  assert.doesNotMatch(JSON.stringify({ result, events, reviewRequest, models: gateway.models }),
+    /example-key|sample-prefix|hidden-tool-input/);
+});
+
+test('prices Responses cache reads and reasoning once and gives gateway-reported zero precedence', async () => {
+  const model = { ...writer, streamOnly: false, cacheReadUsdPerMillion: 0.5, reasoningUsdPerMillion: 5 };
+  const run = async usage => {
+    const gateway = createGateway(env([model]), async () => json({
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer' }] }],
+      usage,
+    }));
+    return (await gateway.run({ modelId: 'writer', settings: { stream: false } })).metrics;
+  };
+  const usage = {
+    input_tokens: 12, input_tokens_details: { cached_tokens: 8 },
+    output_tokens: 6, output_tokens_details: { reasoning_tokens: 5 },
+  };
+  const estimated = await run(usage);
+  assert.deepEqual([estimated.inputTokens, estimated.uncachedInputTokens, estimated.cacheReadTokens,
+    estimated.outputTokens, estimated.reasoningTokens], [12, 4, 8, 6, 5]);
+  assert.equal(estimated.costUsd, 0.000041);
+  assert.equal(estimated.costBasis, 'tariff_estimate');
+  const charged = await run({ ...usage, cost_usd: 0 });
+  assert.equal(charged.costUsd, 0);
+  assert.equal(charged.knownCostUsd, 0);
+  assert.equal(charged.costBasis, 'gateway_reported');
 });

@@ -13,12 +13,21 @@ const protocols = new Map([
 const safePath = /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/?$/;
 const modelName = /^[A-Za-z0-9_-][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._:-]*)*$/;
 const credentialAlias = /^[A-Z][A-Z0-9_]*$/;
+const tokenFields = ['inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'reasoningTokens'];
+const tariffFields = ['inputUsdPerMillion', 'cacheReadUsdPerMillion', 'cacheWriteUsdPerMillion',
+  'outputUsdPerMillion', 'reasoningUsdPerMillion'];
 
 class GatewayError extends Error {
   constructor(code, message, details = {}) {
     super(message);
     this.name = 'GatewayError';
     this.code = code;
+    this.failureKind = ({
+      CANCELLED: 'cancelled', TIMEOUT: 'timeout', INVALID_SETTINGS: 'invalid_request',
+      UNKNOWN_MODEL: 'invalid_request', BUDGET_EXCEEDED: 'budget_exhausted',
+      NOT_CONFIGURED: 'not_configured', UPSTREAM_UNAVAILABLE: 'upstream_unavailable',
+    })[code] ?? 'upstream_error';
+    this.retryable = code === 'UPSTREAM_UNAVAILABLE';
     Object.assign(this, details);
   }
 }
@@ -35,11 +44,12 @@ function safeModel(entry) {
       || entry.steps.some(step => typeof step !== 'string' || !step.trim())) return null;
     model.steps = [...entry.steps];
   } else {
-    for (const field of ['inputUsdPerMillion', 'outputUsdPerMillion']) {
+    for (const field of tariffFields) {
       const value = numberOrUndefined(entry[field]);
       if (value !== undefined) model[field] = value;
     }
-    if (Array.isArray(entry.efforts)) model.efforts = entry.efforts.filter(effort => text(effort));
+    const choices = effortChoices(entry);
+    if (choices !== undefined) model.efforts = choices;
   }
   return model;
 }
@@ -103,18 +113,44 @@ function cancellation(signal) {
   if (signal?.aborted) throw new GatewayError('CANCELLED', 'Gateway request cancelled');
 }
 
-function settingsFor(settings, entry) {
-  const effort = text(text(settings.effort)?.trim()) ?? text(entry.effort);
+function effortValue(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : text(text(value)?.trim());
+}
+
+function effortChoices(entry) {
+  if (entry.allowEffort === false) return [];
   const map = entry.effortMap;
-  const mappedEffort = map && effort !== undefined && Object.hasOwn(map, effort) ? map[effort] : effort;
+  const choices = Array.isArray(entry.efforts) ? entry.efforts : map ? Object.keys(map) : undefined;
+  if (choices) return [...new Set(choices.filter(effort => text(effort)
+    && (!map || !Object.hasOwn(map, effort) || effortValue(map[effort]) !== undefined)))];
+  const legacy = (entry.protocol ?? 'chat-completions') === 'chat-completions' && entry.route === undefined;
+  return legacy || entry.allowEffort === true ? undefined : [];
+}
+
+function settingsFor(settings, { entry, adapter }, isRoute) {
+  const requestedEffort = text(text(settings.effort)?.trim());
+  const defaultEffort = effortValue(entry.effort);
+  const map = entry.effortMap;
+  const mapped = requestedEffort !== undefined && map && Object.hasOwn(map, requestedEffort);
+  const choices = effortChoices(entry);
+  const supportsRequested = choices ? choices.includes(requestedEffort) : !isRoute;
+  const omitRequested = mapped && map[requestedEffort] === null;
+  let effort;
+  if (entry.allowEffort !== false && !omitRequested) {
+    effort = supportsRequested && requestedEffort !== undefined ? requestedEffort : defaultEffort;
+    if (map && effort !== undefined && Object.hasOwn(map, effort)) effort = effortValue(map[effort]);
+    if (adapter !== gemini && typeof effort === 'number') effort = undefined;
+    if (adapter === gemini && typeof effort === 'string') effort = effort.toUpperCase();
+  }
   const format = settings.responseFormat ?? (settings.json ? 'json_object' : undefined);
   return {
+    requestedEffort,
     temperature: entry.allowTemperature === false ? undefined : numberOrUndefined(settings.temperature ?? entry.temperature),
     maxTokens: entry.allowMaxTokens === false ? undefined : numberOrUndefined(settings.maxTokens ?? entry.maxTokens),
-    effort: typeof mappedEffort === 'number' || typeof mappedEffort === 'string' ? mappedEffort : undefined,
-    json: format === 'json_object' || format?.type === 'json_object',
+    effort,
+    json: adapter !== messages && (format === 'json_object' || format?.type === 'json_object'),
     instructions: text(entry.instructions),
-    reasoningSummaries: entry.reasoningSummaries === true,
+    reasoningSummaries: adapter === responses && entry.reasoningSummaries === true,
   };
 }
 
@@ -122,77 +158,156 @@ function elapsed(startedAt) {
   return Math.max(0, Math.round(performance.now() - startedAt));
 }
 
-function tariffCost({ inputTokens, outputTokens }, model) {
-  const { inputUsdPerMillion: input, outputUsdPerMillion: output } = model;
-  if (input === undefined || output === undefined || inputTokens === null || outputTokens === null) return null;
-  return Number((((inputTokens * input) + (outputTokens * output)) / 1_000_000).toFixed(8));
+function tokenMetrics(usage, adapter) {
+  const { cacheReadTokens = null, cacheWriteTokens = null, reasoningTokens = null } = usage;
+  const cached = (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
+  const inputTokens = adapter.cacheTokensAddToInput
+    ? (usage.uncachedInputTokens === undefined ? null : usage.uncachedInputTokens + cached)
+    : (usage.inputTokens === undefined ? null : usage.inputTokens + (usage.toolInputTokens ?? 0));
+  const cacheableInput = inputTokens === null ? null : inputTokens - (usage.toolInputTokens ?? 0);
+  const uncachedInputTokens = cacheableInput !== null && cached <= cacheableInput ? inputTokens - cached : null;
+  const outputTokens = adapter.reasoningTokensAddToOutput
+    ? (usage.answerTokens === undefined ? null : usage.answerTokens + (reasoningTokens ?? 0))
+    : usage.outputTokens ?? null;
+  return { inputTokens, uncachedInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, reasoningTokens };
 }
 
-function safeChunks(key, publish) {
+function price(usage, model, supplied) {
+  if (supplied !== undefined) return { costUsd: supplied, knownCostUsd: supplied, costBasis: 'gateway_reported' };
+  const { inputTokens, uncachedInputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens } = usage;
+  const validInput = inputTokens === null || uncachedInputTokens !== null;
+  const validOutput = outputTokens === null || reasoningTokens === null || reasoningTokens <= outputTokens;
+  const splitOutput = model.reasoningUsdPerMillion !== undefined || outputTokens === null;
+  const answerTokens = validOutput && outputTokens !== null
+    ? (splitOutput && reasoningTokens === null ? null : outputTokens - (splitOutput ? reasoningTokens : 0)) : null;
+  const buckets = [
+    [uncachedInputTokens, model.inputUsdPerMillion],
+    [cacheReadTokens, model.cacheReadUsdPerMillion, true],
+    [cacheWriteTokens, model.cacheWriteUsdPerMillion, true],
+    [answerTokens, model.outputUsdPerMillion],
+    [splitOutput ? reasoningTokens : null, model.reasoningUsdPerMillion ?? model.outputUsdPerMillion, !splitOutput],
+  ];
+  const amounts = buckets.map(([tokens, rate], index) => (index < 3 ? validInput : validOutput)
+    && tokens !== null && rate !== undefined
+    ? (tokens * rate) / 1_000_000 : null).map(amount => Number.isFinite(amount) ? amount : null);
+  const known = amounts.filter(amount => amount !== null);
+  const complete = validInput && validOutput && inputTokens !== null && outputTokens !== null
+    && buckets.every(([tokens, , optional], index) => (tokens === null && optional) || tokens === 0 || amounts[index] !== null);
+  const knownCostUsd = known.length ? sumCosts(known) : null;
+  return { costUsd: complete ? knownCostUsd : null, knownCostUsd, costBasis: knownCostUsd === null ? null : 'tariff_estimate' };
+}
+
+function redactor(env) {
+  const keys = Object.entries(env).filter(([name]) =>
+    name === 'SPECMARK_GATEWAY_KEY' || name.startsWith('SPECMARK_GATEWAY_KEY_'))
+    .map(([, value]) => text(text(value)?.trim())).filter(Boolean)
+    .sort((first, second) => second.length - first.length);
+  const byInitial = new Map();
+  for (const key of keys) {
+    if (!byInitial.has(key[0])) byInitial.set(key[0], []);
+    byInitial.get(key[0]).push(key);
+  }
+  const clean = (value, final) => {
+    let start = 0;
+    let ready = '';
+    for (let index = 0; index < value.length;) {
+      const candidates = byInitial.get(value[index]) ?? [];
+      if (!final && candidates.some(key =>
+        key.length > value.length - index && key.startsWith(value.slice(index)))) {
+        return { ready: ready + value.slice(start, index), pending: value.slice(index) };
+      }
+      const match = candidates.find(key => value.startsWith(key, index));
+      if (match) {
+        ready += value.slice(start, index) + '[REDACTED]';
+        index += match.length;
+        start = index;
+      } else {
+        index += 1;
+      }
+    }
+    return { ready: ready + value.slice(start), pending: '' };
+  };
+  return {
+    text: value => typeof value === 'string' ? clean(value, true).ready : value,
+    clean,
+  };
+}
+
+function safeChunks(redact, publish) {
   let pending = '';
   return {
     async add(value, final = false) {
-      const cleaned = (pending + value).replaceAll(key, '[REDACTED]');
-      let keep = final ? 0 : Math.min(cleaned.length, key.length - 1);
-      while (keep && !cleaned.endsWith(key.slice(0, keep))) keep -= 1;
-      pending = keep ? cleaned.slice(-keep) : '';
-      const ready = keep ? cleaned.slice(0, -keep) : cleaned;
+      const cleaned = redact.clean(pending + value, final);
+      pending = cleaned.pending;
+      const { ready } = cleaned;
       if (ready) await publish(ready);
     },
   };
 }
 
-function collector({ model, key, emit, startedAt, streaming }) {
+function collector({ model, adapter, provenance, redact, emit, signal, startedAt, streaming }) {
   let output = '';
   let seenOutput = false;
   let seenSummary = false;
   let ttftMs = null;
-  let costUsd;
-  const usage = { inputTokens: null, outputTokens: null };
+  let responseModel = null;
+  let modelSource = 'missing';
+  const usage = {};
   const tools = new Set();
-  const metrics = () => ({
-    ...usage, costUsd: costUsd ?? tariffCost(usage, model), ttftMs, latencyMs: elapsed(startedAt),
-  });
-  const answer = safeChunks(key, async value => {
+  const metrics = () => {
+    const tokens = tokenMetrics(usage, adapter);
+    const cost = price(tokens, model, usage.costUsd);
+    return { ...tokens, ...cost, partialUsage: [tokens.inputTokens, tokens.outputTokens, cost.costUsd].includes(null),
+      ttftMs, latencyMs: elapsed(startedAt), ...provenance, responseModel, modelSource };
+  };
+  const answer = safeChunks(redact, async value => {
     output += value;
     if (streaming) await emit({ type: 'output.delta', text: value, modelId: model.id });
   });
-  const summary = safeChunks(key, value => emit({ type: 'reasoning.summary', text: value, modelId: model.id }));
+  const summary = safeChunks(redact, value => emit({ type: 'reasoning.summary', text: value, modelId: model.id }));
 
   return {
     metrics,
     async apply(frame) {
+      cancellation(signal);
+      if (typeof frame.responseModel === 'string' && modelName.test(frame.responseModel)
+        && (responseModel === null || frame.snapshot)) {
+        responseModel = redact.text(frame.responseModel);
+        modelSource = !streaming || frame.snapshot ? 'response_body' : 'stream_start';
+      }
       if (frame.usage) {
-        const { inputTokens, outputTokens, costUsd: supplied } = frame.usage;
-        usage.inputTokens = inputTokens ?? usage.inputTokens;
-        usage.outputTokens = outputTokens ?? usage.outputTokens;
-        costUsd = supplied ?? costUsd;
-        await emit({ type: 'usage.recorded', ...usage, costUsd: metrics().costUsd, modelId: model.id });
+        Object.assign(usage, frame.usage);
+        await emit({ type: 'usage.recorded', ...metrics(), modelId: model.id });
+        cancellation(signal);
       }
       if (frame.error) throw new GatewayError('UPSTREAM_ERROR', 'Gateway returned an error');
       if (text(frame.output) && (!frame.snapshot || !seenOutput)) {
         if (streaming && ttftMs === null) ttftMs = elapsed(startedAt);
         seenOutput = true;
         await answer.add(frame.output);
+        cancellation(signal);
       }
       if (!frame.snapshot || !seenSummary) {
         for (const value of frame.summaries ?? []) {
           if (!text(value)) continue;
           seenSummary = true;
           await summary.add(value);
+          cancellation(signal);
         }
       }
       for (const { name, id } of frame.tools ?? []) {
         if (!text(name) || (text(id) && tools.has(id))) continue;
         if (text(id)) tools.add(id);
         await emit({
-          type: 'tool.called', tool: name.replaceAll(key, '[REDACTED]'),
-          toolCallId: text(id)?.replaceAll(key, '[REDACTED]'), modelId: model.id,
+          type: 'tool.called', tool: redact.text(name),
+          toolCallId: redact.text(text(id)), modelId: model.id,
         });
+        cancellation(signal);
       }
     },
     async finish() {
       await answer.add('', true);
+      cancellation(signal);
       await summary.add('', true);
       if (!output) throw new GatewayError('EMPTY_RESPONSE', 'Gateway returned an empty assistant answer');
       return { output, metrics: metrics() };
@@ -249,7 +364,7 @@ async function readSse(response, adapter, consume, signal) {
   buffer += decoder.decode();
   if (buffer && await consumeLine(buffer.replace(/\r$/, ''))) return;
   if (await dispatch() || finished) return;
-  throw new GatewayError('INCOMPLETE_STREAM', 'Gateway stream ended before completion');
+  throw new GatewayError('INCOMPLETE_STREAM', 'Gateway stream ended before completion', { retryable: true });
 }
 
 function validateResponse(response, endpoint) {
@@ -264,25 +379,98 @@ function validateResponse(response, endpoint) {
     if (url.href !== endpoint.href) throw new GatewayError('UNEXPECTED_REDIRECT', 'Gateway returned an unexpected redirect');
   }
   if (!response?.ok) {
-    const status = Number.isInteger(response?.status) ? response.status : undefined;
-    throw new GatewayError('UPSTREAM_ERROR', `Gateway request failed (${status ?? 'unknown'})`, { status });
+    const status = Number.isInteger(response?.status) && response.status >= 100 && response.status <= 599
+      ? response.status : undefined;
+    const failureKind = status === 429 ? 'rate_limited' : status === 408 || status === 504 ? 'timeout'
+      : status >= 400 && status < 500 ? 'invalid_request' : 'upstream_error';
+    const retryable = status === 408 || status === 429 || status >= 500;
+    const retryAfterMs = retryable ? retryDelay(response?.headers?.get('retry-after')) : null;
+    throw new GatewayError('UPSTREAM_ERROR', `Gateway request failed (${status ?? 'unknown'})`,
+      { status, failureKind, retryable, retryAfterMs });
   }
 }
 
-async function callModel({ trust, project, binding, model, prompt, settings, signal, emit, fetchImpl }) {
+function retryDelay(value) {
+  const header = text(value)?.trim();
+  if (!header) return null;
+  if (/^\d+$/.test(header)) {
+    const delay = Number(header) * 1000;
+    return Number.isSafeInteger(delay) ? delay : null;
+  }
+  if (!/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(header)) return null;
+  const date = Date.parse(header);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : null;
+}
+
+function budgetValue(value, label, duration = false) {
+  if (value === undefined) return undefined;
+  const number = numberOrUndefined(value);
+  // Node timers use a signed 32-bit delay.
+  if (number === undefined || (duration && (!Number.isInteger(number) || number > 2 ** 31 - 1))) {
+    throw new GatewayError('INVALID_SETTINGS', `Invalid ${label}`);
+  }
+  return number;
+}
+
+function timeoutError(timeoutScope) {
+  return new GatewayError('TIMEOUT', 'Gateway request timed out', { timeoutScope, retryable: true });
+}
+
+function withAbort(signal, operation) {
+  cancellation(signal);
+  if (!signal) return operation();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new GatewayError('CANCELLED', 'Gateway request cancelled'));
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => {
+      cancellation(signal);
+      return operation();
+    }).then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+async function callModel({ trust, project, binding, model, prompt, settings, budgets, isRoute, signal, redact, emit, fetchImpl }) {
   cancellation(signal);
   const { adapter, key, base, entry } = binding;
   const stream = entry.streamOnly === true || settings.stream !== false;
-  const requestSettings = settingsFor(settings, entry);
+  const requestSettings = settingsFor(settings, binding, isRoute);
   if (adapter.needsMaxTokens && (!Number.isSafeInteger(requestSettings.maxTokens) || requestSettings.maxTokens <= 0)) {
     throw new GatewayError('INVALID_SETTINGS', 'This model requires a positive output token limit');
   }
+  const stepTimeout = Math.min(budgets.timeoutMs ?? Infinity, budgetValue(entry.timeoutMs, 'model timeout', true) ?? Infinity);
+  const remaining = budgets.deadline === null ? Infinity : Math.ceil(budgets.deadline - performance.now());
+  const timeoutScope = remaining <= stepTimeout && budgets.deadline !== null ? 'route' : 'step';
+  const timeoutMs = Math.min(remaining, stepTimeout);
+  if (timeoutMs <= 0) throw timeoutError(timeoutScope);
+  const timeoutSignal = Number.isFinite(timeoutMs) ? AbortSignal.timeout(timeoutMs) : undefined;
+  const requestSignal = signal && timeoutSignal ? AbortSignal.any([signal, timeoutSignal]) : signal ?? timeoutSignal;
+  const requestedModel = redact.text(binding.model);
+  const appliedEffort = redact.text(requestSettings.effort) ?? null;
+  const provenance = {
+    requestedModel,
+    forwardedModel: requestedModel,
+    appliedEffort,
+    effectiveSettings: {
+      requestedEffort: redact.text(requestSettings.requestedEffort) ?? null,
+      effort: appliedEffort,
+      stream,
+      json: requestSettings.json,
+      temperature: requestSettings.temperature ?? null,
+      maxTokens: requestSettings.maxTokens ?? null,
+      reasoningSummaries: requestSettings.reasoningSummaries,
+      timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : null,
+      deadlineMs: budgets.deadlineMs ?? null,
+      maxCostUsd: budgets.maxCostUsd ?? null,
+    },
+  };
   const endpoint = new URL(base + adapter.path(binding.model, stream), trust.origin);
   const startedAt = performance.now();
   let response;
-  let result = collector({ model, key, emit, startedAt, streaming: stream });
+  const collectorOptions = { model, adapter, provenance, redact, emit, startedAt, signal: requestSignal };
+  let result = collector({ ...collectorOptions, streaming: stream });
   try {
-    response = await fetchImpl(endpoint, {
+    response = await withAbort(requestSignal, () => fetchImpl(endpoint, {
       method: 'POST',
       redirect: 'manual',
       headers: {
@@ -293,26 +481,33 @@ async function callModel({ trust, project, binding, model, prompt, settings, sig
         ...adapter.headers,
       },
       body: JSON.stringify(adapter.payload(binding.model, prompt, requestSettings, stream)),
-      signal,
-    });
-    cancellation(signal);
+      signal: requestSignal,
+    }));
+    cancellation(requestSignal);
     validateResponse(response, endpoint);
     const contentType = response.headers?.get('content-type')?.toLowerCase();
     if (!stream || contentType?.includes('application/json')) {
-      result = collector({ model, key, emit, startedAt, streaming: false });
+      result = collector({ ...collectorOptions, streaming: false });
       let frame;
-      try { frame = adapter.json(await response.json()); } catch {
+      try { frame = adapter.json(await withAbort(requestSignal, () => response.json())); } catch {
+        cancellation(requestSignal);
         throw new GatewayError('INVALID_UPSTREAM_RESPONSE', 'Gateway returned invalid JSON');
       }
-      cancellation(signal);
+      cancellation(requestSignal);
       await result.apply(frame);
     } else {
-      await readSse(response, adapter, result.apply, signal);
+      await withAbort(requestSignal, () => readSse(response, adapter, result.apply, requestSignal));
     }
-    cancellation(signal);
-    return await result.finish();
+    cancellation(requestSignal);
+    const completed = await result.finish();
+    cancellation(requestSignal);
+    return completed;
   } catch (error) {
-    if (signal?.aborted || error?.name === 'AbortError') {
+    if (signal?.aborted) {
+      error = new GatewayError('CANCELLED', 'Gateway request cancelled');
+    } else if (timeoutSignal?.aborted) {
+      error = timeoutError(timeoutScope);
+    } else if (error?.name === 'AbortError') {
       error = new GatewayError('CANCELLED', 'Gateway request cancelled');
     } else if (!(error instanceof GatewayError)) {
       error = response ? new GatewayError('UPSTREAM_ERROR', 'Gateway response failed')
@@ -323,54 +518,97 @@ async function callModel({ trust, project, binding, model, prompt, settings, sig
   }
 }
 
-const sum = (total, value) => total === null || value === null ? null : total + value;
-const unknownMetrics = { inputTokens: null, outputTokens: null, costUsd: null, ttftMs: null, latencyMs: null };
+const unknownMetrics = Object.fromEntries([...tokenFields, 'costUsd', 'ttftMs', 'latencyMs'].map(field => [field, null]));
 
-function addMetrics(totals, metrics) {
-  for (const field of ['inputTokens', 'outputTokens', 'costUsd', 'latencyMs']) {
-    totals[field] = sum(totals[field], metrics[field]);
+function sumCosts(amounts) {
+  // Discard binary floating-point noise before comparing spend with a decimal budget.
+  return Number(amounts.reduce((total, amount) => total + amount, 0).toPrecision(15));
+}
+
+function routeMetrics(models, failedStep, stopped) {
+  const attempts = [...models, ...(failedStep ? [failedStep] : stopped ? [unknownMetrics] : [])];
+  const totals = { models };
+  for (const field of [...tokenFields, 'latencyMs']) {
+    totals[field] = attempts.every(attempt => attempt[field] !== null)
+      ? attempts.reduce((total, attempt) => total + attempt[field], 0) : null;
   }
-  totals.ttftMs ??= metrics.ttftMs;
+  const known = attempts.filter(attempt => attempt.knownCostUsd != null);
+  const bases = new Set(known.map(attempt => attempt.costBasis));
+  totals.knownCostUsd = known.length ? sumCosts(known.map(attempt => attempt.knownCostUsd)) : null;
+  totals.costUsd = attempts.every(attempt => attempt.costUsd !== null) ? totals.knownCostUsd : null;
+  totals.costBasis = bases.size > 1 ? 'mixed' : bases.values().next().value ?? null;
+  totals.ttftMs = attempts.find(attempt => attempt.ttftMs !== null)?.ttftMs ?? null;
+  totals.partialUsage = [totals.inputTokens, totals.outputTokens, totals.costUsd].includes(null);
+  if (failedStep) totals.failedStep = failedStep;
+  return totals;
 }
 
 export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
   const { models, bindings, trust, project } = readConfiguration(env);
+  const redact = redactor(env);
+  const directEfforts = new Map(models.filter(model => !model.steps).map(model => [model.id, model.efforts ?? []]));
+  const publicModels = models.map(model => {
+    const efforts = model.steps ? [...new Set(model.steps.flatMap(id => directEfforts.get(id)))] : model.efforts;
+    return {
+      ...model, id: redact.text(model.id), label: redact.text(model.label), provider: redact.text(model.provider),
+      ...(model.steps && { steps: model.steps.map(redact.text) }),
+      ...(efforts && { efforts: efforts.map(redact.text) }),
+    };
+  });
   const configured = bindings.size > 0 && models.every(model => model.steps || bindings.has(model.id))
     && typeof fetchImpl === 'function';
-  const byId = new Map(models.map(model => [model.id, model]));
+  const byId = new Map(models.map((model, index) => [model.id, publicModels[index]]));
 
   return {
-    models: structuredClone(models),
+    models: structuredClone(publicModels),
     configured,
     async run({ modelId, prompt, settings = {}, signal, onEvent } = {}) {
       if (!configured) throw new GatewayError('NOT_CONFIGURED', 'Gateway is not configured');
-      const selected = byId.get(modelId);
+      const selected = models.find(model => model.id === modelId);
       if (!selected) throw new GatewayError('UNKNOWN_MODEL', 'Unknown model');
       const emit = typeof onEvent === 'function' ? onEvent : () => {};
       const stepIds = selected.steps ?? [selected.id];
+      const budgets = {
+        deadlineMs: budgetValue(settings.deadlineMs, 'route deadline', true),
+        timeoutMs: budgetValue(settings.timeoutMs, 'step timeout', true),
+        maxCostUsd: budgetValue(settings.maxCostUsd, 'cost budget'),
+      };
+      budgets.deadline = budgets.deadlineMs === undefined ? null : performance.now() + budgets.deadlineMs;
       let output = '';
-      const totals = { inputTokens: 0, outputTokens: 0, costUsd: 0, latencyMs: 0, ttftMs: null, models: [] };
+      const completed = [];
+      let knownSpend = 0;
+      const startingPrompt = redact.text(String(prompt ?? ''));
       for (const [index, id] of stepIds.entries()) {
         const model = byId.get(id);
-        const stepPrompt = index === 0 ? String(prompt ?? '') : `${String(prompt ?? '')}\n\nDraft response:\n${output}\n\nReview the draft and provide the final answer.`;
+        const stepPrompt = index === 0 ? startingPrompt
+          : `${startingPrompt}\n\nDraft response:\n${output}\n\nReview the draft and provide the final answer.`;
+        const identity = { id: model.id, label: model.label, provider: model.provider, step: index + 1 };
         let result;
         try {
           cancellation(signal);
-          await emit({ type: 'agent.started', modelId: id, label: model.label, provider: model.provider, step: index + 1, totalSteps: stepIds.length });
-          result = await callModel({ trust, project, binding: bindings.get(id), model, prompt: stepPrompt, settings, signal, emit, fetchImpl });
+          if (budgets.maxCostUsd !== undefined && knownSpend >= budgets.maxCostUsd) {
+            throw new GatewayError('BUDGET_EXCEEDED', 'Gateway cost budget reached');
+          }
+          await emit({ type: 'agent.started', modelId: model.id, label: model.label, provider: model.provider, step: index + 1, totalSteps: stepIds.length });
+          result = await callModel({ trust, project, binding: bindings.get(id), model, prompt: stepPrompt, settings,
+            budgets, isRoute: Boolean(selected.steps), signal, redact, emit, fetchImpl });
         } catch (error) {
           if (error instanceof GatewayError) {
-            addMetrics(totals, error.metrics ?? unknownMetrics);
-            error.metrics = totals;
+            const failedStep = error.metrics && { ...identity, ...error.metrics };
+            error.metrics = routeMetrics(completed, failedStep, true);
           }
           throw error;
         }
         output = result.output;
-        const { inputTokens, outputTokens, costUsd } = result.metrics;
-        addMetrics(totals, result.metrics);
-        totals.models.push({ id, label: model.label, provider: model.provider, inputTokens, outputTokens, costUsd });
-        await emit({ type: 'agent.completed', modelId: id, output, metrics: result.metrics });
+        completed.push({ ...identity, ...result.metrics });
+        knownSpend = sumCosts([knownSpend, result.metrics.knownCostUsd ?? 0]);
+        await emit({ type: 'agent.completed', modelId: model.id, output, metrics: result.metrics });
+        if (budgets.maxCostUsd !== undefined && knownSpend > budgets.maxCostUsd) {
+          throw new GatewayError('BUDGET_EXCEEDED', 'Gateway cost budget exceeded',
+            { metrics: routeMetrics(completed) });
+        }
       }
+      const totals = routeMetrics(completed);
       await emit({ type: 'usage.recorded', ...totals });
       return { output, metrics: totals };
     },
