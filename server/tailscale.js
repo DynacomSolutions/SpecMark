@@ -29,7 +29,7 @@ function inCidr(address, cidr) {
   const network = parseAddress(networkText);
   const bits = Number(bitsText);
   const version = isIP(address);
-  if (!version || version !== isIP(network) || !Number.isInteger(bits) || bits < 0 || bits > version * 32) return false;
+  if (!version || version !== isIP(network) || !Number.isInteger(bits) || bits < 0 || bits > (version === 4 ? 32 : 128)) return false;
   if (version === 4) {
     const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
     return (ipv4Number(address) & mask) === (ipv4Number(network) & mask);
@@ -46,22 +46,41 @@ function inCidr(address, cidr) {
   return true;
 }
 
+function validDnsName(value) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 253) return false;
+  return value.split('.').every(label => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label));
+}
+
+function parseCidr(value) {
+  const parts = value.split('/');
+  if (parts.length !== 2) return null;
+  const address = parseAddress(parts[0]);
+  const version = isIP(address);
+  const bits = Number(parts[1]);
+  if (!version || !/^\d+$/.test(parts[1]) || !Number.isInteger(bits) || bits < 0 || bits > (version === 4 ? 32 : 128)) return null;
+  return { address, bits };
+}
+
 function configured(env) {
+  const requested = ['SPECMARK_TAILSCALE_SOCKET', 'SPECMARK_TAILSCALE_TRUSTED_PROXIES', 'SPECMARK_TAILSCALE_TAILNET']
+    .some(key => Object.hasOwn(env, key));
+  if (!requested) return null;
   const socket = env.SPECMARK_TAILSCALE_SOCKET;
   const proxies = env.SPECMARK_TAILSCALE_TRUSTED_PROXIES;
   const tailnet = env.SPECMARK_TAILSCALE_TAILNET;
   const values = [socket, proxies, tailnet];
-  if (values.every(value => value === undefined || value === '')) return null;
   if (!values.every(value => typeof value === 'string' && value.trim())) {
     throw new Error('SPECMARK_TAILSCALE_SOCKET, SPECMARK_TAILSCALE_TRUSTED_PROXIES and SPECMARK_TAILSCALE_TAILNET are required together.');
   }
   if (!socket.startsWith('/') || socket.includes('\0')) throw new Error('Invalid SPECMARK_TAILSCALE_SOCKET.');
   const proxyCidrs = proxies.split(',').map(value => value.trim()).filter(Boolean);
-  if (!proxyCidrs.length || proxyCidrs.some(value => !value.includes('/') || !isIP(parseAddress(value.split('/')[0])))) {
+  if (!proxyCidrs.length || proxyCidrs.some(value => !parseCidr(value))) {
     throw new Error('SPECMARK_TAILSCALE_TRUSTED_PROXIES must contain valid CIDRs.');
   }
+  const normalizedTailnet = tailnet.trim().toLowerCase().replace(/\.$/, '');
+  if (!validDnsName(normalizedTailnet)) throw new Error('SPECMARK_TAILSCALE_TAILNET must be a valid DNS name.');
   const allowedUsers = String(env.SPECMARK_TAILSCALE_USERS ?? '').split(',').map(value => value.trim()).filter(Boolean);
-  return { socket, proxyCidrs, tailnet: tailnet.trim().toLowerCase().replace(/\.$/, ''), allowedUsers };
+  return { socket, proxyCidrs, tailnet: normalizedTailnet, allowedUsers };
 }
 
 function immediatePeer(req, config) {
@@ -101,11 +120,12 @@ function identityAllowed(data, config) {
   if (!node || !profile || typeof profile.LoginName !== 'string' || !profile.LoginName.trim()) return false;
   const login = profile.LoginName.trim().toLowerCase();
   if (config.allowedUsers.length && !config.allowedUsers.some(user => user.toLowerCase() === login)) return false;
-  const nodeName = typeof node.Name === 'string' ? node.Name.toLowerCase().replace(/\.$/, '') : '';
-  if (!nodeName || !(nodeName === config.tailnet || nodeName.endsWith('.' + config.tailnet))) return false;
-  const tags = Array.isArray(node.Tags) ? node.Tags : [];
-  if (tags.length || login.startsWith('tag:') || login.startsWith('svc:') || login.startsWith('service:')) return false;
-  if (node.User && typeof node.User === 'string' && node.User.startsWith('tag:')) return false;
+  const rawNodeName = node.Name;
+  const nodeName = typeof rawNodeName === 'string' ? rawNodeName.toLowerCase().replace(/\.$/, '') : '';
+  if (!validDnsName(nodeName) || !(nodeName === config.tailnet || nodeName.endsWith('.' + config.tailnet))) return false;
+  if (!Array.isArray(node.Tags) || node.Tags.some(tag => typeof tag !== 'string')) return false;
+  if (node.Tags.length || login.startsWith('tag:') || login.startsWith('svc:') || login.startsWith('service:')) return false;
+  if (node.User !== undefined && (typeof node.User !== 'string' || node.User.startsWith('tag:'))) return false;
   return true;
 }
 
@@ -120,4 +140,4 @@ export function createTailscaleAuthenticator(env) {
   };
 }
 
-export const _test = { configured, inCidr, identityAllowed, immediatePeer };
+export const _test = { configured, inCidr, identityAllowed, immediatePeer, parseCidr, validDnsName };

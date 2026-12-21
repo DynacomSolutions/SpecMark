@@ -7,7 +7,7 @@ Set the Tailscale variables and `SPECMARK_ORIGIN` to enable the guard. `SPECMARK
 ```text
 SPECMARK_TAILSCALE_SOCKET=/var/run/tailscale/tailscaled.sock
 SPECMARK_TAILSCALE_TRUSTED_PROXIES=10.42.0.0/31,10.42.1.0/31
-SPECMARK_TAILSCALE_TAILNET=dynacom.solutions
+SPECMARK_TAILSCALE_TAILNET=example.tailnet.invalid
 ```
 
 `SPECMARK_TAILSCALE_SOCKET` is a read-only Tailscale LocalAPI Unix socket. The application calls only the local WhoIs endpoint. `SPECMARK_TAILSCALE_TRUSTED_PROXIES` lists the exact gateway addresses or CIDRs that may connect to SpecMark. Keep this list limited to the host-network edge gateway. `SPECMARK_TAILSCALE_TAILNET` is the DNS suffix used by the authorised Tailscale nodes.

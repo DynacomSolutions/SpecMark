@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { request } from 'node:http';
 import { test } from 'node:test';
 import { createApplication } from '../server/index.js';
+import { _test } from '../server/tailscale.js';
 
 const proxy = '127.0.0.1';
 function call(port, path, options = {}) {
@@ -45,14 +46,14 @@ function fixture(t, env) {
   return application;
 }
 
-const user = { Node: { Name: 'laptop.dynacom.solutions', Tags: [] }, UserProfile: { LoginName: 'alice@example.com' } };
+const user = { Node: { Name: 'laptop.example.tailnet.invalid', Tags: [] }, UserProfile: { LoginName: 'alice@example.com' } };
 
 test('tailscale guard protects static and API routes but leaves probes and metrics', async t => {
   const socket = await whoisSocket(t, user);
   const app = await fixture(t, {
     SPECMARK_TAILSCALE_SOCKET: socket,
     SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32',
-    SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions',
+    SPECMARK_TAILSCALE_TAILNET: 'example.tailnet.invalid',
     SPECMARK_ORIGIN: 'https://bench.example',
   });
   const server = await app;
@@ -72,7 +73,7 @@ test('tailscale guard rejects missing or ambiguous proxy metadata', async t => {
   const app = await fixture(t, {
     SPECMARK_TAILSCALE_SOCKET: socket,
     SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32',
-    SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions',
+    SPECMARK_TAILSCALE_TAILNET: 'example.tailnet.invalid',
     SPECMARK_ORIGIN: 'https://bench.example',
   });
   const server = await app;
@@ -87,9 +88,37 @@ test('partial tailscale settings fail closed at startup', async () => {
 });
 
 test('tagged and non-tailnet nodes are denied', async t => {
-  const socket = await whoisSocket(t, { ...user, Node: { Name: 'laptop.dynacom.solutions', Tags: ['tag:ci'] } });
-  const app = await fixture(t, { SPECMARK_TAILSCALE_SOCKET: socket, SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32', SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions', SPECMARK_ORIGIN: 'https://bench.example' });
+  const socket = await whoisSocket(t, { ...user, Node: { Name: 'laptop.example.tailnet.invalid', Tags: ['tag:ci'] } });
+  const app = await fixture(t, { SPECMARK_TAILSCALE_SOCKET: socket, SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32', SPECMARK_TAILSCALE_TAILNET: 'example.tailnet.invalid', SPECMARK_ORIGIN: 'https://bench.example' });
   const server = await app;
   const { port } = await server.listen();
   assert.equal((await call(port, '/', { headers: { 'X-Forwarded-For': '100.64.0.5', Host: 'bench.example' } })).status, 403);
+});
+
+test('invalid proxy CIDR lengths and malformed tailnet settings fail at startup', async () => {
+  for (const cidr of ['10.42.0.0/33', '2001:db8::/129', '10.42.0.0/nope', '2001:db8:::1/64']) {
+    await assert.rejects(createApplication({ env: {
+      SPECMARK_TAILSCALE_SOCKET: '/var/run/tailscale/tailscaled.sock',
+      SPECMARK_TAILSCALE_TRUSTED_PROXIES: cidr,
+      SPECMARK_TAILSCALE_TAILNET: 'example.tailnet.invalid',
+      SPECMARK_ORIGIN: 'https://bench.example',
+    } }), /valid CIDRs/);
+  }
+  await assert.rejects(createApplication({ env: { SPECMARK_TAILSCALE_SOCKET: '' } }), /required together/);
+});
+
+test('malformed WhoIs identities and tags fail closed', () => {
+  const config = _test.configured({
+    SPECMARK_TAILSCALE_SOCKET: '/var/run/tailscale/tailscaled.sock',
+    SPECMARK_TAILSCALE_TRUSTED_PROXIES: '10.42.0.0/31',
+    SPECMARK_TAILSCALE_TAILNET: 'example.tailnet.invalid',
+  });
+  for (const identity of [
+    { Node: { Name: 'laptop.example.tailnet.invalid', Tags: 'tag:ci' }, UserProfile: { LoginName: 'alice@example.com' } },
+    { Node: { Name: 'laptop.example.tailnet.invalid', Tags: [42] }, UserProfile: { LoginName: 'alice@example.com' } },
+    { Node: { Name: 'bad_name.example.tailnet.invalid', Tags: [] }, UserProfile: { LoginName: 'alice@example.com' } },
+    { Node: { Name: 'laptop.example.tailnet.invalid', Tags: [] }, UserProfile: { LoginName: 'tag:ci' } },
+    { Node: { Name: 'laptop.example.tailnet.invalid', Tags: [] }, UserProfile: {} },
+  ]) assert.equal(_test.identityAllowed(identity, config), false);
+  assert.equal(_test.identityAllowed(user, config), true);
 });
