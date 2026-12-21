@@ -79,7 +79,7 @@ export function changeSettings(live, settings, speed, model, apply) {
     effort.value = efforts.includes(values.effort) ? values.effort : '';
     group.append(element('label', 'field', 'Reasoning effort', effort));
   }
-  group.append(element('p', 'subtle', 'The spend stop checks known cost between requests. A single request may exceed it.'));
+  group.append(element('p', 'model-settings-help subtle', 'The spend stop checks known cost between requests. A single request may exceed it.'));
   controls.push(group);
   open('manage', 'Model settings', controls, 'Apply', data => {
     const overrides = Object.fromEntries(numericFields.flatMap(([, name]) => {

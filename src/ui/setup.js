@@ -28,12 +28,14 @@ function createRow(model, labels, callbacks) {
   checkbox.type = 'checkbox';
   checkbox.setAttribute('aria-label', `Use ${name}`);
   checkbox.onchange = () => callbacks.toggle(model.id, checkbox.checked);
-  const mark = modelMark(model);
+  const mark = element('span', 'setup-model-mark', modelMark(model));
   mark.setAttribute('aria-hidden', 'true');
   const label = element('label', 'setup-model-label', checkbox, mark,
     element('span', 'setup-model-name', element('strong', '', name), element('small', '', subtitle)));
   const advanced = action(`Advanced settings for ${name}`, 'manage', () => callbacks.advanced(model), true);
+  advanced.classList.add('settings-button');
   advanced.setAttribute('aria-haspopup', 'dialog');
+  advanced.title = `Settings for ${name}`;
   const controls = element('div', 'setup-model-controls');
   const efforts = effortChoices(model);
   let effort;
