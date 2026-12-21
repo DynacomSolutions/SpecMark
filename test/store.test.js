@@ -240,11 +240,15 @@ test('rejects unsafe SQLite locations and fails closed for production configurat
   await assert.rejects(createStore({ SPECMARK_DB_PATH: join(linked, 'unsafe.sqlite') }), /outside the application/);
   await assert.rejects(createStore({ ...files.env, NODE_ENV: 'production' }), /required in production/);
   await assert.rejects(createStore({ ...files.env, SPECMARK_DATABASE_URL: 'file:///invalid' }), /PostgreSQL URL/);
-  const missingSocket = encodeURIComponent('/dev/null');
   await assert.rejects(createStore({
     ...files.env,
     NODE_ENV: 'production',
-    SPECMARK_DATABASE_URL: `postgresql:///specmark?host=${missingSocket}`,
+    SPECMARK_DATABASE_URL: 'postgresql://db/specmark?sslmode=require',
+  }), /verify-full TLS/);
+  const missingSocket = encodeURIComponent('/dev/null');
+  await assert.rejects(createStore({
+    ...files.env,
+    SPECMARK_DATABASE_URL: `postgresql:///specmark?host=${missingSocket}&sslmode=disable`,
   }), { code: 'ENOTDIR' });
   await assert.rejects(readFile(files.path), { code: 'ENOENT' });
 });

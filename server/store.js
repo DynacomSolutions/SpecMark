@@ -40,7 +40,9 @@ export async function createStore(env = process.env) {
   let backend;
   if (env.SPECMARK_DATABASE_URL !== undefined) {
     const { openPostgres } = await import('./storage/postgres.js');
-    backend = await openPostgres(env.SPECMARK_DATABASE_URL);
+    backend = await openPostgres(env.SPECMARK_DATABASE_URL, {
+      production: env.NODE_ENV === 'production',
+    });
   } else {
     if (env.NODE_ENV === 'production') {
       throw new Error('SPECMARK_DATABASE_URL is required in production');

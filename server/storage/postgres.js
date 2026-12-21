@@ -1,18 +1,58 @@
+import { X509Certificate } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
 import pg from 'pg';
 import { prepareEvent, queries, schema } from './schema.js';
 
-export async function openPostgres(connectionString) {
+async function postgresConfig(connectionString, production) {
   let url;
   try {
+    if (typeof connectionString !== 'string' || !/^postgres(?:ql)?:\/\//i.test(connectionString)
+      || decodeURI(connectionString).includes('\0')) {
+      throw new Error('Invalid URL');
+    }
     url = new URL(connectionString);
   } catch {
     throw new Error('SPECMARK_DATABASE_URL must be a PostgreSQL URL');
   }
-  if (!['postgres:', 'postgresql:'].includes(url.protocol)) {
-    throw new Error('SPECMARK_DATABASE_URL must be a PostgreSQL URL');
+  if (!production) return { connectionString };
+
+  const params = url.searchParams;
+  const [sslMode, ...extraModes] = params.getAll('sslmode');
+  const [caPath, ...extraCAs] = params.getAll('sslrootcert');
+  if (sslMode !== 'verify-full' || !caPath || extraModes.length || extraCAs.length
+    || ['ssl', 'sslcert', 'sslkey'].some((key) => params.has(key))) {
+    throw new Error('SPECMARK_DATABASE_URL must use verify-full TLS with a readable CA');
   }
 
-  const pool = new pg.Pool({ connectionString });
+  const host = params.get('host') || decodeURIComponent(url.hostname);
+  if (!host || /[\/\\\s,]/.test(host) || params.getAll('host').length > 1) {
+    throw new Error('SPECMARK_DATABASE_URL must specify a TCP host for verify-full TLS');
+  }
+
+  let ca;
+  try {
+    if (!(await stat(caPath)).isFile()) throw new Error('CA is not a file');
+    ca = await readFile(caPath, 'utf8');
+    new X509Certificate(ca);
+  } catch {
+    throw new Error('SPECMARK_DATABASE_URL must use verify-full TLS with a readable CA');
+  }
+
+  // pg gives URL-derived TLS settings precedence over the explicit ssl object.
+  params.delete('sslmode');
+  params.delete('sslrootcert');
+  // pg derives ssl=true from direct negotiation even without other URL TLS options.
+  const sslnegotiation = params.getAll('sslnegotiation').at(-1);
+  params.delete('sslnegotiation');
+  return {
+    connectionString: url.href,
+    ssl: { ca, rejectUnauthorized: true },
+    sslnegotiation,
+  };
+}
+
+export async function openPostgres(connectionString, { production = false } = {}) {
+  const pool = new pg.Pool(await postgresConfig(connectionString, production));
   // pg drops failed idle clients and replaces them on demand.
   pool.on('error', () => {});
 
@@ -44,6 +84,7 @@ export async function openPostgres(connectionString) {
     });
   } catch (error) {
     await pool.end();
+    if (production) throw new Error('Unable to initialise PostgreSQL storage');
     throw error;
   }
 

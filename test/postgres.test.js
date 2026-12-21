@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { rootCertificates } from 'node:tls';
+import { createStore } from '../server/store.js';
+
+const productionStore = (url) => createStore({
+  NODE_ENV: 'production',
+  SPECMARK_DATABASE_URL: url,
+});
+const caError = { message: 'SPECMARK_DATABASE_URL must use verify-full TLS with a readable CA' };
+
+test('production PostgreSQL rejects unsafe or invalid connection settings', async (t) => {
+  const dir = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'specmark-postgres-'));
+  t.after(() => rm(dir, { recursive: true }));
+  const invalidCA = join(dir, 'invalid-ca.pem');
+  await writeFile(invalidCA, 'This is not a certificate.');
+  const target = 'postgresql://fixture:example@localhost/specmark';
+  const tls = `sslmode=verify-full&sslrootcert=${encodeURIComponent(invalidCA)}`;
+  for (const query of ['sslmode=require', 'sslmode=verify-full', tls, `${tls}&sslmode=disable`,
+    `${tls}&sslrootcert=duplicate`, `${tls}&ssl=no-verify`, `${tls}&sslkey=private-key`,
+    `sslmode=verify-full&sslrootcert=${encodeURIComponent(join(dir, 'absent.pem'))}`]) {
+    await assert.rejects(productionStore(`${target}?${query}`), caError);
+  }
+  await assert.rejects(productionStore(`${target}?${tls}&host=%2Fprivate%2Fsocket`), {
+    message: 'SPECMARK_DATABASE_URL must specify a TCP host for verify-full TLS',
+  });
+  await assert.rejects(productionStore(`${target}/%XX`), {
+    message: 'SPECMARK_DATABASE_URL must be a PostgreSQL URL',
+  });
+});
+
+test('bundled pg requests TLS and refuses a server that only accepts plaintext', { timeout: 5000 }, async (t) => {
+  const dir = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'specmark-postgres-'));
+  t.after(() => rm(dir, { recursive: true }));
+  const caPath = join(dir, 'fixture CA.pem');
+  await writeFile(caPath, rootCertificates[0]);
+  const requests = [];
+  const server = createServer((socket) => {
+    let request = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      request = Buffer.concat([request, chunk]);
+      if (request.length < 8) return;
+      requests.push(request);
+      socket.end('N');
+    });
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `postgresql://fixture@127.0.0.1:${server.address().port}/specmark`;
+  await assert.rejects(productionStore(`${url}?sslmode=verify-full&sslrootcert=${encodeURIComponent(caPath)}`), {
+    message: 'Unable to initialise PostgreSQL storage',
+  });
+  assert.deepEqual(requests, [Buffer.from('0000000804d2162f', 'hex')]);
+});
