@@ -1,49 +1,22 @@
 import { request as httpRequest } from 'node:http';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { RequestError } from './runner.js';
 
 const WHOIS_PATH = '/localapi/v0/whois?addr=';
 
-function parseAddress(value) {
-  let address = String(value ?? '').trim();
-  if (address.startsWith('[') && address.endsWith(']')) address = address.slice(1, -1);
-  const zone = address.indexOf('%');
-  if (zone >= 0) address = address.slice(0, zone);
-  return address;
-}
+const clientRange = new BlockList();
+clientRange.addSubnet('100.64.0.0', 10, 'ipv4');
+clientRange.addSubnet('fd7a:115c:a1e0::', 48, 'ipv6');
 
-function ipv4Number(address) {
-  return address.split('.').reduce((value, part) => (value * 256) + Number(part), 0) >>> 0;
-}
-
-function ipv6Words(address) {
-  const [left = '', right = ''] = address.split('::');
-  const expand = part => part ? part.split(':').flatMap(word => word.includes('.')
-    ? ipv4Number(word).toString(16).padStart(8, '0').match(/.{4}/g) : [word]).map(word => parseInt(word || '0', 16)) : [];
-  const words = address.includes('::') ? [...expand(left), ...Array(8 - expand(left).length - expand(right).length).fill(0), ...expand(right)] : expand(address);
-  return words.length === 8 ? words : null;
-}
-
-function inCidr(address, cidr) {
-  const [networkText, bitsText] = cidr.split('/');
-  const network = parseAddress(networkText);
-  const bits = Number(bitsText);
+function addressFamily(address) {
+  if (typeof address !== 'string' || address.includes('%')) return null;
   const version = isIP(address);
-  if (!version || version !== isIP(network) || !Number.isInteger(bits) || bits < 0 || bits > (version === 4 ? 32 : 128)) return false;
-  if (version === 4) {
-    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-    return (ipv4Number(address) & mask) === (ipv4Number(network) & mask);
-  }
-  const a = ipv6Words(address);
-  const n = ipv6Words(network);
-  let remaining = bits;
-  for (let index = 0; index < 8 && remaining > 0; index += 1) {
-    const width = Math.min(remaining, 16);
-    const mask = width === 16 ? 0xffff : (0xffff << (16 - width)) & 0xffff;
-    if ((a[index] & mask) !== (n[index] & mask)) return false;
-    remaining -= width;
-  }
-  return true;
+  return version ? 'ipv' + version : null;
+}
+
+function contains(addresses, address) {
+  const family = addressFamily(address);
+  return family !== null && addresses.check(address, family);
 }
 
 function validDnsName(value) {
@@ -51,19 +24,26 @@ function validDnsName(value) {
   return value.split('.').every(label => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label));
 }
 
-function parseCidr(value) {
-  const parts = value.split('/');
-  if (parts.length !== 2) return null;
-  const address = parseAddress(parts[0]);
-  const version = isIP(address);
-  const bits = Number(parts[1]);
-  if (!version || !/^\d+$/.test(parts[1]) || !Number.isInteger(bits) || bits < 0 || bits > (version === 4 ? 32 : 128)) return null;
-  return { address, bits };
+function parseNetwork(value) {
+  const [address, prefix, ...extra] = value.split('/');
+  const family = addressFamily(address);
+  if (!family || extra.length) return null;
+  const maxBits = family === 'ipv4' ? 32 : 128;
+  const bits = prefix === undefined ? maxBits : Number(prefix);
+  if (prefix !== undefined && (!/^\d+$/.test(prefix) || bits < 1 || bits > maxBits)) return null;
+  return { address, family, bits, maxBits };
+}
+
+function optionalList(value, key) {
+  if (value === undefined) return [];
+  if (typeof value !== 'string') throw new Error('Invalid ' + key + '.');
+  const values = value.split(',').map(item => item.trim());
+  if (values.some(item => !item)) throw new Error('Invalid ' + key + '.');
+  return values;
 }
 
 function configured(env) {
-  const requested = ['SPECMARK_TAILSCALE_SOCKET', 'SPECMARK_TAILSCALE_TRUSTED_PROXIES', 'SPECMARK_TAILSCALE_TAILNET']
-    .some(key => Object.hasOwn(env, key));
+  const requested = Object.keys(env).some(key => key.startsWith('SPECMARK_TAILSCALE_'));
   if (!requested) return null;
   const socket = env.SPECMARK_TAILSCALE_SOCKET;
   const proxies = env.SPECMARK_TAILSCALE_TRUSTED_PROXIES;
@@ -73,60 +53,85 @@ function configured(env) {
     throw new Error('SPECMARK_TAILSCALE_SOCKET, SPECMARK_TAILSCALE_TRUSTED_PROXIES and SPECMARK_TAILSCALE_TAILNET are required together.');
   }
   if (!socket.startsWith('/') || socket.includes('\0')) throw new Error('Invalid SPECMARK_TAILSCALE_SOCKET.');
-  const proxyCidrs = proxies.split(',').map(value => value.trim()).filter(Boolean);
-  if (!proxyCidrs.length || proxyCidrs.some(value => !parseCidr(value))) {
-    throw new Error('SPECMARK_TAILSCALE_TRUSTED_PROXIES must contain valid CIDRs.');
+  const trustedProxies = new BlockList();
+  for (const value of proxies.split(',')) {
+    const network = parseNetwork(value.trim());
+    if (!network) throw new Error('SPECMARK_TAILSCALE_TRUSTED_PROXIES must contain valid addresses or CIDRs.');
+    trustedProxies.addSubnet(network.address, network.bits, network.family);
   }
   const normalizedTailnet = tailnet.trim().toLowerCase().replace(/\.$/, '');
   if (!validDnsName(normalizedTailnet)) throw new Error('SPECMARK_TAILSCALE_TAILNET must be a valid DNS name.');
-  const allowedUsers = String(env.SPECMARK_TAILSCALE_USERS ?? '').split(',').map(value => value.trim()).filter(Boolean);
-  return { socket, proxyCidrs, tailnet: normalizedTailnet, allowedUsers };
+  const allowedUsers = optionalList(env.SPECMARK_TAILSCALE_USERS, 'SPECMARK_TAILSCALE_USERS')
+    .map(user => user.toLowerCase());
+  const excludedIPs = new BlockList();
+  for (const address of optionalList(env.SPECMARK_TAILSCALE_EXCLUDED_IPS, 'SPECMARK_TAILSCALE_EXCLUDED_IPS')) {
+    const family = addressFamily(address);
+    if (!family) throw new Error('SPECMARK_TAILSCALE_EXCLUDED_IPS must contain valid IP addresses.');
+    excludedIPs.addAddress(address, family);
+  }
+  return { socket, trustedProxies, tailnet: normalizedTailnet, allowedUsers, excludedIPs };
 }
 
 function immediatePeer(req, config) {
-  const peer = parseAddress(req.socket.remoteAddress);
-  if (!peer || !config.proxyCidrs.some(cidr => inCidr(peer, cidr))) {
+  if (!contains(config.trustedProxies, req.socket.remoteAddress)) {
     throw new RequestError(403, 'Unauthorised gateway peer.');
   }
-  const header = req.headers['x-forwarded-for'];
-  if (typeof header !== 'string' || !header.trim() || header.split(',').length !== 1) {
-    throw new RequestError(403, 'A single trusted client address is required.');
+  const headers = req.headersDistinct['x-forwarded-for'];
+  if (headers?.length !== 1) throw new RequestError(403, 'A trusted client address is required.');
+  // The trusted edge appends the actual TCP client after any earlier entries.
+  const chain = headers[0].split(',').map(value => value.trim());
+  const client = chain.at(-1);
+  if (chain.some(address => !addressFamily(address)) ||
+      !contains(clientRange, client) || contains(config.excludedIPs, client)) {
+    throw new RequestError(403, 'Invalid trusted client address.');
   }
-  const client = parseAddress(header);
-  if (!isIP(client)) throw new RequestError(403, 'Invalid trusted client address.');
   return client;
 }
 
 function whois(socket, address) {
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ socketPath: socket, path: WHOIS_PATH + encodeURIComponent(address), method: 'GET' }, response => {
+    const req = httpRequest({ socketPath: socket,
+      path: WHOIS_PATH + encodeURIComponent(address),
+      headers: { Host: 'local-tailscaled.sock' },
+      signal: AbortSignal.timeout(2000) }, response => {
       const chunks = [];
       response.setEncoding('utf8');
+      response.on('error', reject);
       response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => {
         if (response.statusCode !== 200) return reject(new Error('WhoIs request failed.'));
         try { resolve(JSON.parse(chunks.join(''))); } catch { reject(new Error('Invalid WhoIs response.')); }
       });
     });
-    req.setTimeout(2000, () => req.destroy(new Error('WhoIs request timed out.')));
     req.on('error', reject);
     req.end();
   });
 }
 
-function identityAllowed(data, config) {
+function identityAllowed(data, config, address) {
   const node = data?.Node;
   const profile = data?.UserProfile;
-  if (!node || !profile || typeof profile.LoginName !== 'string' || !profile.LoginName.trim()) return false;
-  const login = profile.LoginName.trim().toLowerCase();
-  if (config.allowedUsers.length && !config.allowedUsers.some(user => user.toLowerCase() === login)) return false;
-  const rawNodeName = node.Name;
-  const nodeName = typeof rawNodeName === 'string' ? rawNodeName.toLowerCase().replace(/\.$/, '') : '';
-  if (!validDnsName(nodeName) || !(nodeName === config.tailnet || nodeName.endsWith('.' + config.tailnet))) return false;
-  if (!Array.isArray(node.Tags) || node.Tags.some(tag => typeof tag !== 'string')) return false;
-  if (node.Tags.length || login.startsWith('tag:') || login.startsWith('svc:') || login.startsWith('service:')) return false;
-  if (node.User !== undefined && (typeof node.User !== 'string' || node.User.startsWith('tag:'))) return false;
-  return true;
+  if (!Number.isSafeInteger(node?.User) || node.User <= 0 || profile?.ID !== node.User) return false;
+  if (node.Sharer !== undefined && node.Sharer !== 0) return false;
+  if (node.Tags !== undefined && (!Array.isArray(node.Tags) || node.Tags.length !== 0)) return false;
+
+  if (typeof profile.LoginName !== 'string' || !profile.LoginName || /[\s\p{Cc}]/u.test(profile.LoginName)) return false;
+  const login = profile.LoginName.toLowerCase();
+  if (/^(tag|svc|service):/.test(login)) return false;
+  if (config.allowedUsers.length && !config.allowedUsers.includes(login)) return false;
+
+  const nodeName = typeof node.Name === 'string' ? node.Name.toLowerCase().replace(/\.$/, '') : '';
+  if (!validDnsName(nodeName) || !nodeName.endsWith('.' + config.tailnet)) return false;
+
+  // Compare with the directly assigned addresses, never with subnet routes.
+  if (!Array.isArray(node.Addresses)) return false;
+  const assigned = new BlockList();
+  for (const value of node.Addresses) {
+    const network = typeof value === 'string' ? parseNetwork(value) : null;
+    if (!network || !value.includes('/') || network.bits !== network.maxBits) return false;
+    assigned.addAddress(network.address, network.family);
+  }
+  return contains(assigned, address);
 }
 
 export function createTailscaleAuthenticator(env) {
@@ -136,8 +141,8 @@ export function createTailscaleAuthenticator(env) {
     const address = immediatePeer(req, config);
     let data;
     try { data = await whois(config.socket, address); } catch { throw new RequestError(403, 'Tailscale identity could not be verified.'); }
-    if (!identityAllowed(data, config)) throw new RequestError(403, 'Tailscale identity is not authorised.');
+    if (!identityAllowed(data, config, address)) throw new RequestError(403, 'Tailscale identity is not authorised.');
   };
 }
 
-export const _test = { configured, inCidr, identityAllowed, immediatePeer, parseCidr, validDnsName };
+export const _test = { configured, immediatePeer };
