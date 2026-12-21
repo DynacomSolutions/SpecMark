@@ -1,9 +1,9 @@
 import { scenarios, materializeScenario } from './scenarios.js';
-import { apiClient, isActive, requestBody } from './ui/runs.js';
+import { apiClient, costText, duration, isActive, requestBody, runTotals, wallMs } from './ui/runs.js';
 import { browseHistory, changeSettings, recordReview } from './ui/dialogs.js';
 import { answerExample, examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
 import { pendingQuestions, questionEditor, timingText, waitingForRun, waitingIndicator } from './ui/questions.js';
-import { element, icon, showRun, stateLabel } from './ui/view.js';
+import { element, icon, laneNavigation, showRun, stateLabel } from './ui/view.js';
 import { modelSetting, selectedSettings, setupModelPicker } from './ui/setup.js';
 
 // Keep API requests rooted at /api when the app opens from /runs/<id>.
@@ -145,10 +145,10 @@ function buildChecklist() {
 }
 
 function updateNavigation() {
-  const overflow = lanes.scrollWidth - lanes.clientWidth;
-  byId('navigation').hidden = overflow <= 1;
-  byId('previous').disabled = lanes.scrollLeft <= 1;
-  byId('next').disabled = lanes.scrollLeft >= overflow - 1;
+  const { previous, next } = laneNavigation(lanes);
+  byId('navigation').hidden = previous === undefined && next === undefined;
+  byId('previous').disabled = previous === undefined;
+  byId('next').disabled = next === undefined;
 }
 
 function render() {
@@ -157,9 +157,12 @@ function render() {
   byId('runSummary').textContent = run?.scenario.title ?? scenario.title;
   byId('mode').replaceChildren(icon(run?.example || !live ? 'flask' : 'activity'),
     run?.example || !live ? 'Simulated replay' : 'Live');
-  const elapsedMs = run?.elapsedMs ?? ((Date.parse(run?.finishedAt) || Date.now()) - Date.parse(run?.createdAt));
-  const timing = timingText({ elapsedMs, activeMs: run?.activeMs, humanWaitMs: run?.humanWaitMs });
-  byId('runTiming').textContent = timing;
+  const timing = run && [
+    `Wall ${duration(wallMs(run))}`,
+    timingText({ activeMs: run.activeMs, humanWaitMs: run.humanWaitMs }),
+    `Spend ${costText(runTotals(run))}`,
+  ].filter(Boolean).join(' · ');
+  byId('runTiming').textContent = timing ?? '';
   byId('runTiming').hidden = !timing;
   if (run?.example && !isActive(run)) localRuns.set(run.id, run);
   showRun({ run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'), review, announce, editor, answer, busy });
@@ -408,10 +411,11 @@ window.addEventListener('popstate', () => { if (ready) restoreRoute(); });
 
 lanes.addEventListener('scroll', updateNavigation, { passive: true });
 window.addEventListener('resize', updateNavigation);
-for (const [name, direction] of [['previous', -1], ['next', 1]]) {
+for (const name of ['previous', 'next']) {
   byId(name).onclick = () => {
-    const width = lanes.firstElementChild?.getBoundingClientRect().width ?? lanes.clientWidth;
-    lanes.scrollBy({ left: direction * width, behavior: 'instant' });
+    const left = laneNavigation(lanes)[name];
+    if (left !== undefined) lanes.scrollTo({ left, behavior: 'instant' });
+    updateNavigation();
   };
 }
 document.addEventListener('keydown', event => {

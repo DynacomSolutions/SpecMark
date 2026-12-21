@@ -13,6 +13,16 @@ export function duration(ms) {
   return `${Math.floor(ms / 60_000)}m ${Math.floor(ms / 1000) % 60}s`;
 }
 
+export function wallMs(record, now = Date.now()) {
+  if (Number.isFinite(record?.wallMs) && record.wallMs >= 0) return record.wallMs;
+  if (Number.isFinite(record?.elapsedMs) && record.elapsedMs >= 0) return record.elapsedMs;
+  const start = Date.parse(record?.startedAt);
+  if (!Number.isFinite(start)) return null;
+  const finish = Date.parse(record?.finishedAt);
+  const end = Number.isFinite(finish) ? finish : now;
+  return Math.max(0, end - start);
+}
+
 export function money(usd) {
   if (!Number.isFinite(usd)) return '—';
   if (usd > 0 && usd < .000001) return '<$0.000001';
@@ -22,9 +32,9 @@ export function money(usd) {
 export function costText(metrics = {}) {
   const cost = metricNumber(metrics, 'costUsd');
   const known = metricNumber(metrics, 'knownCostUsd');
-  const basis = metrics.costBasis === 'gateway_reported' ? 'reported'
-    : metrics.costBasis === 'tariff_estimate' ? 'tariff estimate'
-      : metrics.costBasis === 'mixed' ? 'mixed basis' : '';
+  const basis = metrics?.costBasis === 'gateway_reported' ? 'reported'
+    : metrics?.costBasis === 'tariff_estimate' ? 'tariff estimate'
+      : metrics?.costBasis === 'mixed' ? 'mixed basis' : '';
   if (cost !== null) return `${money(cost)}${basis ? ` · ${basis}` : ''}`;
   if (known !== null) return `Known spend subtotal ${money(known)}${basis ? ` · ${basis}` : ''}`;
   return 'Unknown';
@@ -79,22 +89,21 @@ export function checkSummary(evaluation) {
 export function runTotals(run) {
   const metrics = run.lanes.map(lane => lane.metrics);
   const finalMetrics = run.lanes.map(lane => ['queued', 'running'].includes(lane.status) ? null : lane.metrics);
-  const elapsed = Date.parse(run.finishedAt) - Date.parse(run.createdAt);
   const costUsd = sumIfKnown(finalMetrics.map(usage => metricNumber(usage, 'costUsd')));
-  const knownCosts = metrics.map(usage => {
+  const knownCosts = metrics.flatMap(usage => {
     const direct = metricNumber(usage, 'costUsd') ?? metricNumber(usage, 'knownCostUsd');
-    if (direct !== null) return direct;
+    if (direct !== null) return [{ amount: direct, basis: usage.costBasis }];
     const steps = Array.isArray(usage?.models) ? usage.models : [];
-    const costs = steps.map(step => metricNumber(step, 'costUsd')).filter(Number.isFinite);
-    return sumIfKnown(costs);
-  }).filter(Number.isFinite);
-  const knownCostUsd = sumIfKnown(knownCosts);
-  const bases = metrics.map(usage => usage?.costBasis).filter(Boolean);
-  const costBasis = bases.length ? [...new Set(bases)].join(', ') : null;
+    return steps.map(step => ({ amount: metricNumber(step, 'costUsd'), basis: step?.costBasis }))
+      .filter(({ amount }) => amount !== null);
+  });
+  const knownCostUsd = sumIfKnown(knownCosts.map(({ amount }) => amount));
+  const bases = new Set(knownCosts.map(({ basis }) => basis).filter(Boolean));
+  const costBasis = bases.size > 1 ? 'mixed' : bases.values().next().value ?? null;
   const firstPasses = run.lanes.map(lane => firstPassClean(run, lane));
   const firstPassCleanCount = firstPasses.filter(clean => clean === true).length;
   return {
-    wall: duration(Number.isFinite(elapsed) ? elapsed : run.resources?.durationMs),
+    wall: duration(wallMs(run)),
     tokens: formatNumber(sumIfKnown(finalMetrics.flatMap(m => [metricNumber(m, 'inputTokens'), metricNumber(m, 'outputTokens')]))),
     cost: money(costUsd),
     costUsd,
@@ -248,7 +257,10 @@ export function timeline(run, lane) {
       const question = pending.get(questionId);
       pending.delete(questionId);
       items.push({ sequence, occurredAt, icon, title: name, type, question, modelId: event.modelId,
-        scope: question?.scope ?? event.scope, step: question?.step ?? event.step, reused: event.reused,
+        scope: question?.scope ?? event.scope ?? event.question?.scope,
+        step: question?.step ?? event.step ?? event.question?.step,
+        blocking: question?.blocking ?? event.blocking ?? event.question?.blocking,
+        runBlocked: event.runBlocked, reused: event.reused,
         text: question?.text ?? event.text ?? event.question?.text ?? '' });
       continue;
     }
@@ -275,7 +287,8 @@ export function timeline(run, lane) {
   }
   for (const question of pending.values()) {
     items.push({ occurredAt: question.askedAt, icon: 'message', title: 'Clarification', type: 'question.asked',
-      text: question.text, scope: question.scope, step: question.step, modelId: question.modelId, question });
+      text: question.text, scope: question.scope, step: question.step, blocking: question.blocking,
+      modelId: question.modelId, question });
   }
   if (lane.error && !items.some(item => item.type === 'lane.failed')) {
     items.push({ type: 'lane.failed', icon: 'error', title: 'Request failed', text: lane.error });

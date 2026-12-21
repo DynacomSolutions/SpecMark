@@ -1,17 +1,27 @@
 import {
   checkSummary, duration, firstPassClean, formatNumber, isActive, laneScore, money,
-  costText, rankedLanes, resourceRows, runTotals, sumIfKnown, timeline,
+  costText, rankedLanes, resourceRows, runTotals, sumIfKnown, timeline, wallMs,
 } from './runs.js';
 import { providerLogo } from './logos.js';
-import { questionContext, timingText, workStatus } from './questions.js';
+import { questionContext, timingText } from './questions.js';
 import { renderRichAnswer as renderAnswer } from './rich-output.js';
 
 export { renderAnswer };
 
+export function laneNavigation(lanes) {
+  const overflow = lanes.scrollWidth - lanes.clientWidth;
+  const starts = [...lanes.children].filter(panel => panel.classList.contains('lane'))
+    .map(panel => panel.getBoundingClientRect().left);
+  const stops = [...new Set(starts.map(start => Math.min(overflow, start - starts[0])))];
+  const current = stops.reduce((closest, stop, index) =>
+    Math.abs(stop - lanes.scrollLeft) < Math.abs(stops[closest] - lanes.scrollLeft) ? index : closest, 0);
+  return { previous: stops[current - 1], next: stops[current + 1] };
+}
+
 export function element(tag, className, ...children) {
   const node = document.createElement(tag);
   if (className) node.className = className;
-  node.append(...children.filter(child => child !== null && child !== undefined));
+  node.append(...children.filter(child => child !== null && child !== undefined && child !== false));
   return node;
 }
 
@@ -72,8 +82,11 @@ function buildActivity(activity, run, editor, answer, busy) {
     const item = activity[index];
     if (item.type.startsWith('question.')) {
       const title = item.title;
-      const context = item.type === 'question.asked'
-        ? questionContext({ ...item, blocking: item.question?.blocking }) : '';
+      const context = item.type === 'question.asked' && [
+        questionContext({ ...item, blocking: item.question ? item.blocking : undefined }),
+        !item.reused && (item.runBlocked === true ? 'Whole run blocked at this question'
+          : !item.question && item.blocking === true && 'Blocked for an answer'),
+      ].filter(Boolean).join(' · ');
       thread.append(element('div', 'chat-question',
         element('strong', '', icon(item.icon), title),
         context && element('p', 'subtle', context),
@@ -84,7 +97,8 @@ function buildActivity(activity, run, editor, answer, busy) {
     if (routine(item)) {
       const group = [item];
       while (index + 1 < activity.length && routine(activity[index + 1])) group.push(activity[++index]);
-      const details = disclosure('activity', 'Activity', element('span', 'subtle', `${group.length} updates`));
+      const count = `${group.length} update${group.length === 1 ? '' : 's'}`;
+      const details = disclosure('activity', 'Activity', element('span', 'subtle', count));
       details.dataset.entry = `activity-${group[0].sequence ?? index}`;
       details.dataset.type = 'activity';
       for (const entry of group) {
@@ -212,8 +226,6 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   article.append(element('header', 'lane-header', heading, stateLabel(lane.status)));
   const activity = timeline(run, lane);
   const body = element('div', 'transcript', buildActivity(activity, run, editor, answer, busy));
-  const progress = workStatus(run);
-  if (progress) body.prepend(element('p', 'transcript-status subtle', progress));
   if (run.id) {
     body.tabIndex = 0;
     body.setAttribute('role', 'region');
@@ -234,18 +246,21 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   const { inputTokens, outputTokens, latencyMs } = lane.metrics || {};
   const tokens = formatNumber(sumIfKnown([inputTokens, outputTokens]));
   const footer = element('div', 'lane-footer');
-  const laneElapsed = lane.elapsedMs ?? ((Date.parse(lane.finishedAt) || Date.now()) - Date.parse(lane.startedAt));
-  const timing = timingText({ ...lane, elapsedMs: laneElapsed });
+  const timing = timingText({ activeMs: lane.activeMs, humanWaitMs: lane.humanWaitMs });
+  const wall = wallMs(lane);
+  if (run.id) {
+    body.prepend(element('div', 'metrics',
+      metric('clock', `Wall ${duration(wall)}`, 'Lane wall time'),
+      metric('cost', costText(lane.metrics), 'Model spend')));
+  }
   if (lane.evaluation) {
     footer.append(evidenceFor(run, lane, (run.reviews || []).filter(item => item.modelId === lane.modelId)));
   }
   footer.append(element('div', 'metrics',
     metric('usage', `${tokens} tokens`, 'Input and output'),
-    metric('cost', costText(lane.metrics), lane.metrics?.costBasis === 'tariff_estimate'
-      ? 'Estimated model cost from tariff' : 'Model cost'),
-    metric('clock', duration(latencyMs), 'Latency'),
+    Number.isFinite(latencyMs) && metric('clock', `Latency ${duration(latencyMs)}`, 'Model latency'),
     timing && element('span', 'metric subtle', timing)));
-  const { models = [], failedStep } = lane.metrics || {};
+  const { models = [], failedStep, attempts = [] } = lane.metrics || {};
   const directEffort = lane.metrics?.appliedEffort ?? lane.metrics?.effectiveSettings?.effort;
   const responseModel = lane.metrics?.responseModel;
   const failureKind = lane.metrics?.failureKind ?? lane.metrics?.failedStep?.failureKind;
@@ -267,27 +282,34 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
     if (failedStep) steps.append(stepEffect(failedStep, true));
     footer.append(steps);
   }
+  if (attempts.length) {
+    const details = disclosure('activity', 'Attempts');
+    details.dataset.entry = 'attempts';
+    for (const attempt of attempts) details.append(stepEffect(attempt));
+    footer.append(details);
+  }
   body.append(footer);
   article.append(body);
   return article;
 }
 
 function stepEffect(step, failed = false) {
-  const spent = step.costUsd ?? step.knownCostUsd;
   const settings = step.effectiveSettings ?? {};
+  const outcome = { completed: 'Complete', failed: 'Failed', question: 'Asked a question' };
   return element('div', 'review-entry',
-    element('strong', '', [step.step && `Step ${step.step}`, step.label ?? step.id, failed && 'Failed']
+    element('strong', '', [step.step && `Step ${step.step}`, step.attempt && `Attempt ${step.attempt}`,
+      step.label ?? step.id, failed ? 'Failed' : outcome[step.outcome]]
       .filter(Boolean).join(' · ')),
+    element('p', 'metrics',
+      metric('clock', `Latency ${duration(step.latencyMs)}`, 'Model latency'),
+      metric('cost', costText(step), 'Model spend')),
     element('p', 'subtle', [
       Number.isFinite(step.inputTokens) && `${formatNumber(step.inputTokens)} input tokens`,
       Number.isFinite(step.outputTokens) && `${formatNumber(step.outputTokens)} output tokens`,
-      Number.isFinite(spent) && `${money(spent)}${step.costUsd == null ? ' known spend' : ''}`,
-      step.costBasis && `Cost basis ${step.costBasis}`,
       step.responseModel && `Response model ${step.responseModel}`,
       step.appliedEffort && `Applied effort ${step.appliedEffort}`,
       step.failureKind && `Failure ${step.failureKind}`,
       typeof step.retryable === 'boolean' && (step.retryable ? 'Retryable' : 'Not retryable'),
-      Number.isFinite(step.latencyMs) && duration(step.latencyMs),
       typeof settings.effort === 'string' && `Effort ${settings.effort}`,
       Number.isFinite(settings.maxTokens) && `Output limit ${formatNumber(settings.maxTokens)}`,
       Number.isFinite(settings.temperature) && `Temperature ${formatNumber(settings.temperature)}`,
@@ -343,7 +365,7 @@ function benchmark(run, modelFor, review, lanes) {
   const tbody = element('tbody', '');
   for (const lane of rankedLanes(run)) {
     const model = modelFor(lane.modelId);
-    const { inputTokens, outputTokens, latencyMs, ttftMs, costUsd } = lane.metrics || {};
+    const { inputTokens, outputTokens, latencyMs, ttftMs } = lane.metrics || {};
     const value = laneScore(lane);
     const score = element('td', 'score', formatNumber(value));
     if (lane.reviewedScore != null) {
@@ -362,7 +384,7 @@ function benchmark(run, modelFor, review, lanes) {
       }
     }) : stateLabel(lane.status);
     tbody.append(element('tr', '', element('td', '', modelName(model)), score, element('td', '', checks),
-      ...[formatNumber(inputTokens), formatNumber(outputTokens), money(costUsd), duration(ttftMs), duration(latencyMs)]
+      ...[formatNumber(inputTokens), formatNumber(outputTokens), costText(lane.metrics), duration(ttftMs), duration(latencyMs)]
         .map(value => element('td', '', value))));
   }
   table.append(element('thead', '', head), tbody);
@@ -417,7 +439,7 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   lanes.dataset.run = run?.id ?? '';
   const left = lanes.scrollLeft;
   lanes.replaceChildren(fragment);
-  if (sameRun) lanes.scrollLeft = left;
+  lanes.scrollLeft = sameRun ? left : 0;
   for (const [transcript, top] of scrollPositions) transcript.scrollTop = top;
   focus?.focus({ preventScroll: true });
   editor.restore(lanes, questionFocus);

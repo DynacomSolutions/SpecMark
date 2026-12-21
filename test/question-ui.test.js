@@ -33,12 +33,14 @@ test('answer requests send only the question ID and answer to the same-origin ru
 
 test('the asking route shows one question in order with a fallback for missing journal entries', () => {
   const asked = { type: 'question.asked', sequence: 1, laneId: question.laneId,
-    modelId: question.modelId, questionId: question.id, text: question.text, scope: question.scope, step: 2 };
+    modelId: question.modelId, questionId: question.id, text: question.text, scope: question.scope, step: 2,
+    blocking: true, runBlocked: true };
   const output = { type: 'output.delta', sequence: 2, laneId: question.laneId, text: 'Partial response' };
   const run = { status: 'running', pendingQuestions: [question], events: [output, asked] };
   const lane = { modelId: question.laneId, status: 'running' };
   const [entry, partial] = timeline(run, lane);
   assert.deepEqual(entry.question, question);
+  assert.equal(entry.runBlocked, true);
   assert.equal(partial.text, 'Partial response');
   assert.deepEqual(timeline(run, { modelId: 'other' }), []);
   assert.deepEqual(timeline({ ...run, events: [] }, lane)[0].question, question);
@@ -49,6 +51,10 @@ test('the asking route shows one question in order with a fallback for missing j
   assert.deepEqual(pendingQuestions(finished), []);
   const transcript = timeline(finished, lane);
   assert.equal(transcript[0].question, undefined);
+  assert.equal(transcript[0].scope, 'lane');
+  assert.equal(transcript[0].step, 2);
+  assert.equal(transcript[0].blocking, true);
+  assert.equal(transcript[0].runBlocked, true);
   assert.equal(transcript[2].title, 'Automatic answer');
   assert.equal(transcript[2].text, answered.answer);
 });
