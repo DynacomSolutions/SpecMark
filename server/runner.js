@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createAdmissionPolicy } from './admission.js';
 import { redact, redactText } from './storage/redact.js';
 
 export class RequestError extends Error {
@@ -30,6 +31,7 @@ function settingsFor(input) {
   requireInput(temperature === undefined || (Number.isFinite(temperature) && temperature >= 0),
     'Temperature must be a non-negative number.');
   requireInput(effort === undefined || validText(effort), 'Effort must be a non-empty string.');
+  requireInput(effort?.trim().toLowerCase() !== 'ultracode', 'UltraCode is unavailable for benchmark runs.');
   requireInput(maxTokens === undefined || (Number.isSafeInteger(maxTokens) && maxTokens > 0),
     'The output token limit must be a positive integer.');
   requireInput([deadlineMs, timeoutMs].every(value => value === undefined
@@ -354,11 +356,14 @@ function projectRun(run, archiveEnabled, now) {
 
 export function createRunner({ gateway, store, catalogue, startTelemetry, env, archiveRun, now = Date.now }) {
   const jobs = new Map();
+  const pendingAdmissions = new Set();
   const archiveWrites = new Map();
   const runs = { completed: 0, partial: 0, failed: 0, cancelled: 0 };
   const lanes = { completed: 0, failed: 0, cancelled: 0 };
   let draining = false;
+  let settlementUncertain = false;
   const { safe, safeText, multilineKey } = credentialProtection(env);
+  const admission = createAdmissionPolicy(env, safeText);
   const registered = gateway.models.map(publicModel);
   const models = registered.filter(model =>
     [model.id, model.label, model.provider, ...(model.steps ?? []), ...(model.efforts ?? [])]
@@ -369,7 +374,14 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   const configured = Boolean(gateway.configured && registered.length === models.length && direct.size && models.every(model =>
     validText(model.id) && (!model.steps || model.steps.every(id => direct.has(id))))
     && new Set(models.map(model => model.id)).size === models.length);
-  const config = { configured, models };
+  const config = { configured, models, ...(admission.releaseId && { releaseId: admission.releaseId }) };
+
+  function requireAdmission() {
+    if (draining) throw new RequestError(503, 'This server is draining.');
+    if (admission.read()?.admission !== 'open') {
+      throw new RequestError(503, 'This release is closed to new work.');
+    }
+  }
 
   async function get(id) {
     const run = await store.get(id);
@@ -379,7 +391,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
 
   function publishArchive(id) {
     if (archiveWrites.has(id)) return archiveWrites.get(id);
-    const write = (async () => {
+    const write = Promise.resolve().then(async () => {
       const saved = await store.get(id);
       if (!saved) throw new RequestError(404, 'Run not found.');
       const run = safe(saved);
@@ -394,15 +406,20 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         status = 'failed';
         console.error('Unable to archive the run.');
       }
-      await store.append(id, { type: 'archive.' + status });
+      try {
+        await store.append(id, { type: 'archive.' + status });
+      } catch (error) {
+        settlementUncertain = true;
+        throw error;
+      }
       return { status };
-    })().finally(() => archiveWrites.delete(id));
+    }).finally(() => archiveWrites.delete(id));
     archiveWrites.set(id, write);
     return write;
   }
 
   async function retryArchive(id) {
-    if (draining) throw new RequestError(503, 'This server is draining.');
+    requireAdmission();
     if (!archiveRun) throw new RequestError(503, 'Run archiving is disabled.');
     return publishArchive(id);
   }
@@ -711,7 +728,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   }
 
   async function create(input) {
-    if (draining) throw new RequestError(503, 'This server is draining.');
+    requireAdmission();
     if (!config.configured) throw new RequestError(503, 'The model gateway is not configured.');
     const { run: prepared, scenario } = prepareRun(input, config, catalogue);
     const efforts = [prepared.settings.effort, ...Object.values(prepared.settings.byModel ?? {}).map(item => item.effort)];
@@ -721,11 +738,24 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     const run = restoreSettings(structuredClone(snapshot));
     const job = { run, scenario, controller: new AbortController(), writes: Promise.resolve(), eventBytes: 0,
       questions: new Map(), answers: new Map(), commandCursor: 0 };
-    await store.create(snapshot);
-    const events = [await record(job, { type: 'run.queued' })];
-    for (const laneId of run.modelIds) events.push(await record(job, { type: 'lane.queued', laneId }));
-    const accepted = projectRun({ ...structuredClone(run), events }, Boolean(archiveRun), now());
-    jobs.set(run.id, job);
+    // Keep this request visible before the first store write and until the job
+    // is registered. Both a scrape and emergency drain can run during writes.
+    const pending = Promise.withResolvers();
+    pendingAdmissions.add(pending.promise);
+    let accepted;
+    try {
+      await store.create(snapshot);
+      const events = [await record(job, { type: 'run.queued' })];
+      for (const laneId of run.modelIds) events.push(await record(job, { type: 'lane.queued', laneId }));
+      accepted = projectRun({ ...structuredClone(run), events }, Boolean(archiveRun), now());
+      jobs.set(run.id, job);
+    } catch (error) {
+      settlementUncertain = true;
+      throw error;
+    } finally {
+      pendingAdmissions.delete(pending.promise);
+      pending.resolve();
+    }
     const poll = setInterval(() => {
       syncCommands(job).catch(() => {});
     }, commandPollMs);
@@ -740,12 +770,14 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         }
       });
     }).catch(() => {
+      settlementUncertain = true;
       console.error('Unable to persist a failed run.');
     }).then(async () => {
       if (!archiveRun) return;
       try {
         await publishArchive(run.id);
       } catch {
+        settlementUncertain = true;
         console.error('Unable to record the run archive status.');
       }
     }).finally(async () => {
@@ -809,14 +841,28 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     }
   }
 
+  function metrics() {
+    const policy = admission.read();
+    const retirement = policy?.revision === undefined ? undefined : {
+      releaseId: admission.releaseId,
+      revision: policy.revision,
+      processId: admission.processId,
+      ready: policy.admission === 'closed' && !draining && !settlementUncertain
+        && !pendingAdmissions.size && !jobs.size && !archiveWrites.size,
+    };
+    return { activeRuns: jobs.size, runs: { ...runs }, lanes: { ...lanes },
+      ...(retirement && { retirement }) };
+  }
+
   return {
     get config() { return structuredClone(config); },
     create, get, list: async () => safe(await store.list()), cancel, answer, review, retryArchive,
-    metrics: () => ({ activeRuns: jobs.size, runs: { ...runs }, lanes: { ...lanes } }),
+    metrics,
     get ready() { return !draining && config.configured; },
     beginDrain,
     async drain() {
       beginDrain();
+      await Promise.all(pendingAdmissions);
       await Promise.all([...jobs.values()].map(job => job.done));
       await Promise.allSettled(archiveWrites.values());
     },

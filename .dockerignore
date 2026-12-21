@@ -10,6 +10,7 @@ server/**
 !server/index.js
 !server/http.js
 !server/runner.js
+!server/admission.js
 !server/gateway.js
 !server/telemetry.js
 !server/store.js
@@ -46,6 +47,7 @@ docs/**
 !docs/gateway.md
 !docs/archives.md
 !docs/tailscale.md
+!docs/rollout.md
 
 **/*.test.js
 **/*.spec.js

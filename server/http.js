@@ -103,13 +103,20 @@ async function jsonBody(req, maxBytes) {
   }
 }
 
-function prometheus({ activeRuns, runs, lanes }) {
+function prometheus({ activeRuns, runs, lanes, retirement }) {
   const cpu = process.cpuUsage();
   const lines = [
     '# TYPE specmark_active_runs gauge', 'specmark_active_runs ' + activeRuns,
     '# TYPE process_resident_memory_bytes gauge', 'process_resident_memory_bytes ' + process.memoryUsage.rss(),
     '# TYPE process_cpu_seconds_total counter', 'process_cpu_seconds_total ' + (cpu.user + cpu.system) / 1e6,
   ];
+  if (retirement) {
+    const { releaseId, revision, processId, ready } = retirement;
+    const metric = 'specmark_release_retirement_ready';
+    lines.push('# TYPE ' + metric + ' gauge',
+      metric + '{release_id="' + releaseId + '",revision="' + revision + '",process_id="' + processId
+      + '"} ' + Number(ready));
+  }
   for (const [name, outcomes] of Object.entries({ runs, lanes })) {
     const metric = 'specmark_' + name + '_total';
     lines.push('# TYPE ' + metric + ' counter');

@@ -1,0 +1,326 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createApplication } from '../server/index.js';
+import { createStore } from '../server/store.js';
+
+const host = '127.0.0.1';
+const input = { scenarioId: 'BM-01', modelIds: ['offline'], prompt: 'Offline benchmark.' };
+const output = { output: 'Offline answer.', metrics: {} };
+const models = [{ id: 'offline', label: 'Offline', provider: 'fixture' }];
+const options = { timeout: 5000 };
+
+async function fixture(t) {
+  const root = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'specmark-admission-'));
+  const apps = [];
+  const gates = [];
+  t.after(async () => {
+    gates.forEach(gate => gate.resolve());
+    try {
+      await Promise.all(apps.map(app => app.close()));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  return {
+    gate() {
+      const gate = Promise.withResolvers();
+      gates.push(gate);
+      return gate;
+    },
+    async worker(releaseId, { run = async () => output, archiveRun, overrides = {} } = {}) {
+      const path = join(root, (releaseId ?? 'standalone') + '.json');
+      const env = {
+        HOST: host, PORT: '0', SPECMARK_METRICS_PORT: '0', SPECMARK_DB_PATH: join(root, 'runs.sqlite'),
+        ...(releaseId && { SPECMARK_RELEASE_ID: releaseId, SPECMARK_ADMISSION_FILE: path }),
+        ...overrides,
+      };
+      const store = await createStore(env);
+      const app = await createApplication({
+        env, store, gateway: { configured: true, models, run }, archiveRun,
+        startTelemetry: async () => ({ stop: async () => ({}) }),
+      });
+      apps.push(app);
+      const { runner, server } = app;
+      const { port } = await app.listen();
+      const origin = 'http://' + host + ':' + port;
+      const metricsUrl = 'http://' + host + ':' + app.metricsServer.address().port + '/metrics';
+      async function write(policy) {
+        await writeFile(path + '.next', typeof policy === 'string' ? policy : JSON.stringify(policy));
+        await rename(path + '.next', path);
+      }
+      async function scrape() {
+        const res = await fetch(metricsUrl);
+        assert.equal(res.status, 200);
+        assert.match(res.headers.get('content-type'), /^text\/plain/);
+        return res.text();
+      }
+      return {
+        runner, store, server, port, origin, write, scrape,
+        policy: (admission, revision = 'r1') => write({ releaseId, revision, admission }),
+        async get(path) {
+          const res = await fetch(origin + path);
+          assert.equal(res.status, 200);
+          return res.json();
+        },
+      };
+    },
+  };
+}
+
+async function waitFor(read, matches) {
+  const deadline = performance.now() + 3000;
+  do {
+    const value = await read();
+    if (matches(value)) return value;
+    await delay(5);
+  } while (performance.now() < deadline);
+  assert.fail('The worker did not reach the expected state.');
+}
+
+const retirement = worker => worker.runner.metrics().retirement;
+const ready = worker => waitFor(() => retirement(worker), value => value?.ready);
+
+test('requires an explicit matching policy and exposes only safe rollout identities', options, async t => {
+  const { worker } = await fixture(t);
+  const old = await worker('old');
+  const invalid = [
+    '{', null, { releaseId: 'OLD', revision: 'r1', admission: 'open' },
+    { releaseId: 'old', revision: 'bad\nrevision', admission: 'open' },
+    { releaseId: 'old', revision: 'r1', admission: 'OPEN' },
+    { releaseId: 'old', revision: 'r1', admission: true },
+    { releaseId: 'old', revision: 'r1', admission: 'open', extra: true },
+  ];
+  async function expectFenced() {
+    await assert.rejects(old.runner.create(input), { status: 503 });
+    assert.deepEqual(await old.store.list(), []);
+    assert.doesNotMatch(await old.scrape(), /specmark_release_retirement_ready/);
+  }
+  await expectFenced();
+  for (const policy of invalid) {
+    await old.write(policy);
+    await expectFenced();
+  }
+  assert.equal((await old.get('/api/config')).releaseId, 'old');
+  await old.policy('open');
+  const open = retirement(old);
+  assert.equal(open.ready, false);
+  await old.policy('closed', 'r2');
+  assert.match(await old.scrape(), new RegExp(
+    '^specmark_release_retirement_ready\\{release_id="old",revision="r2",process_id="'
+    + open.processId + '"\\} 1$', 'm'));
+  assert.deepEqual(await old.get('/readyz'), { ready: true });
+
+  const standalone = await worker();
+  assert.equal((await standalone.get('/api/config')).releaseId, undefined);
+  assert.equal(retirement(standalone), undefined);
+  await standalone.runner.create(input);
+  const incomplete = await worker('incomplete', { overrides: { SPECMARK_ADMISSION_FILE: undefined } });
+  await assert.rejects(incomplete.runner.create(input), { status: 503 });
+  const unsafe = await worker('unsafe', { overrides: { SPECMARK_RELEASE_ID: 'bad"label' } });
+  await unsafe.policy('closed');
+  assert.equal((await unsafe.get('/api/config')).releaseId, undefined);
+  assert.equal(retirement(unsafe), undefined);
+});
+
+test('retirement waits across create and archive writes, with no new write after closure', options, async t => {
+  const { worker, gate } = await fixture(t);
+  const createStarted = gate();
+  const releaseCreate = gate();
+  const archiveStarted = gate();
+  const releaseArchive = gate();
+  const old = await worker('old', {
+    async archiveRun() {
+      archiveStarted.resolve();
+      await releaseArchive.promise;
+    },
+  });
+  const create = old.store.create;
+  old.store.create = async input => {
+    createStarted.resolve();
+    await releaseCreate.promise;
+    return create(input);
+  };
+  await old.policy('open');
+  const accepted = old.runner.create(input);
+  await createStarted.promise;
+  await old.policy('closed', 'r2');
+  assert.equal(old.runner.metrics().activeRuns, 0);
+  assert.equal(retirement(old).ready, false);
+  await assert.rejects(old.runner.create(input), { status: 503 });
+  assert.deepEqual(await old.store.list(), []);
+  releaseCreate.resolve();
+  const { id } = await accepted;
+  await archiveStarted.promise;
+  assert.equal((await old.store.get(id)).status, 'completed');
+  assert.equal(retirement(old).ready, false);
+  await assert.rejects(old.runner.retryArchive(id), { status: 503 });
+  releaseArchive.resolve();
+  await ready(old);
+  assert.equal((await old.runner.get(id)).archive.status, 'published');
+  assert.equal((await old.store.list()).length, 1);
+});
+
+test('a request still reading its body is fenced before any store admission', options, async t => {
+  const { worker } = await fixture(t);
+  const old = await worker('old');
+  await old.policy('open');
+  const body = JSON.stringify(input);
+  const req = request({
+    host, port: old.port, method: 'POST', path: '/api/runs',
+    headers: { Origin: old.origin, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+  });
+  t.after(() => req.destroy());
+  const incoming = once(old.server, 'request');
+  const response = once(req, 'response');
+  req.write(body.slice(0, 1));
+  await incoming;
+  await old.policy('closed', 'r2');
+  assert.equal(retirement(old).ready, true);
+  req.end(body.slice(1));
+  const [res] = await response;
+  res.resume();
+  await once(res, 'end');
+  assert.equal(res.statusCode, 503);
+  assert.deepEqual(await old.store.list(), []);
+});
+
+test('emergency drain waits for pending admissions to enter the job set', options, async t => {
+  const { worker, gate } = await fixture(t);
+  const createStarted = gate();
+  const releaseCreate = gate();
+  const releaseRun = gate();
+  const old = await worker('old', {
+    async run() {
+      await releaseRun.promise;
+      return output;
+    },
+  });
+  const create = old.store.create;
+  old.store.create = async input => {
+    createStarted.resolve();
+    await releaseCreate.promise;
+    return create(input);
+  };
+  await old.policy('open');
+  const accepted = old.runner.create(input);
+  await createStarted.promise;
+  let drained = false;
+  const drain = old.runner.drain().then(() => { drained = true; });
+  await assert.rejects(old.runner.create(input), { status: 503 });
+  assert.equal(drained, false);
+  releaseCreate.resolve();
+  const { id } = await accepted;
+  assert.equal(drained, false);
+  releaseRun.resolve();
+  await drain;
+  assert.equal((await old.store.get(id)).status, 'completed');
+});
+
+for (const stage of ['create', 'terminal', 'archive']) {
+  test('an unconfirmed ' + stage + ' write holds retirement', options, async t => {
+    const { worker } = await fixture(t);
+    const old = await worker('old', { archiveRun: stage === 'archive' ? async () => {} : undefined });
+    await old.policy('open');
+    const ioFailure = new Error('Synthetic lost write acknowledgement.');
+    if (stage === 'create') {
+      const create = old.store.create;
+      old.store.create = async run => {
+        await create(run);
+        throw ioFailure;
+      };
+      await assert.rejects(old.runner.create(input), ioFailure);
+    } else {
+      const { transition, append } = old.store;
+      if (stage === 'terminal') {
+        old.store.transition = async (id, event, derive) => {
+          if (event.type === 'run.failed') throw ioFailure;
+          const saved = await transition(id, event, derive);
+          if (event.type === 'run.completed') throw ioFailure;
+          return saved;
+        };
+      } else {
+        old.store.append = async (id, event) => {
+          const saved = await append(id, event);
+          if (event.type === 'archive.published') throw ioFailure;
+          return saved;
+        };
+      }
+      await old.runner.create(input);
+      await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+    }
+    const [saved] = await old.store.list();
+    assert.equal(saved.status, stage === 'create' ? 'queued' : 'completed');
+    await old.policy('closed', 'r2');
+    assert.equal(retirement(old).ready, false);
+  });
+}
+
+test('pending and later questions survive fencing and settle through another worker', options, async t => {
+  const { worker, gate } = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-21T22:00:00Z') });
+  const askLater = gate();
+  const calls = [];
+  const old = await worker('old', {
+    async run({ prompt, modelId, onQuestion }) {
+      calls.push(prompt);
+      if (prompt !== input.prompt) await askLater.promise;
+      const answer = await onQuestion({ text: 'Which region?', modelId, step: 1 });
+      return { ...output, output: answer };
+    },
+  });
+  const candidateCalls = [];
+  const candidate = await worker('candidate', {
+    async run({ prompt }) {
+      candidateCalls.push(prompt);
+      return output;
+    },
+  });
+  await old.policy('open');
+  await candidate.policy('open');
+  const first = await old.runner.create({ ...input, questionMode: 'ask' });
+  const second = await old.runner.create({ ...input, questionMode: 'ask', prompt: 'Ask after closure.' });
+  const third = await old.runner.create({ ...input, questionMode: 'ask', prompt: 'Cancel after closure.' });
+  const withQuestion = (id) => waitFor(() => candidate.runner.get(id), run => run.pendingQuestions.length === 1);
+  const waiting = await withQuestion(first.id);
+  await old.policy('closed', 'r2');
+  t.mock.timers.tick(901_000);
+  assert.equal(retirement(old).ready, false);
+  assert.equal((await candidate.runner.get(first.id)).pendingQuestions[0].id, waiting.pendingQuestions[0].id);
+  assert.equal((await candidate.runner.get(first.id)).humanWaitMs, 901_000);
+  await candidate.runner.create(input);
+  askLater.resolve();
+  for (const id of [first.id, second.id]) {
+    const { pendingQuestions: [question] } = await withQuestion(id);
+    const answered = await candidate.runner.answer(id, { questionId: question.id, answer: 'Use Europe.' });
+    assert.deepEqual(answered.pendingQuestions, []);
+  }
+  await withQuestion(third.id);
+  const cancelled = await candidate.runner.cancel(third.id, {});
+  assert.equal(cancelled.status, 'cancelled');
+  await ready(old);
+  for (const id of [first.id, second.id]) {
+    const saved = await candidate.runner.get(id);
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.lanes[0].output, 'Use Europe.');
+  }
+  assert.deepEqual(calls.sort(), [input.prompt, 'Ask after closure.', 'Cancel after closure.'].sort());
+  assert.deepEqual(candidateCalls, [input.prompt]);
+});
+
+test('rejects raw UltraCode settings before any storage or model work', options, async t => {
+  const { worker } = await fixture(t);
+  const local = await worker();
+  for (const settings of [
+    { effort: ' UltraCode ', byModel: { offline: { effort: 'high' } } },
+    { byModel: { offline: { effort: 'ulTrAcOdE' } } },
+  ]) {
+    await assert.rejects(local.runner.create({ ...input, settings }), { status: 400 });
+  }
+  assert.deepEqual(await local.store.list(), []);
+});
