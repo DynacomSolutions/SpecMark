@@ -1,0 +1,171 @@
+name: Build and publish private SpecMark image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Containerfile"
+      - "package.json"
+      - "package-lock.json"
+      - "index.html"
+      - "favicon.svg"
+      - "server/**"
+      - "src/**"
+      - "docs/**"
+      - ".github/workflows/private-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: specmark-private-image
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPOSITORY: ${{ vars.PRIVATE_IMAGE_REPOSITORY }}
+
+jobs:
+  image:
+    name: Build, scan and publish
+    runs-on: ${{ vars.PRIVATE_RUNNER_LABEL }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 1
+
+      - name: Verify privileged release target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REPOSITORY" = "DynacomSolutions/SpecMark" ] || {
+            echo 'Fork releases are disabled' >&2
+            exit 1
+          }
+          visibility="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .visibility)"
+          [ "$visibility" = private ] || {
+            echo "Privileged image release requires a private repository, got: $visibility" >&2
+            exit 1
+          }
+          [ "$GITHUB_REF" = refs/heads/main ] || {
+            echo 'Privileged image release requires the default branch' >&2
+            exit 1
+          }
+
+      - name: Run application checks
+        timeout-minutes: 10
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
+      - name: Configure private registry credentials
+        env:
+          REGISTRY_USER: ${{ secrets.PRIVATE_REGISTRY_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.PRIVATE_REGISTRY_PASSWORD }}
+          PRIVATE_REGISTRY_HOST: ${{ vars.PRIVATE_REGISTRY_HOST }}
+        run: |
+          set -euo pipefail
+          : "${CI_REGISTRY_CACHE:?Runwarden must provide CI_REGISTRY_CACHE}"
+          : "${PRIVATE_REGISTRY_HOST:?PRIVATE_REGISTRY_HOST is required}"
+          : "${REGISTRY_USER:?PRIVATE_REGISTRY_USER is required}"
+          : "${REGISTRY_PASSWORD:?PRIVATE_REGISTRY_PASSWORD is required}"
+          config_dir="${RUNNER_TEMP}/specmark-docker-config"
+          (umask 077 && mkdir -p "$config_dir")
+          CONFIG_DIR="$config_dir" python3 - "$CI_REGISTRY_CACHE" "$PRIVATE_REGISTRY_HOST" <<'PY'
+          import base64
+          import json
+          import os
+          import sys
+
+          token = base64.b64encode(
+              f"{os.environ['REGISTRY_USER']}:{os.environ['REGISTRY_PASSWORD']}".encode()
+          ).decode()
+          config = {"auths": {host: {"auth": token} for host in sys.argv[1:]}}
+          with open(os.path.join(os.environ["CONFIG_DIR"], "config.json"), "w") as stream:
+              json.dump(config, stream)
+          PY
+          echo "DOCKER_CONFIG=$config_dir" >> "$GITHUB_ENV"
+
+      - name: Build and publish immutable image
+        timeout-minutes: 15
+        env:
+          BUILDKIT_PROGRESS: plain
+        run: |
+          set -euo pipefail
+          : "${CI_BUILDKIT_ADDR:?Runwarden must provide CI_BUILDKIT_ADDR}"
+          : "${CI_REGISTRY_CACHE:?Runwarden must provide CI_REGISTRY_CACHE}"
+          command -v buildctl >/dev/null || {
+            echo 'Runwarden image runner must provide buildctl' >&2
+            exit 1
+          }
+          case "$CI_BUILDKIT_ADDR" in
+            tcp://*:*) ;;
+            *) echo "Unsupported BuildKit endpoint: $CI_BUILDKIT_ADDR" >&2; exit 1 ;;
+          esac
+          ref="${GITHUB_REF_NAME//[^A-Za-z0-9_.-]/-}"
+          cache_base="${CI_REGISTRY_CACHE}/buildcache/${IMAGE_REPOSITORY}"
+          image="${CI_REGISTRY_CACHE}/${IMAGE_REPOSITORY}:sha-${GITHUB_SHA}"
+          metadata="${RUNNER_TEMP}/specmark-image-metadata.json"
+          tls_args=()
+          if [ -n "${CI_BUILDKIT_TLS_DIR:-}" ]; then
+            for file in ca.crt tls.crt tls.key; do
+              [ -r "${CI_BUILDKIT_TLS_DIR}/${file}" ] || {
+                echo "Missing BuildKit credential: ${CI_BUILDKIT_TLS_DIR}/${file}" >&2
+                exit 1
+              }
+            done
+            tls_args=(
+              --tlscacert "${CI_BUILDKIT_TLS_DIR}/ca.crt"
+              --tlscert "${CI_BUILDKIT_TLS_DIR}/tls.crt"
+              --tlskey "${CI_BUILDKIT_TLS_DIR}/tls.key"
+            )
+          fi
+          buildctl --addr "$CI_BUILDKIT_ADDR" "${tls_args[@]}" build \
+            --frontend dockerfile.v0 \
+            --local context=. \
+            --local dockerfile=. \
+            --opt filename=Containerfile \
+            --import-cache "type=registry,ref=${cache_base}:${ref}" \
+            --import-cache "type=registry,ref=${cache_base}:main" \
+            --export-cache "type=registry,ref=${cache_base}:${ref},mode=max,image-manifest=true,oci-mediatypes=true" \
+            --output "type=image,name=${image},push=true,oci-mediatypes=true" \
+            --metadata-file "$metadata"
+          digest="$(python3 - "$metadata" <<'PY'
+          import json
+          import re
+          import sys
+
+          with open(sys.argv[1]) as stream:
+              digest = json.load(stream).get("containerimage.digest", "")
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              raise SystemExit(f"invalid image digest: {digest!r}")
+          print(digest)
+          PY
+          )"
+          echo "SPECMARK_IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
+
+      - name: Scan published image
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        env:
+          TRIVY_INSECURE: "true"
+          TRIVY_USERNAME: ${{ secrets.PRIVATE_REGISTRY_USER }}
+          TRIVY_PASSWORD: ${{ secrets.PRIVATE_REGISTRY_PASSWORD }}
+        with:
+          image-ref: ${{ vars.PRIVATE_REGISTRY_HOST }}/${{ env.IMAGE_REPOSITORY }}@${{ env.SPECMARK_IMAGE_DIGEST }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "1"
+
+      - name: Record immutable image reference
+        env:
+          IMAGE_DIGEST: ${{ env.SPECMARK_IMAGE_DIGEST }}
+        run: |
+          {
+            echo "### Private image"
+            echo "- Pull reference: `${{ vars.PRIVATE_REGISTRY_HOST }}/${IMAGE_REPOSITORY}@${IMAGE_DIGEST}`"
+            echo "- Source commit: `${GITHUB_SHA}`"
+          } >> "$GITHUB_STEP_SUMMARY"
