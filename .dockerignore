@@ -14,6 +14,7 @@ server/**
 !server/telemetry.js
 !server/store.js
 !server/archive.js
+!server/tailscale.js
 !server/providers/
 server/providers/**
 !server/providers/*.js
@@ -44,6 +45,7 @@ docs/**
 !docs/api.md
 !docs/gateway.md
 !docs/archives.md
+!docs/tailscale.md
 
 **/*.test.js
 **/*.spec.js
@@ -55,3 +57,4 @@ docs/**
 !manifest.webmanifest
 !icon-192.png
 !icon-512.png
+!THIRD_PARTY_NOTICES.md

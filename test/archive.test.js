@@ -55,6 +55,22 @@ test('enabled archive rejects incomplete configuration', () => {
   assert.throws(() => createArchive({ SPECMARK_ARCHIVE_ENABLED: '1' }), /requires bucket/);
 });
 
+test('production archive requires HTTPS without exposing endpoint values', () => {
+  const env = {
+    ...config(), NODE_ENV: 'production', SPECMARK_ARCHIVE_ENDPOINT: 'http://secret.example.test/path',
+  };
+  assert.throws(() => createArchive(env), error => {
+    assert.match(error.message, /trusted HTTPS endpoint/);
+    assert.doesNotMatch(error.message, /secret\.example\.test/);
+    return true;
+  });
+  assert.throws(() => createArchive({ ...env, SPECMARK_ARCHIVE_ENDPOINT: 'not a URL' }), error => {
+    assert.match(error.message, /valid HTTP or HTTPS endpoint/);
+    assert.doesNotMatch(error.message, /not a URL/);
+    return true;
+  });
+});
+
 test('redacts interleaved model streams and retains usable NDJSON and checksums', async () => {
   const store = transport();
   const archive = createArchive({ ...config(), ARCHIVE_TRANSPORT: store });

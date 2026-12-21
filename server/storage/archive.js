@@ -77,6 +77,7 @@ function defaultTransport(config) {
       clientPromise ??= import('@aws-sdk/client-s3').then(({ S3Client, PutObjectCommand, HeadObjectCommand }) => ({
         client: new S3Client({
           region: config.region, endpoint: config.endpoint, forcePathStyle: config.forcePathStyle,
+          followRegionRedirects: false,
           credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
         }),
         PutObjectCommand,
@@ -105,17 +106,31 @@ function defaultTransport(config) {
 
 export function createArchive(env = process.env) {
   if (!['1', 'true'].includes(env.SPECMARK_ARCHIVE_ENABLED)) return null;
+  if (!env.SPECMARK_ARCHIVE_BUCKET || !env.SPECMARK_ARCHIVE_ENDPOINT
+    || !env.SPECMARK_ARCHIVE_ACCESS_KEY_ID || !env.SPECMARK_ARCHIVE_SECRET_ACCESS_KEY) {
+    throw new Error('SpecMark archive requires bucket, endpoint, access key, and secret key');
+  }
+  let endpoint;
+  try {
+    endpoint = new URL(env.SPECMARK_ARCHIVE_ENDPOINT);
+  } catch {
+    throw new Error('SpecMark archive requires a valid HTTP or HTTPS endpoint');
+  }
+  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password
+    || endpoint.search || endpoint.hash) {
+    throw new Error('SpecMark archive requires a valid HTTP or HTTPS endpoint');
+  }
+  if (env.NODE_ENV === 'production' && endpoint.protocol !== 'https:') {
+    throw new Error('Production archive storage requires a trusted HTTPS endpoint');
+  }
   const config = {
     bucket: env.SPECMARK_ARCHIVE_BUCKET,
-    endpoint: env.SPECMARK_ARCHIVE_ENDPOINT,
+    endpoint: endpoint.href,
     accessKeyId: env.SPECMARK_ARCHIVE_ACCESS_KEY_ID,
     secretAccessKey: env.SPECMARK_ARCHIVE_SECRET_ACCESS_KEY,
     region: env.SPECMARK_ARCHIVE_REGION || 'us-east-1',
     forcePathStyle: env.SPECMARK_ARCHIVE_FORCE_PATH_STYLE === '1',
   };
-  if (!config.bucket || !config.endpoint || !config.accessKeyId || !config.secretAccessKey) {
-    throw new Error('SpecMark archive requires bucket, endpoint, access key, and secret key');
-  }
   const transport = env.ARCHIVE_TRANSPORT ?? defaultTransport(config);
   let closed = false;
 

@@ -22,4 +22,3 @@ test('blind rubric reviews calculate a 0-100 score and median latest reviewers',
   assert.deepEqual(latestA.lanes[0].reviewSummary, { median: 62.5, spread: 25, reviewerCount: 2 });
   assert.equal(latestA.reviews.length, 3);
 });
-

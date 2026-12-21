@@ -10,7 +10,7 @@ FROM base AS runtime
 WORKDIR /opt/specmark
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173
 COPY --from=dependencies --chown=0:0 /home/node/node_modules ./node_modules/
-COPY package.json index.html favicon.svg manifest.webmanifest icon-192.png icon-512.png ./
+COPY package.json index.html favicon.svg manifest.webmanifest icon-192.png icon-512.png THIRD_PARTY_NOTICES.md ./
 COPY server/ ./server/
 COPY src/ ./src/
 COPY docs/ ./docs/

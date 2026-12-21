@@ -11,6 +11,8 @@ Set these server-only variables when enabled.
 - `SPECMARK_ARCHIVE_REGION` is optional and defaults to `us-east-1`
 - `SPECMARK_ARCHIVE_FORCE_PATH_STYLE=1` is optional for compatible stores that require path-style requests
 
+Production requires `SPECMARK_ARCHIVE_ENDPOINT` to use HTTPS. SpecMark rejects endpoint credentials, query strings and fragments, and does not follow region redirects. Local development and offline fixtures may use an HTTP endpoint with a custom `ARCHIVE_TRANSPORT`.
+
 Use a private bucket and grant the service permission to put objects and read their metadata. Each object uses a conditional write. If the key already exists, SpecMark checks the stored checksum and size before it accepts the object.
 
 After the database records a terminal run, SpecMark publishes `<runId>/events.ndjson.gz` and `<runId>/metadata.json`. It publishes `<runId>/manifest.json` once both objects are durable. The manifest records their keys, byte counts and SHA-256 checksums. The database remains authoritative for run outcomes and subsequent reviews.
