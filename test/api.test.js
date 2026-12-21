@@ -74,7 +74,7 @@ async function fixture(t, options = {}) {
     await completion(id).promise;
     return read(id);
   }
-  return { app, base, env, get, post, start, finish, read };
+  return { app, base, env, get, post, start, finish, read, store };
 }
 
 test('parallel lanes stream independent output and survive a failed neighbour', async t => {
@@ -254,6 +254,27 @@ test('production warms the client modules and serves the API only on its configu
   for (const path of ['/', '/src/app.js', '/src/ui/runs.js', '/src/scenarios/bm06.js', '/docs/api.md']) {
     assert.equal((await api.get(path)).status, 200, path);
   }
+  const html = await (await api.get('/')).text();
+  assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest"\s*\/>/);
+  const manifestResponse = await api.get('/manifest.webmanifest');
+  assert.equal(manifestResponse.status, 200);
+  assert.equal(manifestResponse.headers.get('content-type'), 'application/manifest+json');
+  assert.equal(manifestResponse.headers.get('cache-control'), 'no-store');
+  const manifest = await manifestResponse.json();
+  assert.equal(manifest.scope, '/');
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.display, 'standalone');
+  assert.deepEqual(manifest.icons.map(icon => icon.sizes), ['192x192', '512x512']);
+  for (const icon of manifest.icons) {
+    const response = await api.get(icon.src);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'image/png');
+    assert.equal(icon.type, 'image/png');
+    const png = Buffer.from(await response.arrayBuffer());
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(png.subarray(12, 16).toString(), 'IHDR');
+    assert.equal(png.readUInt32BE(16) + 'x' + png.readUInt32BE(20), icon.sizes);
+  }
   const ready = await api.get('/readyz');
   assert.equal(ready.status, 200);
   assert.equal(ready.headers.get('cache-control'), 'no-store');
@@ -265,6 +286,16 @@ test('production warms the client modules and serves the API only on its configu
   assert.equal(JSON.parse(Buffer.concat(chunks)).configured, true);
   api.app.runner.beginDrain();
   assert.deepEqual(await (await api.get('/readyz')).json(), { ready: false });
+});
+
+test('a failed store read makes the application unready while it stays live', async t => {
+  const api = await fixture(t, { env: { NODE_ENV: 'production', SPECMARK_ORIGIN: 'https://bench.example' } });
+  assert.equal((await api.get('/readyz')).status, 200);
+  await api.store.close();
+  const ready = await api.get('/readyz');
+  assert.equal(ready.status, 503);
+  assert.deepEqual(await ready.json(), { ready: false });
+  assert.equal((await api.get('/healthz')).status, 200);
 });
 
 test('credential fragments are redacted before output and reasoning enter the journal', async t => {

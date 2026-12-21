@@ -5,11 +5,15 @@ import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RequestError } from './runner.js';
 
-const entries = ['/index.html', '/favicon.svg', '/src/app.js', '/src/styles.css', '/src/scenarios.js'];
+const entries = [
+  '/index.html', '/favicon.svg', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png',
+  '/src/app.js', '/src/styles.css', '/src/scenarios.js',
+];
 const files = new Set([...entries, '/docs/benchmark-plan.md', '/docs/benchmark-catalog.md', '/docs/api.md']);
 const clientModule = /^\/src\/(?:ui|scenarios)\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.js$/;
 const mime = {
   html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', md: 'text/plain',
+  webmanifest: 'application/manifest+json', png: 'image/png',
 };
 
 async function asset(route) {
@@ -32,7 +36,7 @@ async function warmClient() {
   const required = new Set(entries);
   for (const path of required) {
     const file = await asset(path);
-    if (!file?.body.length) throw new Error('Missing a required client asset.');
+    if (!file?.body.length) throw new Error('Missing required client asset: ' + path);
     cache.set(path, file);
     if (!path.endsWith('.js')) continue;
     const imports = /^\s*import\s+(?:[^'";]+?\bfrom\s*)?['"]([^'"]+)['"]/gm;
@@ -42,6 +46,17 @@ async function warmClient() {
   }
   cache.set('/', cache.get('/index.html'));
   return cache;
+}
+
+async function isReady(runner) {
+  if (!runner.ready) return false;
+  // Probe an indexed miss through the normal store path without scanning run history.
+  try {
+    await runner.get('specmark-readiness');
+  } catch (error) {
+    if (!(error instanceof RequestError) || error.status !== 404) return false;
+  }
+  return runner.ready;
 }
 
 function allowedOrigin(env) {
@@ -123,7 +138,8 @@ export async function createHttpServer({ runner, env }) {
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const send = (status, data, type = 'application/json') => {
       const body = type === 'application/json' ? JSON.stringify(data) : data;
-      res.writeHead(status, { 'Content-Type': type + '; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+      const contentType = type === mime.png || type === mime.webmanifest ? type : type + '; charset=utf-8';
+      res.writeHead(status, { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(body) });
       res.end(req.method === 'HEAD' ? undefined : body);
     };
 
@@ -132,7 +148,7 @@ export async function createHttpServer({ runner, env }) {
       const read = req.method === 'GET' || req.method === 'HEAD';
       if (read && path === '/healthz') return send(200, { alive: true });
       if (read && path === '/readyz') {
-        const ready = runner.ready;
+        const ready = await isReady(runner);
         return send(ready ? 200 : 503, { ready });
       }
       if (read && path === '/metrics') return send(200, prometheus(runner.metrics()), 'text/plain; version=0.0.4');
