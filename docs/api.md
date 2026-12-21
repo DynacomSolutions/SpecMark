@@ -29,7 +29,7 @@ Credentials and private gateway metadata never appear in this response.
 
 ## Runs
 
-`POST /api/runs` accepts `scenarioId`, `modelIds`, and optional `scenarioVersion`, `prompt`, `settings`, and `anchorUtc`. The server returns HTTP 202 with the queued run snapshot.
+`POST /api/runs` accepts `scenarioId`, `modelIds`, and optional `scenarioVersion`, `prompt`, `settings`, `anchorUtc`, and `questionMode`. `questionMode` is `ask` for human questions or `auto` for gateway self-resolution. If omitted, the direct baseline protocol remains active. The server returns HTTP 202 with the queued run snapshot.
 
 | Setting | Accepted value |
 | --- | --- |
@@ -49,9 +49,19 @@ All selected lanes share the prompt and run concurrently. Each route runs its co
 
 `POST /api/runs/:id/cancel` accepts `{}`. Cancellation is idempotent, preserves partial output, and waits for the active worker to write its terminal event.
 
+`GET /api/runs/:id` returns `pendingQuestions` as an array. Each pending entry has `id`, `laneId`, `modelId`, `step`, `text`, `scope`, `askedAt`, and `blocking`. The server derives `scope` from the configured route. It uses `main` for a direct model or first step and `subagent` for a later routed step. Steps in a route run in sequence. A pending question blocks its lane while other available lanes continue.
+
+Submit an answer using `POST /api/runs/:id/answers` with `{ "questionId": "...", "answer": "..." }`. The server rejects blank answers and detected credentials. It applies the first accepted answer to matching questions in the same run, including simultaneous questions. The response contains the updated run. A response of HTTP 409 means the question is closed.
+
+The journal records `question.asked`, `question.answered`, and `question.cancelled`. An ask event records `concurrentLaneIds` and `runBlocked` at the time of the request. Automatic recovery records `question.auto_resolved` and does not create a pending question.
+
+Page reloads and requests to a different instance use the same journal. The original run worker applies answers and cancellations and acknowledges them before the API returns HTTP 200. If the worker cannot acknowledge a request, the API returns HTTP 503. A stopped worker cannot resume its gateway session. The server does not replay inference after process loss. A graceful drain cancels interactive work that waits for an answer.
+
 Run status is `queued`, `running`, `completed`, `partial`, `failed`, or `cancelled`. A lane status is `queued`, `running`, `completed`, `failed`, or `cancelled`.
 
-Lane metrics include gateway usage, timings, and cost details when available. `costUsd` is null when the full cost is unknown. `knownCostUsd` gives the known portion, or null when no cost is known.
+Lane metrics include gateway usage, timings, and cost details when available. `costUsd` is null when the full cost is unknown. `knownCostUsd` gives the known portion, or null when no cost is known. Gateway latency and inference budgets exclude human pauses.
+
+Each run and lane exposes `wallMs`, `humanWaitMs`, and `activeMs`. Active time is wall time minus human wait. Run-wide wait measures intervals when all available lanes wait. Overlapping waits count once. The server updates these values on read while work is active and freezes each lane's timings when that lane finishes.
 
 A gateway failure can provide `lane.failure` with `failureKind`, optional HTTP `status`, and optional `retryAfterMs` or other retry and timeout metadata. The same fields appear on the lane outcome event. When the gateway identifies a failed step, the snapshot records it under `lane.metrics.failedStep` and the journal includes an `agent.failed` event.
 

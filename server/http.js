@@ -185,12 +185,13 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
       checkOrigin(req, canonical);
       if (read && path === '/api/config') return send(200, runner.config);
       if (read && path === '/api/runs') return send(200, await runner.list());
-      const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews))?$/.exec(path);
+      const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews|answers))?$/.exec(path);
       if (read && match && !match[2]) return send(200, await runner.get(match[1]));
       if (req.method === 'POST') {
         const body = await jsonBody(req, maxBytes);
         if (path === '/api/runs') return send(202, await runner.create(body));
         if (match?.[2] === 'cancel') return send(200, await runner.cancel(match[1], body));
+        if (match?.[2] === 'answers') return send(200, await runner.answer(match[1], body));
         if (match?.[2] === 'reviews') return send(200, await runner.review(match[1], body));
       }
       if (match || path === '/api/config' || path === '/api/runs') throw new RequestError(405, 'Method not allowed.');

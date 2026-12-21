@@ -90,7 +90,7 @@ function publicModel(model) {
 }
 
 function prepareRun(input, config, catalogue) {
-  fields(input, ['scenarioId', 'scenarioVersion', 'modelIds', 'prompt', 'settings', 'anchorUtc']);
+  fields(input, ['scenarioId', 'scenarioVersion', 'modelIds', 'prompt', 'settings', 'anchorUtc', 'questionMode']);
   const { modelIds, scenarioId, scenarioVersion } = input;
   requireInput(Array.isArray(modelIds) && modelIds.length && new Set(modelIds).size === modelIds.length
     && modelIds.every(id => config.models.some(model => model.id === id)), 'Select distinct registered models.');
@@ -101,6 +101,8 @@ function prepareRun(input, config, catalogue) {
     && Number.isFinite(Date.parse(anchor)) && new Date(anchor).toISOString().slice(0, 19) === anchor.slice(0, 19),
     'Use an ISO timestamp in UTC for anchorUtc.');
   const anchorUtc = anchor;
+  requireInput(input.questionMode === undefined || input.questionMode === 'auto' || input.questionMode === 'ask',
+    'Question mode must be auto or ask.');
   const scenario = catalogue.materializeScenario(scenarioId, anchorUtc);
   if (scenarioVersion !== undefined && (!['string', 'number'].includes(typeof scenarioVersion)
     || String(scenarioVersion) !== String(scenario.version))) {
@@ -117,6 +119,7 @@ function prepareRun(input, config, catalogue) {
     },
     models: modelIds.map(id => config.models.find(model => model.id === id)),
     modelIds: [...modelIds], settings: inputSettings(input.settings, modelIds, config.models), prompt,
+    ...(input.questionMode !== undefined && { questionMode: input.questionMode }),
     promptHash: createHash('sha256').update(prompt).digest('hex'),
     customPrompt: prompt !== scenario.prompt,
     lanes: modelIds.map(modelId => ({ modelId, status: 'queued', output: '', metrics: {}, evaluation: null })),
@@ -140,8 +143,8 @@ const sensitiveLine = /\bBearer\s*$|\b(?:authorization|proxy-authorization|cooki
 const failureKinds = new Set(['cancelled', 'timeout', 'invalid_request', 'budget_exhausted', 'not_configured',
   'upstream_unavailable', 'upstream_error', 'rate_limited']);
 const metricNumbers = ['inputTokens', 'outputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens',
-  'reasoningTokens', 'costUsd', 'knownCostUsd', 'latencyMs', 'ttftMs', 'resourceUnits', 'step'];
-const metricText = ['id', 'label', 'provider', 'costBasis', 'requestedModel', 'forwardedModel', 'responseModel', 'modelSource'];
+  'reasoningTokens', 'costUsd', 'knownCostUsd', 'latencyMs', 'ttftMs', 'resourceUnits', 'step', 'attempt'];
+const metricText = ['id', 'label', 'provider', 'costBasis', 'requestedModel', 'forwardedModel', 'responseModel', 'modelSource', 'outcome'];
 
 function selectFields(source, names, accepts) {
   return Object.fromEntries(names.filter(name => Object.hasOwn(source, name) && accepts(source[name]))
@@ -165,6 +168,7 @@ function gatewayMetrics(source = {}) {
   return {
     ...modelMetrics(source),
     ...(Array.isArray(source.models) && { models: source.models.filter(model => model && typeof model === 'object').map(modelMetrics) }),
+    ...(Array.isArray(source.attempts) && { attempts: source.attempts.filter(attempt => attempt && typeof attempt === 'object').map(modelMetrics) }),
     ...(source.failedStep && typeof source.failedStep === 'object' && { failedStep: modelMetrics(source.failedStep) }),
   };
 }
@@ -254,9 +258,65 @@ function reviewSummary(scores) {
   return { median, spread: sorted.at(-1) - sorted[0], reviewerCount: count };
 }
 
+function projectQuestions(run, now) {
+  const pending = new Map();
+  const states = new Map(run.lanes.map(lane => [lane.modelId, { status: 'queued', waiting: 0, wait: 0 }]));
+  let previous;
+  let runWait = 0;
+  function advance(at) {
+    const elapsed = previous === undefined ? 0 : Math.max(0, at - previous);
+    previous = previous === undefined ? at : Math.max(previous, at);
+    let blocked = false;
+    let available = false;
+    for (const lane of states.values()) {
+      if (lane.status === 'running' && lane.waiting) {
+        lane.wait += elapsed;
+        blocked = true;
+      } else if (lane.status === 'running' || lane.status === 'queued') {
+        available = true;
+      }
+    }
+    if (blocked && !available) runWait += elapsed;
+  }
+  for (const event of run.events) {
+    const { type, laneId, questionId, modelId, step, text, scope, blocking, occurredAt } = event;
+    const lane = states.get(laneId);
+    if (!lane) continue;
+    const at = Date.parse(occurredAt);
+    if (type === 'lane.started') {
+      advance(at);
+      lane.status = 'running';
+    } else if (['lane.completed', 'lane.failed', 'lane.cancelled'].includes(type)) {
+      advance(at);
+      lane.status = 'finished';
+    } else if (type === 'question.asked' && !event.reused) {
+      advance(at);
+      pending.set(questionId, { id: questionId, laneId, modelId, step, text, scope, askedAt: occurredAt, blocking });
+      lane.waiting++;
+    } else if (['question.answered', 'question.cancelled'].includes(type) && pending.has(questionId)) {
+      advance(at);
+      pending.delete(questionId);
+      lane.waiting--;
+    }
+  }
+  advance(run.finishedAt ? Date.parse(run.finishedAt) : now);
+  run.pendingQuestions = terminal.has(run.status) ? [] : [...pending.values()];
+  run.humanWaitMs = runWait;
+  setTiming(run, runWait, now);
+  for (const lane of run.lanes) setTiming(lane, states.get(lane.modelId).wait, now);
+}
+
+function setTiming(record, wait, now) {
+  const start = Date.parse(record.startedAt);
+  const end = record.finishedAt ? Date.parse(record.finishedAt) : now;
+  record.wallMs = Number.isFinite(start) ? Math.max(0, end - start) : 0;
+  record.humanWaitMs = Math.min(record.wallMs, wait);
+  record.activeMs = record.wallMs - record.humanWaitMs;
+}
+
 // Read the ordered log for unfinished output and human reviews. The immutable
 // automated evaluation stays available even after several reviewers score a lane.
-function projectRun(run, archiveEnabled) {
+function projectRun(run, archiveEnabled, now) {
   const lanes = new Map(run.lanes.map(lane => [lane.modelId, lane]));
   const streaming = new Map();
   const ratingsByLane = new Map();
@@ -288,10 +348,11 @@ function projectRun(run, archiveEnabled) {
     if (event.type === 'usage.recorded') lane.metrics = gatewayMetrics(event);
   }
   for (const [lane, output] of streaming) lane.output = output;
+  projectQuestions(run, now);
   return run;
 }
 
-export function createRunner({ gateway, store, catalogue, startTelemetry, env, archiveRun }) {
+export function createRunner({ gateway, store, catalogue, startTelemetry, env, archiveRun, now = Date.now }) {
   const jobs = new Map();
   const archiveWrites = new Map();
   const runs = { completed: 0, partial: 0, failed: 0, cancelled: 0 };
@@ -313,7 +374,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   async function get(id) {
     const run = await store.get(id);
     if (!run) throw new RequestError(404, 'Run not found.');
-    return projectRun(restoreSettings(safe(run)), Boolean(archiveRun));
+    return projectRun(restoreSettings(safe(run)), Boolean(archiveRun), now());
   }
 
   function publishArchive(id) {
@@ -325,6 +386,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       if (!terminal.has(run.status)) throw new RequestError(409, 'Only finished runs can be archived.');
       if (run.events.some(event => event.type === 'archive.published')) return { status: 'published' };
       run.events = run.events.filter(event => !archiveOutcome.has(event.type) && event.type !== 'review.recorded');
+      projectQuestions(run, now());
       let status = 'published';
       try {
         await archiveRun(run);
@@ -347,18 +409,173 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
 
   // Serialise only this run's journal writes. Gateway requests and other runs
   // remain independent. Persist snapshots at transitions, never per token.
+  async function append(job, event) {
+    const saved = await store.append(job.run.id, safe(event));
+    job.eventBytes += byteLength(saved);
+    return saved;
+  }
+
+  function enqueue(job, operation) {
+    const write = job.writes.then(operation);
+    job.writes = write.catch(() => { job.writeFailed = true; });
+    return write;
+  }
+
   function record(job, event, update) {
-    const write = job.writes.then(async () => {
-      const saved = await store.append(job.run.id, safe(event));
-      job.eventBytes += byteLength(saved);
+    return enqueue(job, async () => {
+      const saved = await append(job, event);
       if (update) {
         update(saved);
         await store.save(safe(snapshotForStore(job.run)));
       }
       return saved;
     });
-    job.writes = write.catch(() => { job.writeFailed = true; });
-    return write;
+  }
+
+  function questionEvent(type, question, extra = {}) {
+    const { id: questionId, laneId, modelId, step, text, scope, blocking } = question;
+    return { type, questionId, laneId, modelId, step, text, scope, blocking, ...extra };
+  }
+
+  function questionKey(text) {
+    return text.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim().replace(/[.?!\s]+$/u, '') || text;
+  }
+
+  function questionContext(job, laneId) {
+    const waiting = new Set([...job.questions.values()].map(({ question }) => question.laneId));
+    const concurrentLaneIds = job.run.lanes.filter(lane => lane.modelId !== laneId
+      && ['queued', 'running'].includes(lane.status) && !waiting.has(lane.modelId)).map(lane => lane.modelId);
+    return { concurrentLaneIds, runBlocked: concurrentLaneIds.length === 0 };
+  }
+
+  async function askQuestion(job, lane, details) {
+    const { signal } = job.controller;
+    if (draining && !signal.aborted) job.controller.abort();
+    signal.throwIfAborted();
+    const { text, modelId, step } = details;
+    const model = job.run.models.find(model => model.id === lane.modelId);
+    const steps = model.steps ?? [model.id];
+    if (typeof text !== 'string' || !text.trim() || text.includes('\0')
+      || !Number.isInteger(step) || step < 1 || steps[step - 1] !== modelId) {
+      throw new Error('Invalid gateway question.');
+    }
+    const question = {
+      id: randomUUID(), laneId: lane.modelId, modelId, step, text: safeText(text.trim()),
+      scope: step === 1 ? 'main' : 'subagent', blocking: true,
+    };
+    const key = questionKey(question.text);
+    const waiter = { question, key, ...Promise.withResolvers() };
+    // Register the waiter and journal the question in the same local queue used
+    // to apply commands. A concurrent answer can only see a registered question.
+    const registered = await enqueue(job, async () => {
+      if (signal.aborted || draining) return false;
+      const prior = job.answers.get(key);
+      const context = questionContext(job, lane.modelId);
+      if (prior !== undefined) {
+        await append(job, questionEvent('question.asked', question, { ...context, runBlocked: false, reused: true }));
+        await append(job, questionEvent('question.answered', question, { answer: prior, reused: true }));
+        waiter.resolve(prior);
+      } else {
+        job.questions.set(question.id, waiter);
+        try {
+          await append(job, questionEvent('question.asked', question, context));
+        } catch (error) {
+          job.questions.delete(question.id);
+          throw error;
+        }
+      }
+      return true;
+    });
+    if (!registered) {
+      job.controller.abort();
+      signal.throwIfAborted();
+    }
+    return waiter.promise;
+  }
+
+  async function cancelQuestions(job) {
+    for (const [id, waiter] of job.questions) {
+      try {
+        await append(job, questionEvent('question.cancelled', waiter.question));
+      } catch {
+        job.writeFailed = true;
+      } finally {
+        job.questions.delete(id);
+        waiter.reject(job.controller.signal.reason);
+      }
+    }
+  }
+
+  async function applyCommand(job, command) {
+    const { commandId, questionId, answer } = command;
+    if (command.type === 'run.cancel_requested') {
+      if (!terminal.has(job.run.status) && !job.controller.signal.aborted) job.controller.abort();
+      await cancelQuestions(job);
+      return;
+    }
+    const waiter = job.questions.get(questionId);
+    if (!waiter || job.controller.signal.aborted) return;
+    job.answers.set(waiter.key, answer);
+    for (const [id, entry] of job.questions) {
+      if (entry.key !== waiter.key) continue;
+      await append(job, questionEvent('question.answered', entry.question, {
+        answer, commandId, ...(id !== questionId && { reused: true }),
+      }));
+      job.questions.delete(id);
+      entry.resolve(answer);
+    }
+  }
+
+  // Requests routed to another instance write commands only. The owner reads
+  // them in journal order and is the sole writer of decisions and snapshots.
+  function syncCommands(job) {
+    if (job.sync) return job.sync;
+    job.sync = (async () => {
+      const saved = await store.get(job.run.id);
+      for (const event of saved.events) {
+        if (event.sequence <= job.commandCursor) continue;
+        if (['question.answer_submitted', 'run.cancel_requested'].includes(event.type)) {
+          await enqueue(job, () => applyCommand(job, event));
+        }
+        job.commandCursor = event.sequence;
+      }
+    })().finally(() => { job.sync = null; });
+    return job.sync;
+  }
+
+  async function answer(id, input) {
+    fields(input, ['questionId', 'answer']);
+    requireInput(validText(input.questionId), 'Specify a question ID.');
+    requireInput(validText(input.answer) && safeText(input.answer) === input.answer,
+      'Supply a non-empty answer without credentials.');
+    const run = await get(id);
+    if (terminal.has(run.status)) throw new RequestError(409, 'This run has finished.');
+    if (!run.pendingQuestions.some(question => question.id === input.questionId)) {
+      throw new RequestError(409, 'This question is no longer pending.');
+    }
+    const commandId = randomUUID();
+    await store.append(id, { type: 'question.answer_submitted', commandId,
+      questionId: input.questionId, answer: input.answer.trim() });
+    return awaitCommand(id, run => {
+      if (run.events.some(event => event.type === 'question.answered' && event.commandId === commandId)) return true;
+      if (terminal.has(run.status) || !run.pendingQuestions.some(question => question.id === input.questionId)) {
+        throw new RequestError(409, 'This question is no longer pending.');
+      }
+      return false;
+    });
+  }
+
+  const commandPollMs = 250;
+  async function awaitCommand(id, acknowledged) {
+    const job = jobs.get(id);
+    if (job) await syncCommands(job);
+    const deadline = performance.now() + commandPollMs * 8;
+    do {
+      const run = await get(id);
+      if (acknowledged(run)) return run;
+      await new Promise(resolve => setTimeout(resolve, commandPollMs));
+    } while (performance.now() < deadline);
+    throw new RequestError(503, 'The run worker did not acknowledge the request. Reload the run before retrying.');
   }
 
   async function runLane(job, lane) {
@@ -386,13 +603,22 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
           modelId: laneId, prompt: run.prompt, settings: effectiveSettings(run.settings, laneId), signal,
           async onEvent(event) {
             signal.throwIfAborted();
-            if (event.type === 'usage.recorded') {
+            if (event.type.startsWith('question.')) {
+              if (event.type !== 'question.auto_resolved' || run.questionMode !== 'auto') return;
+              const { type, modelId, step, attempt, text } = event;
+              event = { type, modelId, step, attempt, text };
+            } else if (event.type === 'usage.recorded') {
               event = { type: event.type, modelId: event.modelId, ...gatewayMetrics(event) };
             } else if (event.type === 'agent.completed' && event.metrics) {
               event = { ...event, metrics: gatewayMetrics(event.metrics) };
             }
             await stream.accept(event);
           },
+          ...(run.questionMode && { questionMode: run.questionMode }),
+          ...(run.questionMode === 'ask' && { onQuestion: async question => {
+            await stream.flush();
+            return askQuestion(job, lane, question);
+          } }),
         });
       } finally {
         await stream.flush();
@@ -466,6 +692,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     await record(job, { type: 'run.' + status }, event => {
       run.status = status;
       run.finishedAt = event.occurredAt;
+
     });
   }
 
@@ -478,12 +705,17 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       && efforts.every(effort => effort === undefined || safeText(effort) === effort), 'Supply inputs without credentials.');
     const snapshot = safe(snapshotForStore(prepared));
     const run = restoreSettings(structuredClone(snapshot));
-    const job = { run, scenario, controller: new AbortController(), writes: Promise.resolve(), eventBytes: 0 };
+    const job = { run, scenario, controller: new AbortController(), writes: Promise.resolve(), eventBytes: 0,
+      questions: new Map(), answers: new Map(), commandCursor: 0 };
     await store.create(snapshot);
     const events = [await record(job, { type: 'run.queued' })];
     for (const laneId of run.modelIds) events.push(await record(job, { type: 'lane.queued', laneId }));
-    const accepted = { ...structuredClone(run), events, reviews: [] };
+    const accepted = projectRun({ ...structuredClone(run), events }, Boolean(archiveRun), now());
     jobs.set(run.id, job);
+    const poll = setInterval(() => {
+      syncCommands(job).catch(() => {});
+    }, commandPollMs);
+    poll.unref();
     job.done = execute(job).catch(async () => {
       // Do not repeat a model request after an ambiguous storage failure.
       run.status = 'failed';
@@ -499,7 +731,9 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       } catch {
         console.error('Unable to record the run archive status.');
       }
-    }).finally(() => {
+    }).finally(async () => {
+      clearInterval(poll);
+      await job.sync?.catch(() => {});
       jobs.delete(run.id);
       runs[run.status]++;
       for (const lane of run.lanes) lanes[lane.status]++;
@@ -509,14 +743,16 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
 
   async function cancel(id, body) {
     fields(body, []);
+    const run = await get(id);
+    if (terminal.has(run.status)) return run;
+    await store.append(id, { type: 'run.cancel_requested' });
     const job = jobs.get(id);
     if (job) {
-      job.controller.abort();
+      await syncCommands(job);
       await job.done;
+      return get(id);
     }
-    const run = await get(id);
-    if (!terminal.has(run.status)) throw new RequestError(409, 'This run belongs to another worker.');
-    return run;
+    return awaitCommand(id, run => terminal.has(run.status));
   }
 
   async function review(id, input) {
@@ -543,14 +779,25 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     return get(id);
   }
 
+  function beginDrain() {
+    draining = true;
+    for (const job of jobs.values()) {
+      enqueue(job, async () => {
+        if (!job.questions.size) return;
+        job.controller.abort();
+        await cancelQuestions(job);
+      }).catch(() => {});
+    }
+  }
+
   return {
     get config() { return structuredClone(config); },
-    create, get, list: async () => safe(await store.list()), cancel, review, retryArchive,
+    create, get, list: async () => safe(await store.list()), cancel, answer, review, retryArchive,
     metrics: () => ({ activeRuns: jobs.size, runs: { ...runs }, lanes: { ...lanes } }),
     get ready() { return !draining && config.configured; },
-    beginDrain() { draining = true; },
+    beginDrain,
     async drain() {
-      draining = true;
+      beginDrain();
       await Promise.all([...jobs.values()].map(job => job.done));
       await Promise.allSettled(archiveWrites.values());
     },
