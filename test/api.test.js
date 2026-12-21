@@ -37,10 +37,11 @@ async function fixture(t, options = {}) {
   const env = { HOST: '127.0.0.1', PORT: '0', SPECMARK_DB_PATH: join(dir, 'state.db'), ...options.env };
   const store = await createStore({ ...env, NODE_ENV: 'test' });
   const completions = new Map();
-  const saved = store.save;
-  store.save = async run => {
-    await saved(run);
-    if (!['queued', 'running'].includes(run.status)) completion(run.id).resolve();
+  const transition = store.transition;
+  store.transition = async (id, event, deriveSnapshot) => {
+    const saved = await transition(id, event, deriveSnapshot);
+    if (['run.completed', 'run.partial', 'run.failed', 'run.cancelled'].includes(saved.type)) completion(id).resolve();
+    return saved;
   };
   function completion(id) {
     if (!completions.has(id)) completions.set(id, Promise.withResolvers());

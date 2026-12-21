@@ -36,6 +36,15 @@ function readEvent(runId, row) {
   };
 }
 
+function eventPayload(event) {
+  assertObject(event, 'Event');
+  if (typeof event.type !== 'string' || !event.type.trim()) {
+    throw new TypeError('Event type must be a non-empty string');
+  }
+  const { sequence, occurredAt, runId, ...payload } = event;
+  return JSON.stringify(redact(payload));
+}
+
 export async function createStore(env = process.env) {
   let backend;
   if (env.SPECMARK_DATABASE_URL !== undefined) {
@@ -81,12 +90,7 @@ export async function createStore(env = process.env) {
     async append(runId, event) {
       assertOpen();
       assertRunId(runId);
-      assertObject(event, 'Event');
-      if (typeof event.type !== 'string' || !event.type.trim()) {
-        throw new TypeError('Event type must be a non-empty string');
-      }
-      const { sequence, occurredAt, runId: suppliedId, ...payload } = event;
-      const row = await track(backend.append(runId, JSON.stringify(redact(payload))));
+      const row = await track(backend.append(runId, eventPayload(event)));
       return readEvent(runId, row);
     },
     async save(run) {
@@ -95,6 +99,23 @@ export async function createStore(env = process.env) {
       if (!(await track(backend.save(run.id, JSON.stringify(redact(state)))))) {
         throw new Error('Run does not exist');
       }
+    },
+    async transition(runId, event, deriveSnapshot) {
+      assertOpen();
+      assertRunId(runId);
+      // SQLite calls this inside a synchronous transaction. Only the serialized
+      // snapshot crosses into the database driver.
+      const row = await track(backend.append(runId, eventPayload(event), reserved => {
+        const run = deriveSnapshot(readEvent(runId, reserved));
+        if (typeof run?.then === 'function') {
+          Promise.resolve(run).catch(() => {});
+          throw new TypeError('Snapshot derivation must be synchronous');
+        }
+        const { configuration, state } = runSnapshots(run);
+        if (configuration.id !== runId) throw new Error('Run IDs must match');
+        return JSON.stringify(redact(state));
+      }));
+      return readEvent(runId, row);
     },
     async get(runId) {
       assertOpen();

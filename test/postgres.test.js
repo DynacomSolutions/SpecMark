@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { rootCertificates } from 'node:tls';
+import pg from 'pg';
+import { openPostgres } from '../server/storage/postgres.js';
+import { queries } from '../server/storage/schema.js';
 import { createStore } from '../server/store.js';
 
 const productionStore = (url) => createStore({
@@ -13,6 +16,48 @@ const productionStore = (url) => createStore({
   SPECMARK_DATABASE_URL: url,
 });
 const caError = { message: 'SPECMARK_DATABASE_URL must use verify-full TLS with a readable CA' };
+
+test('PostgreSQL commits and rolls back transitions on the client that reserved and inserted the event', async (t) => {
+  const calls = [];
+  const payload = JSON.stringify({ type: 'run.completed' });
+  const failure = new Error('forced snapshot failure');
+  let failWrite = true;
+  const client = {
+    async query(query, params) {
+      calls.push([query, params]);
+      if (query === queries.reserveSequence) return { rows: [{ last_sequence: '1' }] };
+      if (query === queries.save && failWrite) throw failure;
+      return { rowCount: 1 };
+    },
+    release() { calls.push(['release', undefined]); },
+  };
+  t.mock.method(pg.Pool.prototype, 'connect', async () => client);
+  t.mock.method(pg.Pool.prototype, 'end', async () => {});
+  const backend = await openPostgres('postgresql://fixture.invalid/specmark');
+  t.after(() => backend.close());
+
+  for (const outcome of ['ROLLBACK', 'COMMIT']) {
+    calls.length = 0;
+    let event;
+    let snapshot;
+    const operation = backend.append('run-1', payload, saved => {
+      event = saved;
+      snapshot = JSON.stringify({ status: 'completed', finishedAt: saved.occurred_at });
+      return snapshot;
+    });
+    if (failWrite) await assert.rejects(operation, error => error === failure);
+    else assert.equal(await operation, event);
+    assert.deepEqual(calls, [
+      ['BEGIN', undefined],
+      [queries.reserveSequence, ['run-1']],
+      [queries.insertEvent, ['run-1', 1, event.occurred_at, payload]],
+      [queries.save, ['run-1', snapshot]],
+      [outcome, undefined],
+      ['release', undefined],
+    ]);
+    failWrite = false;
+  }
+});
 
 test('production PostgreSQL rejects unsafe or invalid connection settings', async (t) => {
   const dir = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'specmark-postgres-'));

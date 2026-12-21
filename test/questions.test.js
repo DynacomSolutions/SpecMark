@@ -32,7 +32,7 @@ async function fixture(t, run, cleanup) {
   async function replica(gatewayRun) {
     const store = await createStore(env);
     const append = store.append;
-    const save = store.save;
+    const transition = store.transition;
     function notify(entry) {
       observed.push(entry);
       for (const listener of listeners) listener(entry);
@@ -42,9 +42,10 @@ async function fixture(t, run, cleanup) {
       if (saved.type.startsWith('question.')) notify(saved);
       return saved;
     };
-    store.save = async run => {
-      await save(run);
-      notify({ type: 'snapshot', run });
+    store.transition = async (id, event, deriveSnapshot) => {
+      const saved = await transition(id, event, deriveSnapshot);
+      notify({ type: 'snapshot', run: await store.get(id) });
+      return saved;
     };
     const runner = createRunner({
       env, store, gateway: { configured: true, models, run: gatewayRun },

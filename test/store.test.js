@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { createRunner } from '../server/runner.js';
 import { createStore } from '../server/store.js';
 
 function sampleRun(id = 'run-1', modelIds = ['model-a', 'model-b']) {
@@ -229,6 +230,96 @@ test('rolls back a rejected append and rejects missing runs and duplicates', asy
   const good = await store.append(run.id, { type: 'output.delta', text: 'accepted' });
   assert.equal(good.sequence, 1);
   assert.equal((await store.get(run.id)).status, 'queued');
+});
+
+test('rolls back an inserted transition and its sequence when the snapshot write fails', async (t) => {
+  const files = await fixture(t);
+  const store = await files.open();
+  const run = sampleRun();
+  const initial = await store.create(run);
+  const db = new DatabaseSync(files.path);
+  try {
+    db.exec(`
+      CREATE TRIGGER fail_snapshot BEFORE UPDATE OF snapshot ON specmark_runs
+      WHEN json_extract(NEW.snapshot, '$.status') = 'failed'
+        AND EXISTS (SELECT 1 FROM specmark_events
+          WHERE run_id = NEW.id AND sequence = NEW.last_sequence)
+      BEGIN SELECT RAISE(ABORT, 'forced snapshot failure'); END;
+    `);
+  } finally {
+    db.close();
+  }
+
+  await assert.rejects(store.transition(run.id, { type: 'run.failed' }, event => ({
+    ...run, status: 'failed', finishedAt: event.occurredAt,
+  })), /forced snapshot failure/);
+  await assert.rejects(store.transition(run.id, { type: 'run.completed' }, async () => {
+    throw new Error('rejected async fixture');
+  }), /must be synchronous/);
+  assert.deepEqual(await store.get(run.id), { ...initial, events: [] });
+
+  const event = await store.transition(run.id, {
+    type: 'run.completed', text: 'password=synthetic-value', sequence: 9, occurredAt: 'spoofed',
+  }, saved => {
+    assert.equal(saved.sequence, 1);
+    assert.equal(saved.text, 'password=[REDACTED]');
+    return { ...run, status: 'completed', finishedAt: saved.occurredAt, output: 'password=synthetic-value',
+      prompt: 'Changed prompt.' };
+  });
+  assert.equal(run.status, 'queued');
+  await store.close();
+  const reopened = await files.open();
+  assert.deepEqual(await reopened.get(run.id), {
+    ...initial, status: 'completed', finishedAt: event.occurredAt, output: 'password=[REDACTED]', events: [event],
+  });
+});
+
+test('a rejected lane transition leaves no completed evaluation and the recovered run can be archived after reopen', async (t) => {
+  const files = await fixture(t);
+  const store = await files.open();
+  const db = new DatabaseSync(files.path);
+  try {
+    db.exec(`
+      CREATE TRIGGER fail_lane BEFORE UPDATE OF snapshot ON specmark_runs
+      WHEN json_extract(NEW.snapshot, '$.lanes[0].status') = 'completed'
+      BEGIN SELECT RAISE(ABORT, 'forced lane snapshot failure'); END;
+    `);
+  } finally {
+    db.close();
+  }
+  const scenario = { id: 'fixture', version: 1, title: 'Fixture', prompt: 'Describe the fixture.', criteria: [] };
+  let calls = 0;
+  const options = {
+    env: {},
+    gateway: {
+      configured: true, models: [{ id: 'model-a', label: 'Model A', provider: 'fixture' }],
+      async run() { calls++; return { output: 'Fixture answer.', metrics: {} }; },
+    },
+    catalogue: {
+      scenarios: [scenario], materializeScenario: () => scenario,
+      evaluateScenario: () => ({ score: 100, checks: [] }),
+    },
+    startTelemetry: async () => ({ stop: async () => ({}) }),
+  };
+  const runner = createRunner({ ...options, store });
+  const { id } = await runner.create({ scenarioId: scenario.id, modelIds: ['model-a'] });
+  await runner.drain();
+  await store.close();
+
+  const archived = [];
+  const reopened = createRunner({ ...options, store: await files.open(), archiveRun: run => archived.push(run) });
+  const recovered = await reopened.get(id);
+  assert.equal(recovered.status, 'failed');
+  assert.equal(recovered.lanes[0].status, 'failed');
+  assert.equal(recovered.lanes[0].evaluation, null);
+  assert.deepEqual(recovered.events.map(({ type }) => type), [
+    'run.queued', 'lane.queued', 'run.started', 'lane.started', 'lane.failed', 'run.failed',
+  ]);
+  assert.equal(recovered.finishedAt, recovered.events.at(-1).occurredAt);
+  assert.deepEqual(await reopened.retryArchive(id), { status: 'published' });
+  assert.equal(archived.length, 1);
+  assert.equal(archived[0].status, 'failed');
+  assert.equal(calls, 1);
 });
 
 test('rejects unsafe SQLite locations and fails closed for production configuration', async (t) => {

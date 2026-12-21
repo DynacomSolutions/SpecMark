@@ -423,11 +423,24 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
 
   function record(job, event, update) {
     return enqueue(job, async () => {
-      const saved = await append(job, event);
-      if (update) {
-        update(saved);
-        await store.save(safe(snapshotForStore(job.run)));
+      if (!update) return append(job, event);
+      const { run } = job;
+      const snapshot = saved => {
+        const draft = structuredClone(run);
+        update(saved, draft);
+        return safe(snapshotForStore(draft));
+      };
+      let saved;
+      if (typeof store.transition === 'function') {
+        saved = await store.transition(run.id, safe(event), snapshot);
+        job.eventBytes += byteLength(saved);
+      } else {
+        // Injected stores can use the original append and save interface.
+        saved = await append(job, event);
+        await store.save(snapshot(saved));
       }
+      // Apply the committed fields without replacing lanes held by active work.
+      update(saved, run);
       return saved;
     });
   }
@@ -581,7 +594,9 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   async function runLane(job, lane) {
     const { run, scenario, controller: { signal } } = job;
     const laneId = lane.modelId;
-    const emit = (event, update) => record(job, { ...event, laneId }, update);
+    const laneIndex = run.lanes.indexOf(lane);
+    const emit = (event, update) => record(job, { ...event, laneId },
+      update && ((saved, target) => update(saved, target.lanes[laneIndex])));
     const stream = safeStream(async event => {
       const saved = await emit(event);
       if (saved.type === 'agent.started') lane.output = '';
@@ -592,9 +607,9 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     let phase = 'gateway';
     try {
       signal.throwIfAborted();
-      await emit({ type: 'lane.started' }, event => {
-        lane.status = 'running';
-        lane.startedAt = event.occurredAt;
+      await emit({ type: 'lane.started' }, (event, target) => {
+        target.status = 'running';
+        target.startedAt = event.occurredAt;
       });
       signal.throwIfAborted();
       let result;
@@ -635,10 +650,10 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         await emit({ type: 'criterion.checked', ...check });
       }
       signal.throwIfAborted();
-      await emit({ type: 'lane.completed', metrics: lane.metrics, score: evaluation.score }, event => {
-        lane.status = 'completed';
-        lane.evaluation = evaluation;
-        lane.finishedAt = event.occurredAt;
+      await emit({ type: 'lane.completed', metrics: lane.metrics, score: evaluation.score }, (event, target) => {
+        target.status = 'completed';
+        target.evaluation = evaluation;
+        target.finishedAt = event.occurredAt;
       });
     } catch (error) {
       const status = signal.aborted ? 'cancelled' : 'failed';
@@ -651,21 +666,21 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       if (status === 'failed' && failedStep) {
         await emit({ type: 'agent.failed', modelId: failedStep.id, step: failedStep.step, text, ...failure, metrics: failedStep });
       }
-      await emit({ type: 'lane.' + status, text, ...failure, ...(partial && { metrics: partial }) }, event => {
-        lane.status = status;
-        lane.finishedAt = event.occurredAt;
-        if (status === 'failed') lane.error = text;
-        if (failure) lane.failure = failure;
-        if (partial) lane.metrics = partial;
+      await emit({ type: 'lane.' + status, text, ...failure, ...(partial && { metrics: partial }) }, (event, target) => {
+        target.status = status;
+        target.finishedAt = event.occurredAt;
+        if (status === 'failed') target.error = text;
+        if (failure) target.failure = failure;
+        if (partial) target.metrics = partial;
       });
     }
   }
 
   async function execute(job) {
     const { run } = job;
-    await record(job, { type: 'run.started' }, event => {
-      run.status = 'running';
-      run.startedAt = event.occurredAt;
+    await record(job, { type: 'run.started' }, (event, target) => {
+      target.status = 'running';
+      target.startedAt = event.occurredAt;
     });
     let telemetry;
     try {
@@ -689,10 +704,9 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     const completed = run.lanes.filter(lane => lane.status === 'completed').length;
     const status = completed === run.lanes.length ? 'completed'
       : job.controller.signal.aborted ? 'cancelled' : completed ? 'partial' : 'failed';
-    await record(job, { type: 'run.' + status }, event => {
-      run.status = status;
-      run.finishedAt = event.occurredAt;
-
+    await record(job, { type: 'run.' + status }, (event, target) => {
+      target.status = status;
+      target.finishedAt = event.occurredAt;
     });
   }
 
@@ -718,10 +732,13 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     poll.unref();
     job.done = execute(job).catch(async () => {
       // Do not repeat a model request after an ambiguous storage failure.
-      run.status = 'failed';
-      run.finishedAt = new Date().toISOString();
-      for (const lane of run.lanes) if (!terminal.has(lane.status)) lane.status = 'failed';
-      await store.save(safe(snapshotForStore(run)));
+      await record(job, { type: 'run.failed' }, (event, target) => {
+        target.status = 'failed';
+        target.finishedAt = event.occurredAt;
+        for (const lane of target.lanes) {
+          if (!terminal.has(lane.status)) lane.status = 'failed';
+        }
+      });
     }).catch(() => {
       console.error('Unable to persist a failed run.');
     }).then(async () => {
@@ -735,8 +752,10 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       clearInterval(poll);
       await job.sync?.catch(() => {});
       jobs.delete(run.id);
-      runs[run.status]++;
-      for (const lane of run.lanes) lanes[lane.status]++;
+      if (terminal.has(run.status)) runs[run.status]++;
+      for (const lane of run.lanes) {
+        if (Object.hasOwn(lanes, lane.status)) lanes[lane.status]++;
+      }
     });
     return accepted;
   }

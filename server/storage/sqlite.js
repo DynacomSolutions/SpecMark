@@ -60,10 +60,13 @@ export function openSQLite(env) {
     return {
       create: (id, createdAt, initialSnapshot, snapshot) => sql.create.run(bind(id, createdAt, initialSnapshot, snapshot)),
       save: (id, snapshot) => sql.save.run(bind(id, snapshot)).changes,
-      append(id, payload) {
+      append(id, payload, snapshotForEvent) {
         return transaction('BEGIN IMMEDIATE', () => {
           const event = prepareEvent(sql.reserveSequence.get(bind(id)), payload);
           sql.insertEvent.run(bind(id, event.sequence, event.occurred_at, event.payload));
+          if (snapshotForEvent && sql.save.run(bind(id, snapshotForEvent(event))).changes !== 1) {
+            throw new Error('Run does not exist');
+          }
           return event;
         });
       },

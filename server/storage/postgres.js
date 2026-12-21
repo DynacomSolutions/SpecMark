@@ -91,11 +91,15 @@ export async function openPostgres(connectionString, { production = false } = {}
   return {
     create: (id, createdAt, initialSnapshot, snapshot) => pool.query(queries.create, [id, createdAt, initialSnapshot, snapshot]),
     save: async (id, snapshot) => (await pool.query(queries.save, [id, snapshot])).rowCount,
-    append(id, payload) {
+    append(id, payload, snapshotForEvent) {
       return transaction('BEGIN', async (client) => {
         const { rows: [row] } = await client.query(queries.reserveSequence, [id]);
         const event = prepareEvent(row, payload);
         await client.query(queries.insertEvent, [id, event.sequence, event.occurred_at, event.payload]);
+        if (snapshotForEvent) {
+          const result = await client.query(queries.save, [id, snapshotForEvent(event)]);
+          if (result.rowCount !== 1) throw new Error('Run does not exist');
+        }
         return event;
       });
     },
