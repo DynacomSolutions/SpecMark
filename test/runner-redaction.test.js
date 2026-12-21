@@ -62,6 +62,14 @@ function assertSafe(value) {
 test('retains chart evidence, strips credential headers and hides incomplete protected objects', () => {
   const draft = 'X-axis: elapsed seconds\nX-API-Key: hidden\n  folded\nX-session-id: hidden\nX-axis: count';
   assert.equal(redactText(draft), 'X-axis: elapsed seconds\nX-API-Key: [REDACTED]\nX-session-id: [REDACTED]\nX-axis: count');
+  assert.equal(redactText('X-CSRFToken: csrf\nX-JFrog-Art-Api: jfrog\nX-axis: elapsed seconds'),
+    'X-CSRFToken: [REDACTED]\nX-JFrog-Art-Api: [REDACTED]\nX-axis: elapsed seconds');
+  assert.deepEqual(JSON.parse(redactText('{"X-CSRFToken":"csrf","X-JFrog-Art-Api":"jfrog","X-axis":"kept"}')),
+    { 'X-CSRFToken': '[REDACTED]', 'X-JFrog-Art-Api': '[REDACTED]', 'X-axis': 'kept' });
+  assert.equal(redactText('X-Private-Access: opaque key\n  continued\nX-axis: time'),
+    'X-Private-Access: [REDACTED]\nX-axis: time');
+  assert.deepEqual(JSON.parse(redactText('{"API_KEY":{"nested":["private"]},"status":"kept"}')),
+    { API_KEY: '[REDACTED]', status: 'kept' });
   for (const input of ['{"credentials":[{"data":"private"}', '{"headers":{"field":"private"]more']) {
     const cleaned = redactText(input);
     assert.doesNotMatch(cleaned, /private|more/);

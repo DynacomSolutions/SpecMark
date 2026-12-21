@@ -1,5 +1,5 @@
 const replacement = '[REDACTED]';
-const sensitiveKey = /^(?:proxyauthenticate|proxyconnection|xforwarded.*|headers|rawheaders|requestheaders|responseheaders|providerheaders|authorization|proxyauthorization|cookie|setcookie|cookies|xapikey|apikey|xauthtoken|xsessiontoken|authtoken|accesstoken|refreshtoken|idtoken|sessiontoken|sessionid|bearertoken|token|password|passwd|secret|clientsecret|privatekey|credentials|accesskeyid|secretaccesskey|providerrequestid|upstreamrequestid)$/;
+const sensitiveKey = /^(?:proxyauthenticate|proxyconnection|xforwarded.*|headers|rawheaders|requestheaders|responseheaders|providerheaders|authorization|proxyauthorization|cookie|setcookie|cookies|xapikey|apikey|xauthtoken|xsessiontoken|xcsrftoken|xjfrogartapi|authtoken|accesstoken|refreshtoken|idtoken|sessiontoken|sessionid|bearertoken|token|password|passwd|secret|clientsecret|privatekey|credentials|accesskeyid|secretaccesskey|providerrequestid|upstreamrequestid)$/;
 
 function protectedName(name) {
   return sensitiveKey.test(name.toLowerCase().replace(/[^a-z0-9]/g, ''));
@@ -61,9 +61,9 @@ export function redactText(text) {
     .replace(/\bBearer\s+[A-Za-z0-9._~+\/=-]+/gi, replacement)
     .replace(/(\b(?:proxy-)?authorization["']?[ \t]*[:=][ \t]*["']?)Basic[ \t]+[A-Za-z0-9+/=]+/gi,
       `$1${replacement}`)
-    .replace(/(?:^|[\r\n])([ \t]*(?:authorization|proxy-(?:authorization|authenticate|connection)|cookie|set-cookie|x-(?:forwarded-[\w-]+|(?:[\w-]+-)?(?:auth|authorization|key|token|secret|cookie|session-id|request-id)))[ \t]*:)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/gi,
+    .replace(/(?:^|[\r\n])([ \t]*(?:authorization|proxy-(?:authorization|authenticate|connection)|cookie|set-cookie|x-(?!axis[ \t]*:)[\w-]+)[ \t]*:)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/gi,
       (value, header) => `${value.slice(0, value.indexOf(header))}${header} ${replacement}`)
-    .replace(/(\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|(?:api[_ -]?key|(?:access|refresh|session|bearer)[_ -]?token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd|token))["']?[ \t]*[:=][ \t]*)(?:\[REDACTED\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'\]}]+)/gi,
+    .replace(/(\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrftoken|x-jfrog-art-api|(?:api[_ -]?key|(?:access|refresh|session|bearer)[_ -]?token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd|token))["']?[ \t]*[:=][ \t]*)(?:\[REDACTED\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'\]}]+)/gi,
       (value, prefix, offset, whole) => {
         const raw = value.slice(prefix.length).trimStart();
         const quote = raw.startsWith('"') || raw.startsWith("'") ? raw[0] : '';
