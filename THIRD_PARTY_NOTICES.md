@@ -7,8 +7,14 @@ SpecMark uses the following SVG artwork from `@lobehub/icons-static-svg@1.107.0`
 - OpenAI Blossom in `package/icons/openai.svg`.
 - Anthropic Claude in `package/icons/claude-color.svg`.
 - Google Gemini in `package/icons/gemini-color.svg`.
+- Grok in `package/icons/grok.svg`.
+- xAI in `package/icons/xai.svg`.
+- Kimi in `package/icons/kimi.svg`.
+- Z.ai in `package/icons/zai.svg`.
+- OpenCode in `package/icons/opencode.svg`.
+- Amazon Bedrock in `package/icons/bedrock.svg`.
 
-The SVG path data and gradient stops are embedded in `src/ui/logos.js`. SpecMark sets the OpenAI mark to white and gives each Gemini instance unique gradient IDs. The provider marks identify their respective products and are trademarks of their respective owners.
+The SVG path data and gradient stops are embedded in `src/ui/logos.js`. SpecMark sets the OpenAI mark to white, gives each Gemini instance unique gradient IDs, and uses current-colour rendering for the additional monochrome marks. The provider marks identify their respective products and are trademarks of their respective owners.
 
 [Versioned npm tarball](https://registry.npmjs.org/@lobehub/icons-static-svg/-/icons-static-svg-1.107.0.tgz) · [MIT licence at the published commit](https://github.com/lobehub/lobe-icons/blob/979a584b5e04a0354532c3ec296092ce57d9a9c9/LICENSE)
 
