@@ -11,9 +11,11 @@ const protocols = new Map([
   ['anthropic-messages', messages],
   ['gemini-generate-content', gemini],
 ]);
-const safePath = /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/?$/;
+const safePath = /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/?(?![\s\S])/;
 const modelName = /^[A-Za-z0-9_-][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._:-]*)*$/;
+const geminiModelName = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 const modeName = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const ultraCode = /^ultra[\s_-]*code$/i;
 const credentialAlias = /^[A-Z][A-Z0-9_]*$/;
 const tokenFields = ['inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'reasoningTokens'];
 const tariffFields = ['inputUsdPerMillion', 'cacheReadUsdPerMillion', 'cacheWriteUsdPerMillion',
@@ -38,7 +40,18 @@ class GatewayError extends Error {
   }
 }
 
-function safeModel(entry) {
+function validModeMapping(entry, mode, mapping, trust) {
+  const adapter = protocols.get(entry.protocol ?? 'chat-completions');
+  if (typeof mapping === 'string') {
+    return (adapter === gemini ? geminiModelName : modelName).test(mapping);
+  }
+  if (mode !== 'fast' || !mapping || typeof mapping !== 'object' || Array.isArray(mapping)
+    || Object.keys(mapping).length !== 1 || !routeFor(entry, trust, adapter)) return false;
+  if (adapter === responses) return mapping.serviceTier === 'priority' || mapping.serviceTier === 'fast';
+  return adapter === messages && mapping.speed === 'fast';
+}
+
+function safeModel(entry, trust) {
   if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) return null;
   const model = {
     id: entry.id,
@@ -46,19 +59,15 @@ function safeModel(entry) {
     provider: text(entry.provider) ?? 'gateway',
   };
   if (entry.modes !== undefined) {
-    if (!Array.isArray(entry.modes) || !entry.modes.length
+    if (entry.steps !== undefined || !Array.isArray(entry.modes) || !entry.modes.length
       || entry.modes.some(mode => typeof mode !== 'string' || !modeName.test(mode))) return null;
     const modes = [...new Set(entry.modes)];
     if (modes.length !== entry.modes.length || !entry.modeMap || typeof entry.modeMap !== 'object'
       || Array.isArray(entry.modeMap) || Object.keys(entry.modeMap).some(mode => !modes.includes(mode))) return null;
-    const modeMap = {};
     for (const mode of modes) {
-      const mapping = entry.modeMap[mode];
-      if (typeof mapping !== 'string' || !modelName.test(mapping)) return null;
-      modeMap[mode] = mapping;
+      if (!Object.hasOwn(entry.modeMap, mode) || !validModeMapping(entry, mode, entry.modeMap[mode], trust)) return null;
     }
     model.modes = modes;
-    model.modeMap = modeMap;
   } else if (entry.modeMap !== undefined) {
     return null;
   }
@@ -80,32 +89,38 @@ function safeModel(entry) {
 function trustFrom(raw) {
   try {
     const url = new URL(raw);
+    const rawPath = /^https:\/\/[^/?#]+(\/[^?#]*)?$/i.exec(raw);
     if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
-      && !raw.includes('\\') && safePath.test(url.pathname)) return url;
+      && !raw.includes('\\') && rawPath && safePath.test(rawPath[1] ?? '/')
+      && safePath.test(url.pathname)) return url;
   } catch {
     // Invalid configuration disables live runs.
   }
   return null;
 }
 
-function bindingFor(env, trust, entry) {
-  const adapter = protocols.get(entry.protocol ?? 'chat-completions');
-  const model = entry.upstreamModel ?? entry.id;
-  const route = entry.route ?? trust.pathname;
-  if (!adapter || typeof model !== 'string' || !modelName.test(model)
-    || typeof route !== 'string' || !safePath.test(route) || !route.startsWith('/')) return null;
+function routeFor(entry, trust, adapter) {
+  const route = entry.route === undefined ? trust?.pathname : entry.route;
+  if (!adapter || typeof route !== 'string' || !safePath.test(route) || !route.startsWith('/')) return null;
   const base = route.replace(/\/$/, '');
   const version = base.split('/').at(-1);
   const appPrefixed = base !== `/${version}`;
   if (!adapter.versions.includes(version) || (entry.route !== undefined && !appPrefixed)) return null;
-  if (adapter === gemini && !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(model)) return null;
+  return { base, appPrefixed };
+}
+
+function bindingFor(env, trust, entry) {
+  const adapter = protocols.get(entry.protocol ?? 'chat-completions');
+  const model = entry.upstreamModel ?? entry.id;
+  const route = routeFor(entry, trust, adapter);
+  if (!route || typeof model !== 'string' || !(adapter === gemini ? geminiModelName : modelName).test(model)) return null;
 
   const alias = entry.credential;
   if (alias !== undefined && (typeof alias !== 'string' || !credentialAlias.test(alias))) return null;
   const variable = alias === undefined ? 'SPECMARK_GATEWAY_KEY' : `SPECMARK_GATEWAY_KEY_${alias}`;
   const key = Object.hasOwn(env, variable) && typeof env[variable] === 'string' ? env[variable].trim() : '';
   if (!/^[A-Za-z0-9._~+\/=-]+$/.test(key)) return null;
-  return { adapter, model, base, key, entry, appPrefixed };
+  return { adapter, model, key, entry, ...route };
 }
 
 function readConfiguration(env) {
@@ -116,7 +131,7 @@ function readConfiguration(env) {
   let entries;
   try { entries = JSON.parse(env.SPECMARK_MODELS ?? '[]'); } catch { return empty; }
   if (!Array.isArray(entries)) return empty;
-  const models = entries.map(safeModel);
+  const models = entries.map(entry => safeModel(entry, trust));
   if (models.some(model => !model) || new Set(models.map(model => model.id)).size !== models.length) return empty;
   const direct = new Set(models.filter(model => !model.steps).map(model => model.id));
   if (models.some(model => model.steps?.some(id => !direct.has(id)))) return empty;
@@ -137,7 +152,9 @@ function cancellation(signal) {
 }
 
 function effortValue(value) {
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : text(text(value)?.trim());
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  const effort = text(text(value)?.trim());
+  return ultraCode.test(effort ?? '') ? undefined : effort;
 }
 
 function effortChoices(entry) {
@@ -145,23 +162,16 @@ function effortChoices(entry) {
   const map = entry.effortMap;
   const choices = Array.isArray(entry.efforts) ? entry.efforts : map ? Object.keys(map) : undefined;
   if (choices) return [...new Set(choices.filter(effort => text(effort)
+    && !ultraCode.test(effort.trim())
     && (!map || !Object.hasOwn(map, effort) || effortValue(map[effort]) !== undefined)))];
   const legacy = (entry.protocol ?? 'chat-completions') === 'chat-completions' && entry.route === undefined;
   return legacy || entry.allowEffort === true ? undefined : [];
 }
 
-function modeChoices(entry) {
-  return Array.isArray(entry.modes) ? [...entry.modes] : [];
-}
-
-function settingsFor(settings, { entry, adapter }, isRoute) {
+function settingsFor(settings, { entry, adapter }, isRoute, requestedMode) {
   const requestedEffort = text(text(settings.effort)?.trim());
-  const requestedMode = text(text(settings.mode)?.trim());
-  const modes = modeChoices(entry);
-  if (requestedMode !== undefined && (!modes.includes(requestedMode) || !entry.modeMap?.[requestedMode])) {
-    throw new GatewayError('INVALID_SETTINGS', `Unsupported mode: ${requestedMode}`);
-  }
   const modeMapping = requestedMode === undefined ? undefined : entry.modeMap[requestedMode];
+  const nativeMode = typeof modeMapping === 'object' ? modeMapping : undefined;
   const defaultEffort = effortValue(entry.effort);
   const map = entry.effortMap;
   const mapped = requestedEffort !== undefined && map && Object.hasOwn(map, requestedEffort);
@@ -178,9 +188,8 @@ function settingsFor(settings, { entry, adapter }, isRoute) {
   const format = settings.responseFormat ?? (settings.json ? 'json_object' : undefined);
   return {
     requestedEffort,
-    requestedMode,
-    appliedMode: requestedMode,
-    model: modeMapping ?? undefined,
+    model: typeof modeMapping === 'string' ? modeMapping : undefined,
+    nativeMode,
     temperature: entry.allowTemperature === false ? undefined : numberOrUndefined(settings.temperature ?? entry.temperature),
     maxTokens: entry.allowMaxTokens === false ? undefined : numberOrUndefined(settings.maxTokens ?? entry.maxTokens),
     effort,
@@ -362,13 +371,18 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
   let ttftMs = null;
   let responseModel = null;
   let modelSource = 'missing';
+  let responseServiceTier = null;
+  let responseSpeed = null;
   const usage = {};
   const tools = new Set();
   const metrics = () => {
     const tokens = tokenMetrics(usage, adapter);
-    const cost = price(tokens, model, usage.costUsd);
+    const nativeTransport = provenance.requestedServiceTier !== undefined || provenance.requestedSpeed !== undefined;
+    const cost = price(tokens, nativeTransport ? {} : model, usage.costUsd);
     return { ...tokens, ...cost, partialUsage: [tokens.inputTokens, tokens.outputTokens, cost.costUsd].includes(null),
-      ttftMs, latencyMs: elapsed(startedAt), ...provenance, responseModel, modelSource };
+      ttftMs, latencyMs: elapsed(startedAt), ...provenance, responseModel, modelSource,
+      ...(provenance.requestedServiceTier && { responseServiceTier }),
+      ...(provenance.requestedSpeed && { responseSpeed }) };
   };
   const answer = safeChunks(redact, async value => {
     output += value;
@@ -381,6 +395,8 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
     metrics,
     async apply(frame) {
       cancellation(signal);
+      if (frame.responseServiceTier !== undefined) responseServiceTier = redact.text(frame.responseServiceTier);
+      if (frame.responseSpeed !== undefined) responseSpeed = redact.text(frame.responseSpeed);
       if (typeof frame.responseModel === 'string' && modelName.test(frame.responseModel)
         && (responseModel === null || frame.snapshot)) {
         responseModel = redact.text(frame.responseModel);
@@ -555,12 +571,12 @@ function timeRemaining(budgets, stepDeadline, fallback = Infinity) {
   return { timeoutMs: Math.min(route, step), timeoutScope: scope };
 }
 
-async function callModel({ trust, project, runId, binding, model, prompt, settings, budgets, stepDeadline, isRoute,
+async function callModel({ trust, project, runId, binding, model, prompt, settings, requestedMode, budgets, stepDeadline, isRoute,
   questionMode, signal, redact, emit, fetchImpl }) {
   cancellation(signal);
   const { adapter, key, base, entry } = binding;
   const stream = entry.streamOnly === true || settings.stream !== false;
-  const requestSettings = settingsFor(settings, binding, isRoute);
+  const requestSettings = settingsFor(settings, binding, isRoute, requestedMode);
   if (adapter.needsMaxTokens && (!Number.isSafeInteger(requestSettings.maxTokens) || requestSettings.maxTokens <= 0)) {
     throw new GatewayError('INVALID_SETTINGS', 'This model requires a positive output token limit');
   }
@@ -573,16 +589,21 @@ async function callModel({ trust, project, runId, binding, model, prompt, settin
   const requestedModel = redact.text(binding.model);
   const forwardedModel = redact.text(requestSettings.model ?? binding.model);
   const appliedEffort = redact.text(requestSettings.effort) ?? null;
-  const appliedMode = redact.text(requestSettings.appliedMode) ?? null;
+  const appliedMode = redact.text(requestedMode) ?? null;
+  const { serviceTier, speed } = requestSettings.nativeMode ?? {};
   const provenance = {
     requestedModel,
     forwardedModel,
     appliedEffort,
     appliedMode,
+    ...(serviceTier && { requestedServiceTier: redact.text(serviceTier) }),
+    ...(speed && { requestedSpeed: redact.text(speed) }),
     effectiveSettings: {
       requestedEffort: redact.text(requestSettings.requestedEffort) ?? null,
-      requestedMode: redact.text(requestSettings.requestedMode) ?? null,
+      requestedMode: appliedMode,
       mode: appliedMode,
+      ...(serviceTier && { serviceTier: redact.text(serviceTier) }),
+      ...(speed && { speed: redact.text(speed) }),
       effort: appliedEffort,
       stream,
       json: requestSettings.json,
@@ -741,6 +762,16 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
       const emit = typeof onEvent === 'function' ? onEvent : () => {};
       const safeRun = safeRunId(runId);
       const stepIds = selected.steps ?? [selected.id];
+      const requestedMode = text(text(settings.mode)?.trim());
+      if (settings.mode !== undefined) {
+        if (!requestedMode || !modeName.test(requestedMode)) throw new GatewayError('INVALID_SETTINGS', 'Invalid mode');
+        if (!stepIds.every(id => bindings.get(id).entry.modes?.includes(requestedMode))) {
+          throw new GatewayError('INVALID_SETTINGS', `Unsupported mode: ${redact.text(requestedMode)}`);
+        }
+      }
+      if (ultraCode.test(text(settings.effort)?.trim() ?? '')) {
+        throw new GatewayError('INVALID_SETTINGS', 'Unsupported reasoning effort');
+      }
       const budgets = {
         deadlineMs: budgetValue(settings.deadlineMs, 'route deadline', true),
         timeoutMs: budgetValue(settings.timeoutMs, 'step timeout', true),
@@ -784,7 +815,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
             const requestPrompt = questionMode ? clarificationPrompt(priorContext, questionMode, clarifications, allowQuestion) : stepPrompt;
             const publish = questionMode ? event => emit({ ...event, step, attempt }) : emit;
             result = await callModel({ trust, project, runId: safeRun, binding, model, prompt: requestPrompt, settings,
-              budgets, stepDeadline, isRoute: Boolean(selected.steps), questionMode, signal, redact, emit: publish, fetchImpl });
+              requestedMode, budgets, stepDeadline, isRoute: Boolean(selected.steps), questionMode, signal, redact, emit: publish, fetchImpl });
             knownSpend = sumCosts([knownSpend, result.metrics.knownCostUsd ?? 0]);
             if (history) {
               const entry = { ...identity, attempt, outcome: result.question ? 'question' : 'completed', ...result.metrics };

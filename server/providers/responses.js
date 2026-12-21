@@ -19,11 +19,13 @@ const usageOf = usage => normalUsage(usage, {
   cacheWriteTokens: usage?.input_tokens_details?.cache_write_tokens,
   reasoningTokens: usage?.output_tokens_details?.reasoning_tokens,
 });
+const serviceTiers = new Set(['default', 'priority', 'fast']);
 
 function read(body) {
   const parts = body.output ?? [];
   return {
     responseModel: body.response_model ?? body.model,
+    responseServiceTier: serviceTiers.has(body.service_tier) ? body.service_tier : undefined,
     output: parts.filter(item => item.type === 'message' && item.role === 'assistant')
       .flatMap(message => message.content ?? []).filter(part => part.type === 'output_text')
       .map(part => part.text).join(''),
@@ -38,13 +40,14 @@ function read(body) {
 export const responses = {
   versions: ['v1'],
   path: () => '/responses',
-  payload(model, prompt, { temperature, maxTokens, effort, json, reasoningSummaries, instructions }, stream) {
+  payload(model, prompt, { temperature, maxTokens, effort, json, reasoningSummaries, instructions, nativeMode }, stream) {
     return {
       model,
       input: [{ role: 'user', content: [{ type: 'input_text', text: prompt }] }],
       instructions,
       stream,
       store: false,
+      service_tier: nativeMode?.serviceTier,
       temperature,
       max_output_tokens: maxTokens,
       ...(effort !== undefined || reasoningSummaries ? {
@@ -58,7 +61,10 @@ export const responses = {
     switch (body.type ?? event) {
       case 'response.created':
       case 'response.in_progress':
-        return { responseModel: body.response?.response_model ?? body.response?.model };
+        return {
+          responseModel: body.response?.response_model ?? body.response?.model,
+          responseServiceTier: serviceTiers.has(body.response?.service_tier) ? body.response.service_tier : undefined,
+        };
       case 'response.output_text.delta':
         return { output: body.delta };
       case 'response.reasoning_summary_text.delta':

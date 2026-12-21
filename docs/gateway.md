@@ -81,7 +81,18 @@ Set `instructions` to supply Responses instructions or the first Messages system
 
 Set `efforts` to list the accepted effort settings. Use `effortMap` to translate those settings to wire values per model. When only `effortMap` is present, its keys define the choices. A null mapping omits the provider setting. Set `allowEffort` to false for a model that rejects effort.
 
-Set `modes` only for provider-backed model variations. `modeMap` must contain one upstream model ID for each advertised mode. The gateway sends that model ID in the provider's existing `model` field. It does not send a provider-specific `mode` field or convert a mode into a reasoning effort. `settings.mode` selects one advertised mode. Omit it to use the configured default model. Unknown modes, missing mappings and mode values that are not model IDs fail closed. Routes advertise only modes supported by every direct step.
+Set `modes` only for provider-backed model variations. A string `modeMap` value selects an explicit upstream model ID in the provider's existing `model` field. Existing string mappings remain supported.
+
+Fast transport is a separate opt-in mapping. For Responses use `{ "serviceTier": "fast" }` or `{ "serviceTier": "priority" }`. For Anthropic Messages use `{ "speed": "fast" }`. The gateway sends these fields only for the selected mode. It records the provider's reported `service_tier` or `usage.speed` separately. A native Fast mapping needs a confirmed provider entitlement and a route that forwards the field. The configuration stays disabled when the protocol, path or mapping is invalid.
+
+The supported mapping chart is:
+
+| Protocol | `modeMap.fast` | Request field | Reported field |
+| --- | --- | --- | --- |
+| Responses | `{ "serviceTier": "fast" }` or `{ "serviceTier": "priority" }` | `service_tier` | `service_tier` |
+| Anthropic Messages | `{ "speed": "fast" }` | `speed` | `usage.speed` |
+
+`ultracode`, `ultrafast` and other unverified variants are not native mappings. They remain available only when an explicit string upstream model map is supplied. They are never converted into a reasoning effort. `settings.mode` selects one advertised mode. Omit it to use the configured default model. Unknown modes and missing mappings fail closed. Routes advertise only modes supported by every direct step.
 
 The catalogue advertises the union of named effort choices across the route's steps. A step that cannot apply the shared effort uses its configured default if available. Legacy direct Chat Completions models accept a supplied effort without a list. Set `allowEffort` to true to allow direct pass-through on other models without a list or map. These direct models omit `efforts` from the catalogue. An empty array means the model or route has no named choices.
 
@@ -109,7 +120,7 @@ The gateway stops repeated questions and checks the remaining time and spend bef
 
 `inputTokens` includes the input buckets, and `outputTokens` includes reported reasoning tokens. The gateway also records `uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens` and `reasoningTokens`. Missing counts and time to first streamed answer token appear as null. Cache counts in Chat Completions, Responses and Gemini are part of the prompt total. The gateway adds the separate Messages cache counts and Gemini tool-use prompt tokens to their input totals. Gemini candidates and thoughts contribute to the output total.
 
-Use `inputUsdPerMillion` for uncached input, `cacheReadUsdPerMillion` for cache reads and `cacheWriteUsdPerMillion` for cache writes. Use `outputUsdPerMillion` for output. If configured, `reasoningUsdPerMillion` applies to the reported reasoning portion at its own rate. Otherwise the output tariff covers reasoning. When the provider omits cache detail, the estimate uses the available input split. A reported nonzero cache bucket needs its own tariff for a complete estimate.
+Use `inputUsdPerMillion` for uncached input, `cacheReadUsdPerMillion` for cache reads and `cacheWriteUsdPerMillion` for cache writes. Use `outputUsdPerMillion` for output. If configured, `reasoningUsdPerMillion` applies to the reported reasoning portion at its own rate. Otherwise the output tariff covers reasoning. When the provider omits cache detail, the estimate uses the available input split. A reported nonzero cache bucket needs its own tariff for a complete estimate. Native Fast requests do not apply the standard tariff estimate because Fast can carry a provider surcharge. Use a provider-reported charge when available.
 
 `costUsd` is nullable. A gateway-reported charge takes precedence over an estimate. `costBasis` is `gateway_reported`, `tariff_estimate`, `mixed` for a route with both, or null. `knownCostUsd` includes the charges and priced usage available from each attempt, including failed attempts. It is null when there is no priced usage. `partialUsage` indicates a missing input, output or cost total. For a partial total, display `knownCostUsd` as a subtotal and use `costBasis` to distinguish an estimate from a reported charge.
 

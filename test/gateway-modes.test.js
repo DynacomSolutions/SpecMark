@@ -63,3 +63,57 @@ test('rejects malformed mode catalogues before enabling the gateway', () => {
   assert.equal(gateway.configured, false);
   assert.deepEqual(gateway.models, []);
 });
+
+test('forwards an explicitly configured OpenAI Fast service tier and records the reported tier', async () => {
+  const calls = [];
+  const model = {
+    id: 'fast-writer', protocol: 'responses', route: '/gateway/fast-writer/v1',
+    upstreamModel: 'gpt-6.2-sol', modes: ['fast'],
+    modeMap: { fast: { serviceTier: 'fast' } },
+  };
+  const gateway = createGateway({ ...base, SPECMARK_MODELS: JSON.stringify([model]) }, async (_url, options) => {
+    calls.push(JSON.parse(options.body));
+    return Response.json({
+      model: 'gpt-6.2-sol', service_tier: 'fast',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+      usage: { input_tokens: 1, output_tokens: 1, cost_usd: 0.02 },
+    });
+  });
+  const result = await gateway.run({ modelId: model.id, settings: { mode: 'fast' } });
+  assert.equal(calls[0].service_tier, 'fast');
+  assert.equal(result.metrics.models[0].responseServiceTier, 'fast');
+  assert.equal(result.metrics.models[0].costBasis, 'gateway_reported');
+  assert.equal(result.metrics.models[0].costUsd, 0.02);
+});
+
+test('forwards Anthropic Fast speed only when explicitly mapped', async () => {
+  const calls = [];
+  const model = {
+    id: 'fast-reviewer', protocol: 'anthropic-messages', route: '/gateway/fast-reviewer/v1',
+    upstreamModel: 'claude-opus-5-5', maxTokens: 100, modes: ['fast'],
+    modeMap: { fast: { speed: 'fast' } },
+  };
+  const gateway = createGateway({ ...base, SPECMARK_MODELS: JSON.stringify([model]) }, async (_url, options) => {
+    calls.push(JSON.parse(options.body));
+    return Response.json({
+      model: model.upstreamModel, content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 1, output_tokens: 1, speed: 'fast', cost_usd: 0.03 },
+    });
+  });
+  const result = await gateway.run({ modelId: model.id, settings: { mode: 'fast' } });
+  assert.equal(calls[0].speed, 'fast');
+  assert.equal(result.metrics.models[0].responseSpeed, 'fast');
+});
+
+test('rejects native Fast mappings for unsupported protocols and UltraCode as a mode', () => {
+  const unsupported = createGateway({ ...base, SPECMARK_MODELS: JSON.stringify([{
+    id: 'chat', protocol: 'chat-completions', route: '/gateway/chat/v1',
+    modes: ['fast'], modeMap: { fast: { serviceTier: 'fast' } },
+  }]) }, async () => response());
+  assert.equal(unsupported.configured, false);
+  const ultra = createGateway({ ...base, SPECMARK_MODELS: JSON.stringify([{
+    id: 'writer', protocol: 'responses', route: '/gateway/writer/v1',
+    modes: ['ultracode'], modeMap: { ultracode: { serviceTier: 'fast' } },
+  }]) }, async () => response());
+  assert.equal(ultra.configured, false);
+});

@@ -1,6 +1,7 @@
 import { normalUsage } from './shared.js';
 
 const tool = block => ({ name: block.name, id: block.id });
+const speedOf = usage => usage?.speed === 'fast' || usage?.speed === 'standard' ? usage.speed : undefined;
 const usageOf = usage => normalUsage(usage, {
   uncachedInputTokens: usage?.input_tokens,
   outputTokens: usage?.output_tokens,
@@ -15,11 +16,12 @@ export const messages = {
   path: () => '/messages',
   headers: { 'anthropic-version': '2023-06-01' },
   needsMaxTokens: true,
-  payload(model, prompt, { temperature, maxTokens, effort, instructions }, stream) {
+  payload(model, prompt, { temperature, maxTokens, effort, instructions, nativeMode }, stream) {
     return {
       model,
       messages: [{ role: 'user', content: prompt }],
       stream,
+      speed: nativeMode?.speed,
       ...(instructions && { system: [{ type: 'text', text: instructions }] }),
       temperature,
       max_tokens: maxTokens,
@@ -30,6 +32,7 @@ export const messages = {
     const blocks = body.content ?? [];
     return {
       responseModel: body.response_model ?? body.model,
+      responseSpeed: speedOf(body.usage),
       output: blocks.filter(block => block.type === 'text').map(block => block.text).join(''),
       tools: blocks.filter(block => block.type === 'tool_use' || block.type === 'server_tool_use').map(tool),
       usage: usageOf(body.usage),
@@ -39,9 +42,13 @@ export const messages = {
   frame(body, event) {
     switch (body.type ?? event) {
       case 'message_start':
-        return { responseModel: body.message?.response_model ?? body.message?.model, usage: usageOf(body.message?.usage) };
+        return {
+          responseModel: body.message?.response_model ?? body.message?.model,
+          responseSpeed: speedOf(body.message?.usage),
+          usage: usageOf(body.message?.usage),
+        };
       case 'message_delta':
-        return { usage: usageOf(body.usage) };
+        return { responseSpeed: speedOf(body.usage), usage: usageOf(body.usage) };
       case 'content_block_start': {
         const block = body.content_block;
         if (block?.type === 'text') return { output: block.text };
