@@ -47,11 +47,12 @@ function parsePressure(text) {
   }
   return Object.keys(result).length ? result : null;
 }
-async function storageFootprint(path, stat = fs.stat, readdir = fs.readdir) {
+async function storageFootprint(path, stat = fs.lstat, readdir = fs.readdir) {
   if (!path) return null;
   let total = 0;
   async function visit(entry) {
     const info = await stat(entry, { bigint: false });
+    if (info.isSymbolicLink?.()) return;
     if (info.isDirectory()) {
       const children = await readdir(entry);
       for (const child of children) await visit(`${entry}/${child}`);
@@ -62,7 +63,7 @@ async function storageFootprint(path, stat = fs.stat, readdir = fs.readdir) {
 
 export async function startTelemetry({ onSample, env = process.env, sources = {} } = {}) {
   const readFile = sources.readFile || ((path, encoding) => fs.readFile(path, encoding));
-  const stat = sources.stat || fs.stat;
+  const stat = sources.lstat || sources.stat || fs.lstat;
   const readdir = sources.readdir || fs.readdir;
   const now = sources.now || (() => Date.now());
   const warnings = [];
@@ -71,6 +72,7 @@ export async function startTelemetry({ onSample, env = process.env, sources = {}
   const started = now();
   let stopped = false;
   let running = false;
+  let samplingPending = false;
   let timer = null;
   let inFlight = Promise.resolve();
   const cgroupRoot = env.SPECMARK_CGROUP_ROOT || '/sys/fs/cgroup';
@@ -86,8 +88,9 @@ export async function startTelemetry({ onSample, env = process.env, sources = {}
     if ((stopped && !force) || running) return null;
     running = true;
     try {
-      const [cpuText, memory, peak, ioText, cpuPressure, memoryPressure, ioPressure, netText, rss, storage] = await Promise.all([
+      const [cpuText, memory, peak, ioText, memoryEvents, cpuPressure, memoryPressure, ioPressure, procCpuPressure, procMemoryPressure, procIoPressure, netText, rss, storage] = await Promise.all([
         read(`${cgroupRoot}/cpu.stat`), readNumber(`${cgroupRoot}/memory.current`), readNumber(`${cgroupRoot}/memory.peak`), read(`${cgroupRoot}/io.stat`),
+        read(`${cgroupRoot}/memory.events`), read(`${cgroupRoot}/cpu.pressure`), read(`${cgroupRoot}/memory.pressure`), read(`${cgroupRoot}/io.pressure`),
         read('/proc/pressure/cpu'), read('/proc/pressure/memory'), read('/proc/pressure/io'), read('/proc/net/dev'), readProcStatusRss(), storageFootprint(storagePath, stat, readdir),
       ]);
       const io = { read: null, write: null };
@@ -96,19 +99,25 @@ export async function startTelemetry({ onSample, env = process.env, sources = {}
         if (key === 'rbytes' && Number.isFinite(value)) io.read = (io.read || 0) + value;
         if (key === 'wbytes' && Number.isFinite(value)) io.write = (io.write || 0) + value;
       }
-      const net = parseNet(netText); const pressures = { cpu: parsePressure(cpuPressure), memory: parsePressure(memoryPressure), io: parsePressure(ioPressure) };
+      const net = parseNet(netText);
+      const pressureSource = (cgroup, proc, type) => ({ value: parsePressure(cgroup) || parsePressure(proc), provenance: parsePressure(cgroup) ? `Linux cgroup v2 ${type}.pressure` : `Linux /proc/pressure/${type} fallback` });
+      const pressures = { cpu: pressureSource(cpuPressure, procCpuPressure, 'cpu'), memory: pressureSource(memoryPressure, procMemoryPressure, 'memory'), io: pressureSource(ioPressure, procIoPressure, 'io') };
+      const oomKill = parseCounter(memoryEvents, 'oom_kill');
+      const throttled = parseCounter(cpuText, 'throttled_usec');
       const timestamp = now();
       const sampleValue = {
         phase, at: new Date(timestamp).toISOString(), elapsedMs: timestamp - started,
         cpuTime: metric(parseCounter(cpuText, 'usage_usec'), 'µs', 'Linux cgroup v2 cpu.stat usage_usec'),
+        throttledTime: metric(throttled, 'µs', 'Linux cgroup v2 cpu.stat throttled_usec'),
+        oomKill: metric(oomKill, 'events', 'Linux cgroup v2 memory.events oom_kill'),
         memory: metric(memory ?? rss, 'bytes', memory != null ? 'Linux cgroup v2 memory.current' : '/proc/self/status VmRSS'),
         peakMemory: metric(peak ?? rss, 'bytes', peak != null ? 'Linux cgroup v2 memory.peak' : '/proc/self/status VmRSS fallback'),
         ioRead: metric(io.read, 'bytes', 'Linux cgroup v2 io.stat rbytes'), ioWrite: metric(io.write, 'bytes', 'Linux cgroup v2 io.stat wbytes'),
-        pressureCpuSome: metric(pressures.cpu?.some ?? null, 'µs', 'Linux /proc/pressure/cpu some total'), pressureMemorySome: metric(pressures.memory?.some ?? null, 'µs', 'Linux /proc/pressure/memory some total'), pressureIoSome: metric(pressures.io?.some ?? null, 'µs', 'Linux /proc/pressure/io some total'),
+        pressureCpuSome: metric(pressures.cpu.value?.some ?? null, 'µs', `${pressures.cpu.provenance} some total`), pressureCpuFull: metric(pressures.cpu.value?.full ?? null, 'µs', `${pressures.cpu.provenance} full total`), pressureMemorySome: metric(pressures.memory.value?.some ?? null, 'µs', `${pressures.memory.provenance} some total`), pressureMemoryFull: metric(pressures.memory.value?.full ?? null, 'µs', `${pressures.memory.provenance} full total`), pressureIoSome: metric(pressures.io.value?.some ?? null, 'µs', `${pressures.io.provenance} some total`), pressureIoFull: metric(pressures.io.value?.full ?? null, 'µs', `${pressures.io.provenance} full total`),
         networkRx: metric(net.rx, 'bytes', 'Linux /proc/net/dev aggregate RX'), networkTx: metric(net.tx, 'bytes', 'Linux /proc/net/dev aggregate TX'),
         storage: metric(storage, 'bytes', storagePath ? `filesystem footprint at configured path` : 'unconfigured'),
       };
-      for (const [name, value] of [['cpuTime', sampleValue.cpuTime.value], ['ioRead', sampleValue.ioRead.value], ['ioWrite', sampleValue.ioWrite.value], ['pressureCpuSome', sampleValue.pressureCpuSome.value], ['pressureMemorySome', sampleValue.pressureMemorySome.value], ['pressureIoSome', sampleValue.pressureIoSome.value], ['networkRx', sampleValue.networkRx.value], ['networkTx', sampleValue.networkTx.value]]) {
+      for (const [name, value] of Object.entries(sampleValue).filter(([, value]) => value && typeof value === 'object' && 'unit' in value).map(([name, value]) => [name, value.value])) {
         const previous = previousCounters.get(name);
         if (value != null && previous != null && value < previous) warnings.push(`${name} counter reset observed`);
         if (value != null) previousCounters.set(name, value);
@@ -120,7 +129,12 @@ export async function startTelemetry({ onSample, env = process.env, sources = {}
       return sampleValue;
     } catch { warnings.push('resource sample failed'); return null; } finally { running = false; }
   }
-  const queueSample = (phase = 'interval', force = false) => { inFlight = inFlight.then(() => sample(phase, force)); return inFlight; };
+  const queueSample = (phase = 'interval', force = false) => {
+    if (samplingPending && !force) return inFlight;
+    samplingPending = true;
+    inFlight = inFlight.then(() => sample(phase, force)).finally(() => { samplingPending = false; });
+    return inFlight;
+  };
   await queueSample('start');
   if (configuredInterval) timer = setInterval(queueSample, configuredInterval);
   return {
@@ -129,9 +143,14 @@ export async function startTelemetry({ onSample, env = process.env, sources = {}
       this._stopPromise = (async () => {
       stopped = true; if (timer) clearInterval(timer); await inFlight; await queueSample('stop', true);
       const durationMs = Math.max(0, now() - started);
-      const last = sampleValues.at(-1); const measured = Number.isFinite(storageBytes) && storageBytes >= 0 ? storageBytes : last?.storage?.value ?? null;
+      const lastSample = sampleValues.at(-1); const measured = Number.isFinite(storageBytes) && storageBytes >= 0 ? storageBytes : lastSample?.storage?.value ?? null;
+      const first = sampleValues[0]; const last = sampleValues.at(-1);
+      const delta = (name, unit, provenance) => {
+        const startValue = first?.[name]?.value; const endValue = last?.[name]?.value;
+        return metric(startValue == null || endValue == null || endValue < startValue ? null : endValue - startValue, unit, provenance);
+      };
       const storageCostUsd = configuredStorageRate == null || measured == null ? null : measured / GIB * (durationMs / 3600000) * configuredStorageRate;
-      this._summary = { durationMs, samples: sampleValues, warnings: [...new Set(warnings)], storageBytes: measured, storageCostUsd: metric(storageCostUsd, 'USD', 'configured SPECMARK_STORAGE_USD_GIB_HOUR × measured bytes × duration') };
+      this._summary = { durationMs, samples: sampleValues, warnings: [...new Set(warnings)], storageBytes: measured, storageCostUsd: metric(storageCostUsd, 'USD', 'configured SPECMARK_STORAGE_USD_GIB_HOUR × measured bytes × duration'), counterDeltas: { cpuTime: delta('cpuTime', 'µs', 'end minus start cgroup CPU counter'), throttledTime: delta('throttledTime', 'µs', 'end minus start cgroup throttled counter'), oomKill: delta('oomKill', 'events', 'end minus start cgroup OOM counter'), ioRead: delta('ioRead', 'bytes', 'end minus start cgroup read counter'), ioWrite: delta('ioWrite', 'bytes', 'end minus start cgroup write counter'), pressureCpuSome: delta('pressureCpuSome', 'µs', 'end minus start PSI some counter'), pressureCpuFull: delta('pressureCpuFull', 'µs', 'end minus start PSI full counter'), pressureMemorySome: delta('pressureMemorySome', 'µs', 'end minus start PSI some counter'), pressureMemoryFull: delta('pressureMemoryFull', 'µs', 'end minus start PSI full counter'), pressureIoSome: delta('pressureIoSome', 'µs', 'end minus start PSI some counter'), pressureIoFull: delta('pressureIoFull', 'µs', 'end minus start PSI full counter'), networkRx: delta('networkRx', 'bytes', 'end minus start /proc/net/dev counter'), networkTx: delta('networkTx', 'bytes', 'end minus start /proc/net/dev counter') } };
       return this._summary;
       })();
       return this._stopPromise;

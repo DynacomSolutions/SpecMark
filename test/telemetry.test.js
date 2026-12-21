@@ -57,3 +57,26 @@ test('serialises callback sampling and returns one summary for repeated stop', a
   assert.equal(first.samples.some(sample => sample.phase === 'start'), true);
   assert.equal(first.samples.some(sample => sample.phase === 'stop'), true);
 });
+
+test('reports cgroup OOM, throttling, PSI some/full, and end-to-end deltas', async () => {
+  const root = '/synthetic'; let phase = 0;
+  const readFile = async path => {
+    if (path === `${root}/cpu.stat`) phase += 1;
+    const values = [
+      { cpu: 'usage_usec 10\nthrottled_usec 3\n', events: 'oom_kill 1\n', pressure: 'some avg10=0 total=4\nfull avg10=0 total=2\n' },
+      { cpu: 'usage_usec 20\nthrottled_usec 8\n', events: 'oom_kill 2\n', pressure: 'some avg10=0 total=9\nfull avg10=0 total=5\n' },
+    ][Math.min(phase - 1, 1)];
+    if (path === `${root}/cpu.stat`) return values.cpu;
+    if (path === `${root}/memory.events`) return values.events;
+    if (path.endsWith('.pressure')) return values.pressure;
+    if (path === `${root}/io.stat`) return '8:0 rbytes=1 wbytes=2';
+    if (path.endsWith('memory.current') || path.endsWith('memory.peak')) return '10';
+    throw new Error('missing');
+  };
+  const telemetry = await startTelemetry({ env: { SPECMARK_CGROUP_ROOT: root }, sources: { readFile, now: (() => { let n = 0; return () => n += 10; })() } });
+  const summary = await telemetry.stop();
+  assert.equal(summary.samples.at(-1).oomKill.value, 2);
+  assert.equal(summary.samples.at(-1).pressureCpuFull.value, 5);
+  assert.equal(summary.counterDeltas.cpuTime.value, 10);
+  assert.equal(summary.counterDeltas.oomKill.value, 1);
+});
