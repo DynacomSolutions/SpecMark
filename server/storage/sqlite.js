@@ -1,0 +1,83 @@
+import { closeSync, constants, fstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { prepareEvent, queries, schema } from './schema.js';
+
+const projectRoot = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
+
+function assertOutsideProject(path) {
+  const fromProject = relative(projectRoot, path);
+  if (!isAbsolute(fromProject) && fromProject !== '..' && !fromProject.startsWith(`..${sep}`)) {
+    throw new Error('SPECMARK_DB_PATH must be outside the application directory');
+  }
+}
+
+function storagePath(env) {
+  const stateHome = env.XDG_STATE_HOME || join(homedir(), '.local', 'state');
+  const path = resolve(env.SPECMARK_DB_PATH || join(stateHome, 'specmark', 'runs.sqlite'));
+  assertOutsideProject(path);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const directory = realpathSync(dirname(path));
+  const file = join(directory, basename(path));
+  assertOutsideProject(file);
+
+  // Pre-create the file privately so SQLite WAL files inherit its permissions.
+  const fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1 || (process.platform !== 'win32' && (info.mode & 0o077))) {
+      throw new Error('SPECMARK_DB_PATH must be a private regular file');
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return file;
+}
+
+export function openSQLite(env) {
+  const db = new DatabaseSync(storagePath(env));
+
+  function transaction(begin, work) {
+    db.exec(begin);
+    try {
+      const result = work();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
+    transaction('BEGIN IMMEDIATE', () => db.exec(schema));
+    const sql = Object.fromEntries(Object.entries(queries).map(([name, query]) => [name, db.prepare(query)]));
+    const bind = (...values) => Object.fromEntries(values.map((value, i) => [`$${i + 1}`, value]));
+
+    return {
+      create: (id, createdAt, initialSnapshot, snapshot) => sql.create.run(bind(id, createdAt, initialSnapshot, snapshot)),
+      save: (id, snapshot) => sql.save.run(bind(id, snapshot)).changes,
+      append(id, payload) {
+        return transaction('BEGIN IMMEDIATE', () => {
+          const event = prepareEvent(sql.reserveSequence.get(bind(id)), payload);
+          sql.insertEvent.run(bind(id, event.sequence, event.occurred_at, event.payload));
+          return event;
+        });
+      },
+      get(id) {
+        return transaction('BEGIN', () => {
+          const run = sql.run.get(bind(id));
+          return run && { run, events: sql.events.all(bind(id)) };
+        });
+      },
+      list: () => sql.list.all(),
+      close: () => db.close(),
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}

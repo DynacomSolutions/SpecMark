@@ -1,0 +1,120 @@
+import { redact, redactText } from './storage/redact.js';
+
+function assertObject(value, label) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError(`${label} must be an object`);
+  }
+}
+
+function assertRunId(id) {
+  if (typeof id !== 'string' || !id.trim() || id.includes('\0') || redactText(id) !== id) {
+    throw new TypeError('Run ID must be a non-empty string without credentials');
+  }
+}
+
+function runSnapshots(run) {
+  assertObject(run, 'Run');
+  assertRunId(run.id);
+  const { id, scenario, modelIds, prompt, settings, createdAt, events, ...state } = run;
+  return {
+    configuration: { id, scenario, modelIds, prompt, settings },
+    state,
+  };
+}
+
+function readRun(row) {
+  const { configuration } = runSnapshots(JSON.parse(row.initial_snapshot));
+  return { ...configuration, ...JSON.parse(row.snapshot), createdAt: row.created_at };
+}
+
+function readEvent(runId, row) {
+  return {
+    ...JSON.parse(row.payload),
+    runId,
+    sequence: Number(row.sequence),
+    occurredAt: row.occurred_at,
+  };
+}
+
+export async function createStore(env = process.env) {
+  let backend;
+  if (env.SPECMARK_DATABASE_URL !== undefined) {
+    const { openPostgres } = await import('./storage/postgres.js');
+    backend = await openPostgres(env.SPECMARK_DATABASE_URL);
+  } else {
+    if (env.NODE_ENV === 'production') {
+      throw new Error('SPECMARK_DATABASE_URL is required in production');
+    }
+    const { openSQLite } = await import('./storage/sqlite.js');
+    backend = openSQLite(env);
+  }
+
+  let closing;
+  const pending = new Set();
+
+  async function track(result) {
+    const operation = Promise.resolve(result);
+    pending.add(operation);
+    try {
+      return await operation;
+    } finally {
+      pending.delete(operation);
+    }
+  }
+
+  function assertOpen() {
+    if (closing) throw new Error('Store is closed');
+  }
+
+  return {
+    async create(run) {
+      assertOpen();
+      const { configuration, state } = runSnapshots(run);
+      const createdAt = new Date(run.createdAt ?? Date.now()).toISOString();
+      const safeState = redact(state);
+      const stored = JSON.stringify({ ...redact(configuration), ...safeState, createdAt });
+      await track(backend.create(run.id, createdAt, stored, JSON.stringify(safeState)));
+      return JSON.parse(stored);
+    },
+    async append(runId, event) {
+      assertOpen();
+      assertRunId(runId);
+      assertObject(event, 'Event');
+      if (typeof event.type !== 'string' || !event.type.trim()) {
+        throw new TypeError('Event type must be a non-empty string');
+      }
+      const { sequence, occurredAt, runId: suppliedId, ...payload } = event;
+      const row = await track(backend.append(runId, JSON.stringify(redact(payload))));
+      return readEvent(runId, row);
+    },
+    async save(run) {
+      assertOpen();
+      const { state } = runSnapshots(run);
+      if (!(await track(backend.save(run.id, JSON.stringify(redact(state)))))) {
+        throw new Error('Run does not exist');
+      }
+    },
+    async get(runId) {
+      assertOpen();
+      assertRunId(runId);
+      const record = await track(backend.get(runId));
+      if (!record) return null;
+      return { ...readRun(record.run), events: record.events.map((row) => readEvent(runId, row)) };
+    },
+    async list() {
+      assertOpen();
+      return (await track(backend.list())).map((row) => {
+        const { id, createdAt, status, scenario, modelIds } = readRun(row);
+        return {
+          id, createdAt, status,
+          scenario: { id: scenario?.id, title: scenario?.title, version: scenario?.version },
+          modelIds,
+        };
+      });
+    },
+    async close() {
+      closing ??= Promise.allSettled(pending).then(() => backend.close());
+      await closing;
+    },
+  };
+}
