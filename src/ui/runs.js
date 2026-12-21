@@ -116,6 +116,11 @@ export function runTotals(run) {
   };
 }
 
+export function runSpendText(run) {
+  const totals = runTotals(run);
+  return totals.partialSpend ? costText(totals) : `Spend ${costText(totals)}`;
+}
+
 export function settingsFrom(fields) {
   const settings = {};
   for (const name of ['temperature', 'maxTokens', 'effort', 'deadlineMs', 'timeoutMs', 'maxCostUsd']) {

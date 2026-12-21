@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { costText, runTotals, timeline, wallMs } from '../src/ui/runs.js';
+import { costText, runSpendText, runTotals, timeline, wallMs } from '../src/ui/runs.js';
 import { laneNavigation } from '../src/ui/view.js';
 
 test('transcript cost labels preserve estimates, partial subtotals, zero and unknown', () => {
@@ -12,6 +12,14 @@ test('transcript cost labels preserve estimates, partial subtotals, zero and unk
   assert.equal(totals.knownCostUsd, 0.02);
   assert.equal(totals.partialSpend, true);
   assert.equal(totals.costBasis, 'tariff_estimate');
+});
+
+test('run header labels partial, complete and unknown spend once', () => {
+  const lane = { status: 'completed', metrics: { costUsd: 0.02, costBasis: 'gateway_reported' } };
+  const pending = { status: 'running', metrics: {} };
+  assert.equal(runSpendText({ lanes: [lane, pending] }), 'Known spend subtotal $0.02 · reported');
+  assert.equal(runSpendText({ lanes: [lane] }), 'Spend $0.02 · reported');
+  assert.equal(runSpendText({ lanes: [pending] }), 'Spend Unknown');
 });
 
 test('recorded wall time excludes queue time and mixed bases stay explicit', () => {

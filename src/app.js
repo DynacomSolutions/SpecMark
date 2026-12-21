@@ -1,5 +1,5 @@
 import { scenarios, materializeScenario } from './scenarios.js';
-import { apiClient, costText, duration, isActive, requestBody, runTotals, wallMs } from './ui/runs.js';
+import { apiClient, duration, isActive, requestBody, runSpendText, wallMs } from './ui/runs.js';
 import { browseHistory, changeSettings, recordReview } from './ui/dialogs.js';
 import { answerExample, examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
 import { pendingQuestions, questionEditor, timingText, waitingForRun, waitingIndicator } from './ui/questions.js';
@@ -160,7 +160,7 @@ function render() {
   const timing = run && [
     `Wall ${duration(wallMs(run))}`,
     timingText({ activeMs: run.activeMs, humanWaitMs: run.humanWaitMs }),
-    `Spend ${costText(runTotals(run))}`,
+    runSpendText(run),
   ].filter(Boolean).join(' · ');
   byId('runTiming').textContent = timing ?? '';
   byId('runTiming').hidden = !timing;
