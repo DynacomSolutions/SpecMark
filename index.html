@@ -127,12 +127,12 @@
             <span id="runTiming" class="subtle" hidden></span>
             <button type="button" id="waitingQuestions" aria-controls="lanes" hidden></button>
             <button type="button" id="runCancel" hidden>Cancel run</button>
+            <details id="runPromptDetails"><summary><svg class="icon" aria-hidden="true"><use href="#icon-message"/></svg>Shared prompt<svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><p id="runPrompt" tabindex="0"></p></details>
             <div id="navigation" hidden>
               <button id="previous" aria-label="Previous model" title="Previous model"><svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg></button>
               <button id="next" aria-label="Next model" title="Next model"><svg class="icon" aria-hidden="true"><use href="#icon-next"/></svg></button>
             </div>
           </div>
-          <details id="runPromptDetails"><summary><svg class="icon" aria-hidden="true"><use href="#icon-message"/></svg>Shared prompt<svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><p id="runPrompt" tabindex="0"></p></details>
         </div>
         <div class="lanes" id="lanes" role="region" aria-label="Model transcripts" tabindex="0"></div>
         <section class="benchmark" id="benchmark" aria-label="Benchmark results" hidden></section>
