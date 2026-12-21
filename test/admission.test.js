@@ -262,6 +262,90 @@ test('emergency drain waits for pending admissions to enter the job set', option
   assert.equal((await old.store.get(id)).status, 'completed');
 });
 
+test('recovers a committed completion after a lost reply without a second terminal event', options, async t => {
+  const { worker } = await fixture(t);
+  const archives = [];
+  const old = await worker('old', { archiveRun: async run => archives.push(run.status) });
+  const reader = await worker('reader');
+  await old.policy('open');
+  const transition = old.store.transition;
+  const attempts = [];
+  old.store.transition = async (id, event, derive) => {
+    attempts.push(event.type);
+    const saved = await transition(id, event, derive);
+    if (event.type === 'run.completed') throw new Error('Response lost after commit.');
+    return saved;
+  };
+  const { id } = await old.runner.create(input);
+  await old.policy('closed', 'r2');
+  await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+  const saved = await reader.store.get(id);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.finishedAt, saved.events.find(event => event.type === 'run.completed').occurredAt);
+  assert.deepEqual(saved.events.filter(event => event.type.startsWith('run.')).map(event => event.type),
+    ['run.queued', 'run.started', 'run.completed']);
+  assert.equal(attempts.includes('run.failed'), false);
+  assert.equal(old.runner.metrics().runs.completed, 1);
+  assert.equal(old.runner.metrics().runs.failed, 0);
+  assert.deepEqual(archives, ['completed']);
+  assert.equal(retirement(old).ready, false);
+  assert.match(await old.scrape(), /specmark_release_retirement_ready\{[^}]+\} 0/);
+});
+
+test('a rolled-back terminal transition can record one failure and keeps retirement fenced', options, async t => {
+  const { worker } = await fixture(t);
+  const old = await worker('old');
+  const reader = await worker('reader');
+  await old.policy('open');
+  const transition = old.store.transition;
+  old.store.transition = async (id, event, derive) => {
+    if (event.type === 'run.completed') throw new Error('Write rejected before commit.');
+    return transition(id, event, derive);
+  };
+  const { id } = await old.runner.create(input);
+  await old.policy('closed', 'r2');
+  await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+  const saved = await reader.store.get(id);
+  assert.equal(saved.status, 'failed');
+  assert.deepEqual(saved.events.filter(event => event.type.startsWith('run.')).map(event => event.type),
+    ['run.queued', 'run.started', 'run.failed']);
+  assert.equal(retirement(old).ready, false);
+});
+
+for (const problem of ['unavailable', 'inconsistent']) {
+  test('holds retirement and skips archival when recovery evidence is ' + problem, options, async t => {
+    const { worker } = await fixture(t);
+    const archives = [];
+    const old = await worker('old', { archiveRun: async run => archives.push(run.status) });
+    const reader = await worker('reader');
+    await old.policy('open');
+    const { transition, get } = old.store;
+    const attempts = [];
+    old.store.transition = async (id, event, derive) => {
+      attempts.push(event.type);
+      const saved = await transition(id, event, derive);
+      if (event.type === 'run.completed') {
+        old.store.get = async id => {
+          if (problem === 'unavailable') throw new Error('Storage unavailable');
+          const durable = await get(id);
+          return { ...durable, finishedAt: null };
+        };
+        throw new Error('Lost response');
+      }
+      return saved;
+    };
+    const { id } = await old.runner.create(input);
+    await old.policy('closed', 'r2');
+    await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+    assert.equal((await reader.store.get(id)).status, 'completed');
+    assert.equal(attempts.includes('run.failed'), false);
+    assert.deepEqual(archives, []);
+    assert.equal(old.runner.metrics().runs.completed, 0);
+    assert.equal(old.runner.metrics().runs.failed, 0);
+    assert.equal(retirement(old).ready, false);
+  });
+}
+
 for (const stage of ['create', 'terminal', 'archive']) {
   test('an unconfirmed ' + stage + ' write holds retirement', options, async t => {
     const { worker } = await fixture(t);

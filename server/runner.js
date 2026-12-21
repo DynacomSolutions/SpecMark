@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createAdmissionPolicy } from './admission.js';
+import { terminalRunEvent } from './store.js';
 import { endsWithProtectedName, redact, redactText } from './storage/redact.js';
 
 export class RequestError extends Error {
@@ -727,6 +728,34 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     });
   }
 
+  async function recoverRun(job) {
+    // A transaction can commit before the client loses its acknowledgement.
+    // Keep the process fenced even if another read can recover the outcome.
+    if (job.writeFailed) settlementUncertain = true;
+    const saved = await store.get(job.run.id);
+    if (!saved) throw new Error('Missing run during recovery');
+    const outcomes = saved.events.filter(event => terminalRunEvent(event.type));
+    if (outcomes.length || terminal.has(saved.status)) {
+      if (outcomes.length !== 1 || outcomes[0].type !== 'run.' + saved.status
+        || outcomes[0].occurredAt !== saved.finishedAt) {
+        throw new Error('Inconsistent terminal snapshot and journal');
+      }
+      job.run.status = saved.status;
+      job.run.finishedAt = saved.finishedAt;
+      job.run.lanes = saved.lanes;
+      return;
+    }
+    // Only the owner can write snapshots. The store also checks the latest
+    // snapshot under its write lock in case the original commit is still in flight.
+    await record(job, { type: 'run.failed' }, (event, target) => {
+      target.status = 'failed';
+      target.finishedAt = event.occurredAt;
+      for (const lane of target.lanes) {
+        if (!terminal.has(lane.status)) lane.status = 'failed';
+      }
+    });
+  }
+
   async function create(input) {
     requireAdmission();
     if (!config.configured) throw new RequestError(503, 'The model gateway is not configured.');
@@ -771,20 +800,11 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       syncCommands(job).catch(() => {});
     }, commandPollMs);
     poll.unref();
-    job.done = execute(job).catch(async () => {
-      // Do not repeat a model request after an ambiguous storage failure.
-      await record(job, { type: 'run.failed' }, (event, target) => {
-        target.status = 'failed';
-        target.finishedAt = event.occurredAt;
-        for (const lane of target.lanes) {
-          if (!terminal.has(lane.status)) lane.status = 'failed';
-        }
-      });
-    }).catch(() => {
+    job.done = execute(job).catch(() => recoverRun(job)).catch(() => {
       settlementUncertain = true;
-      console.error('Unable to persist a failed run.');
+      console.error('Unable to confirm the final run state.');
     }).then(async () => {
-      if (!archiveRun) return;
+      if (!archiveRun || !terminal.has(run.status)) return;
       try {
         await publishArchive(run.id);
       } catch {

@@ -259,6 +259,23 @@ test('commits redacted initial events in order and continues their sequence from
   assert.deepEqual((await writer.get(run.id)).events, [...events, started]);
 });
 
+test('rejects a competing terminal transition after a stale recovery read without consuming a sequence', async t => {
+  const files = await fixture(t);
+  const first = await files.open();
+  const second = await files.open();
+  const original = sampleRun();
+  await first.create(original);
+  const stale = await second.get(original.id);
+  await first.transition(original.id, { type: 'run.completed' }, event =>
+    ({ ...original, status: 'completed', finishedAt: event.occurredAt }));
+  await assert.rejects(second.transition(original.id, { type: 'run.failed' }, () =>
+    ({ ...stale, status: 'failed' })), /already settled/);
+  assert.equal((await first.append(original.id, { type: 'archive.published' })).sequence, 2);
+  const saved = await second.get(original.id);
+  assert.equal(saved.status, 'completed');
+  assert.deepEqual(saved.events.map(event => event.type), ['run.completed', 'archive.published']);
+});
+
 test('rolls back an inserted transition and its sequence when the snapshot write fails', async (t) => {
   const files = await fixture(t);
   const store = await files.open();

@@ -111,6 +111,28 @@ test('PostgreSQL commits and rolls back transitions on the client that reserved 
   }
 });
 
+test('PostgreSQL checks the locked snapshot before a competing terminal write', async t => {
+  const calls = [];
+  const client = {
+    async query(query) {
+      calls.push(query);
+      if (query === queries.reserveTerminal) {
+        return { rows: [{ last_sequence: '9', snapshot: JSON.stringify({ status: 'completed' }) }] };
+      }
+      return { rowCount: 1 };
+    },
+    release() { calls.push('release'); },
+  };
+  t.mock.method(pg.Pool.prototype, 'connect', async () => client);
+  t.mock.method(pg.Pool.prototype, 'end', async () => {});
+  const store = await createStore({ SPECMARK_DATABASE_URL: 'postgresql://fixture.invalid/specmark' });
+  t.after(() => store.close());
+  calls.length = 0;
+  await assert.rejects(store.transition('run-1', { type: 'run.failed' }, () => assert.fail('Already settled')),
+    /already settled/);
+  assert.deepEqual(calls, ['BEGIN', queries.reserveTerminal, 'ROLLBACK', 'release']);
+});
+
 test('production PostgreSQL rejects unsafe or invalid connection settings', async (t) => {
   const dir = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'specmark-postgres-'));
   t.after(() => rm(dir, { recursive: true }));

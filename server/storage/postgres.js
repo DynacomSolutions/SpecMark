@@ -88,8 +88,8 @@ export async function openPostgres(connectionString, { production = false } = {}
     throw error;
   }
 
-  async function insertEvent(client, id, payload) {
-    const { rows: [row] } = await client.query(queries.reserveSequence, [id]);
+  async function insertEvent(client, id, payload, terminal) {
+    const { rows: [row] } = await client.query(terminal ? queries.reserveTerminal : queries.reserveSequence, [id]);
     const event = prepareEvent(row, payload);
     await client.query(queries.insertEvent, [id, event.sequence, event.occurred_at, event.payload]);
     return event;
@@ -105,9 +105,9 @@ export async function openPostgres(connectionString, { production = false } = {}
       });
     },
     save: async (id, snapshot) => (await pool.query(queries.save, [id, snapshot])).rowCount,
-    append(id, payload, snapshotForEvent) {
+    append(id, payload, snapshotForEvent, terminal) {
       return transaction('BEGIN', async (client) => {
-        const event = await insertEvent(client, id, payload);
+        const event = await insertEvent(client, id, payload, terminal);
         if (snapshotForEvent) {
           const result = await client.query(queries.save, [id, snapshotForEvent(event)]);
           if (result.rowCount !== 1) throw new Error('Run does not exist');

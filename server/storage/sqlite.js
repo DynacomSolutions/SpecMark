@@ -57,8 +57,9 @@ export function openSQLite(env) {
     const sql = Object.fromEntries(Object.entries(queries).map(([name, query]) => [name, db.prepare(query)]));
     const bind = (...values) => Object.fromEntries(values.map((value, i) => [`$${i + 1}`, value]));
 
-    function insertEvent(id, payload) {
-      const event = prepareEvent(sql.reserveSequence.get(bind(id)), payload);
+    function insertEvent(id, payload, terminal) {
+      const reservation = terminal ? sql.reserveTerminal : sql.reserveSequence;
+      const event = prepareEvent(reservation.get(bind(id)), payload);
       sql.insertEvent.run(bind(id, event.sequence, event.occurred_at, event.payload));
       return event;
     }
@@ -71,9 +72,9 @@ export function openSQLite(env) {
         });
       },
       save: (id, snapshot) => sql.save.run(bind(id, snapshot)).changes,
-      append(id, payload, snapshotForEvent) {
+      append(id, payload, snapshotForEvent, terminal) {
         return transaction('BEGIN IMMEDIATE', () => {
-          const event = insertEvent(id, payload);
+          const event = insertEvent(id, payload, terminal);
           if (snapshotForEvent && sql.save.run(bind(id, snapshotForEvent(event))).changes !== 1) {
             throw new Error('Run does not exist');
           }

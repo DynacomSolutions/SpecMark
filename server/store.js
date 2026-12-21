@@ -1,5 +1,7 @@
 import { redact, redactText } from './storage/redact.js';
 
+export const terminalRunEvent = type => /^run\.(?:completed|partial|failed|cancelled)$/.test(type);
+
 function assertObject(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError(`${label} must be an object`);
@@ -123,7 +125,7 @@ export async function createStore(env = process.env) {
         const { configuration, state } = runSnapshots(run);
         if (configuration.id !== runId) throw new Error('Run IDs must match');
         return JSON.stringify(redact(state));
-      }));
+      }, terminalRunEvent(event.type)));
       return readEvent(runId, row);
     },
     async get(runId) {

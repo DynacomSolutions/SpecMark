@@ -29,6 +29,8 @@ On the private metrics listener, `specmark_release_retirement_ready{release_id,r
 
 A confirmed archive failure is a durable outcome that permits retirement. An unconfirmed admission, terminal state or archive outcome holds retirement. Inspect the shared journal before manually retiring a worker in this state.
 
+If a worker loses the reply to a final write, it reads the snapshot and journal together. It accepts one matching outcome and finish time. It records a failure only if the run is still open under the database lock. Missing or inconsistent evidence stops automatic archival. The worker does not repeat inference. A lost write acknowledgement keeps that process fenced from automatic retirement, even after recovery.
+
 Record the original pod UID and process ID when monitoring each worker. Require a fresh `1` that matches both identities, the old release ID and its current closed revision. A missing sample, failed settlement or replacement process holds retirement.
 
 For rollback, reopen the preceding release with a new revision. Confirm that its process observed the update before changing the route back.
