@@ -81,6 +81,26 @@ Set `efforts` to list the accepted effort settings. Use `effortMap` to translate
 
 The catalogue advertises the union of named effort choices across the route's steps. A step that cannot apply the shared effort uses its configured default if available. Legacy direct Chat Completions models accept a supplied effort without a list. Set `allowEffort` to true to allow direct pass-through on other models without a list or map. These direct models omit `efforts` from the catalogue. An empty array means the model or route has no named choices.
 
+## Clarification protocol v1
+
+Pass `questionMode: 'ask'` or `questionMode: 'auto'` to `gateway.run`. Omit the option to use the original request and streaming protocol.
+
+Each provider prompt includes the versioned mode instructions. Both modes tell models to resolve ordinary ambiguities with reasonable assumptions and follow the requested answer format. They permit assumption notes where the answer schema allows them. The instructions prohibit approval requests, credential requests and external actions.
+
+In ask mode, a model can use this response when an essential detail requires clarification.
+
+```json
+{"specmark_question":1,"text":"Which region should the plan cover?"}
+```
+
+The envelope uses the exact prefix `{"specmark_question":1,` and a non-empty JSON string in the `text` field. The parser permits JSON whitespace outside the object and between tokens after the prefix. Extra keys, fences and prose disqualify the envelope. Ordinary question marks are part of the answer. Streaming holds potential envelope fragments and emits ordinary text as soon as the gateway can rule out a question.
+
+Supply `onQuestion({ text, modelId, step }) => Promise<string>` in ask mode to receive the redacted question. The step number starts at one. When the callback returns its answer, the gateway redacts it and resumes the same model and step. The continuation includes the original task, route draft when present and the clarification exchange. Later route steps also receive earlier answers. The wait pauses the route deadline and step timeout and adds no score latency. The run's abort signal ends the gateway wait. The caller owns the question and answer journal.
+
+Auto mode instructs every step to proceed independently. If a model still sends an envelope, the gateway emits `question.auto_resolved` with its safe text, model ID, step and attempt. The next request directs the same model to resolve the issue itself and complete the task. Another envelope stops the step with `QUESTION_STALLED`. Auto mode uses no answer callback.
+
+The gateway stops repeated questions and checks the remaining time and spend before asking or continuing. A step with a route deadline or step timeout can ask further distinct questions within its active-time budget. When neither time limit applies, the continuation directs the model to finish with the supplied clarification. A further question returns `QUESTION_STALLED`. A missing callback, unavailable answer or blank answer yields `QUESTION_UNAVAILABLE`.
+
 ## Usage and spend
 
 `inputTokens` includes the input buckets, and `outputTokens` includes reported reasoning tokens. The gateway also records `uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens` and `reasoningTokens`. Missing counts and time to first streamed answer token appear as null. Cache counts in Chat Completions, Responses and Gemini are part of the prompt total. The gateway adds the separate Messages cache counts and Gemini tool-use prompt tokens to their input totals. Gemini candidates and thoughts contribute to the output total.
@@ -93,11 +113,13 @@ Use `inputUsdPerMillion` for uncached input, `cacheReadUsdPerMillion` for cache 
 
 `metrics.models` contains completed steps. On failure, `error.metrics.failedStep` contains the failed attempt if a request began. Use the step's `id` for the selected catalogue model. `requestedModel` and `forwardedModel` record the wire request. `responseModel` is nullable and comes from the provider body when supplied. `modelSource` records `response_body`, `stream_start` or `missing`. Metrics include `appliedEffort` and `effectiveSettings` for the options the gateway resolved at each step.
 
+When clarification is enabled, `metrics.attempts` lists actual requests in chronological order. Entries contain model identity, step, attempt and the outcome `question`, `completed` or `failed`, with usage and available failure metadata. Each completed-step total includes its question attempts. Route totals include every attempt, including charges before cancellation or a later failure. The gateway emits one `agent.started` event for the step and one `agent.completed` event when it has an answer. Question envelopes produce no answer deltas.
+
 Supply `timeoutMs` for a per-step limit, or set it on a direct model. The shorter model or run limit applies. `deadlineMs` covers the whole lane and reduces the time available to each step. The gateway has no default timeout. A caller abort remains a cancellation. A configured timeout sets `failureKind: "timeout"` and `timeoutScope` to `step` or `route`.
 
-`maxCostUsd` checks known spend after each request. The gateway stops before the next step once spend reaches the cap. It reports a budget failure if measured spend exceeds the cap. A request can already have incurred charges before usage becomes available, and some charges may be unknown. This cap cannot guarantee a provider billing limit.
+`maxCostUsd` checks known spend after each request. The gateway stops before another request once spend reaches the cap. It reports a budget failure if measured spend exceeds the cap. A request can already have incurred charges before usage becomes available, and some charges may be unknown. This cap cannot guarantee a provider billing limit.
 
-Gateway errors include `failureKind` and `retryable`. HTTP failures also include a numeric `status` and nullable `retryAfterMs`. A rate limit is `rate_limited`. The gateway never retries a request automatically. Callers can use the metadata when deciding whether a new attempt fits the remaining budget.
+Gateway errors include `failureKind` and `retryable`. HTTP failures also include a numeric `status` and nullable `retryAfterMs`. A rate limit is `rate_limited`. The gateway returns request failures to the caller, which can use the metadata to decide whether a new attempt fits the remaining budget.
 
 The adapter emits answer text, explicit public summaries and tool names with call IDs when available. It discards private reasoning, tool arguments, provider error bodies and request identifiers. The gateway redacts all configured key values, including inactive aliases, before it emits text or metadata. It rejects redirects before a second request can send credentials.
 

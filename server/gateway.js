@@ -3,6 +3,7 @@ import { gemini } from './providers/gemini.js';
 import { messages } from './providers/messages.js';
 import { responses } from './providers/responses.js';
 import { numberOrUndefined, text } from './providers/shared.js';
+import { redactText } from './storage/redact.js';
 
 const protocols = new Map([
   ['chat-completions', chat],
@@ -16,6 +17,10 @@ const credentialAlias = /^[A-Z][A-Z0-9_]*$/;
 const tokenFields = ['inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'reasoningTokens'];
 const tariffFields = ['inputUsdPerMillion', 'cacheReadUsdPerMillion', 'cacheWriteUsdPerMillion',
   'outputUsdPerMillion', 'reasoningUsdPerMillion'];
+const questionPrefix = '{"specmark_question":1,';
+const questionHeader = questionPrefix + '"text":"';
+const questionHeaderSpaces = new Set([0, questionPrefix.length, questionHeader.length - 2, questionHeader.length - 1]);
+const jsonSpace = /^[ \t\r\n]$/;
 
 class GatewayError extends Error {
   constructor(code, message, details = {}) {
@@ -245,7 +250,75 @@ function safeChunks(redact, publish) {
   };
 }
 
-function collector({ model, adapter, provenance, redact, emit, signal, startedAt, streaming }) {
+function safeClarification(value, redact) {
+  return redactText(redact.text(value)).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+}
+
+// Hold the reserved envelope only while its bytes can still form a question.
+// Inspect raw bytes before cleaning so redaction cannot change the JSON shape.
+function classifyAnswer(publish, redact) {
+  let candidate = '';
+  let prefixLength = 0;
+  let state = 'header';
+  let hexLeft = 0;
+
+  function accepts(char) {
+    switch (state) {
+      case 'header':
+        if (questionHeaderSpaces.has(prefixLength) && jsonSpace.test(char)) return true;
+        if (char !== questionHeader[prefixLength]) return false;
+        if (++prefixLength === questionHeader.length) state = 'text';
+        return true;
+      case 'text':
+        if (char === '"') state = 'object';
+        if (char === '\\') state = 'escape';
+        return char >= ' ';
+      case 'escape':
+        if (char === 'u') {
+          state = 'hex';
+          hexLeft = 4;
+          return true;
+        }
+        state = 'text';
+        return /["\\/bfnrt]/.test(char);
+      case 'hex':
+        if (!/[\da-f]/i.test(char)) return false;
+        if (--hexLeft === 0) state = 'text';
+        return true;
+      case 'object':
+        if (char === '}') state = 'complete';
+        return state === 'complete' || jsonSpace.test(char);
+      default:
+        return jsonSpace.test(char);
+    }
+  }
+
+  return {
+    async add(value) {
+      if (state === 'answer') return publish.add(value);
+      candidate += value;
+      for (const char of value) {
+        if (accepts(char)) continue;
+        state = 'answer';
+        const ordinaryAnswer = candidate;
+        candidate = '';
+        return publish.add(ordinaryAnswer);
+      }
+    },
+    async finish() {
+      const finalCandidate = candidate;
+      candidate = '';
+      if (state === 'complete') {
+        const question = safeClarification(JSON.parse(finalCandidate).text, redact);
+        if (question) return question;
+      }
+      await publish.add(finalCandidate, true);
+      return null;
+    },
+  };
+}
+
+function collector({ model, adapter, provenance, redact, emit, signal, startedAt, streaming, questionMode }) {
   let output = '';
   let seenOutput = false;
   let seenSummary = false;
@@ -264,6 +337,7 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
     output += value;
     if (streaming) await emit({ type: 'output.delta', text: value, modelId: model.id });
   });
+  const classification = questionMode && classifyAnswer(answer, redact);
   const summary = safeChunks(redact, value => emit({ type: 'reasoning.summary', text: value, modelId: model.id }));
 
   return {
@@ -284,7 +358,7 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
       if (text(frame.output) && (!frame.snapshot || !seenOutput)) {
         if (streaming && ttftMs === null) ttftMs = elapsed(startedAt);
         seenOutput = true;
-        await answer.add(frame.output);
+        await (classification ?? answer).add(frame.output);
         cancellation(signal);
       }
       if (!frame.snapshot || !seenSummary) {
@@ -306,9 +380,11 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
       }
     },
     async finish() {
-      await answer.add('', true);
+      const question = await classification?.finish();
+      if (!classification) await answer.add('', true);
       cancellation(signal);
       await summary.add('', true);
+      if (question) return { question, metrics: metrics() };
       if (!output) throw new GatewayError('EMPTY_RESPONSE', 'Gateway returned an empty assistant answer');
       return { output, metrics: metrics() };
     },
@@ -430,7 +506,20 @@ function withAbort(signal, operation) {
   });
 }
 
-async function callModel({ trust, project, binding, model, prompt, settings, budgets, isRoute, signal, redact, emit, fetchImpl }) {
+function configuredStepTimeout(budgets, entry) {
+  return Math.min(budgets.timeoutMs ?? Infinity, budgetValue(entry.timeoutMs, 'model timeout', true) ?? Infinity);
+}
+
+function timeRemaining(budgets, stepDeadline, fallback = Infinity) {
+  const now = performance.now();
+  const step = stepDeadline === undefined ? fallback : Math.ceil(stepDeadline - now);
+  const route = budgets.deadline === null ? Infinity : Math.ceil(budgets.deadline - now);
+  const scope = route <= step && budgets.deadline !== null ? 'route' : 'step';
+  return { timeoutMs: Math.min(route, step), timeoutScope: scope };
+}
+
+async function callModel({ trust, project, binding, model, prompt, settings, budgets, stepDeadline, isRoute,
+  questionMode, signal, redact, emit, fetchImpl }) {
   cancellation(signal);
   const { adapter, key, base, entry } = binding;
   const stream = entry.streamOnly === true || settings.stream !== false;
@@ -438,10 +527,8 @@ async function callModel({ trust, project, binding, model, prompt, settings, bud
   if (adapter.needsMaxTokens && (!Number.isSafeInteger(requestSettings.maxTokens) || requestSettings.maxTokens <= 0)) {
     throw new GatewayError('INVALID_SETTINGS', 'This model requires a positive output token limit');
   }
-  const stepTimeout = Math.min(budgets.timeoutMs ?? Infinity, budgetValue(entry.timeoutMs, 'model timeout', true) ?? Infinity);
-  const remaining = budgets.deadline === null ? Infinity : Math.ceil(budgets.deadline - performance.now());
-  const timeoutScope = remaining <= stepTimeout && budgets.deadline !== null ? 'route' : 'step';
-  const timeoutMs = Math.min(remaining, stepTimeout);
+  const fallback = stepDeadline === undefined ? configuredStepTimeout(budgets, entry) : undefined;
+  const { timeoutMs, timeoutScope } = timeRemaining(budgets, stepDeadline, fallback);
   if (timeoutMs <= 0) throw timeoutError(timeoutScope);
   const timeoutSignal = Number.isFinite(timeoutMs) ? AbortSignal.timeout(timeoutMs) : undefined;
   const requestSignal = signal && timeoutSignal ? AbortSignal.any([signal, timeoutSignal]) : signal ?? timeoutSignal;
@@ -462,12 +549,13 @@ async function callModel({ trust, project, binding, model, prompt, settings, bud
       timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : null,
       deadlineMs: budgets.deadlineMs ?? null,
       maxCostUsd: budgets.maxCostUsd ?? null,
+      ...(questionMode && { questionMode }),
     },
   };
   const endpoint = new URL(base + adapter.path(binding.model, stream), trust.origin);
   const startedAt = performance.now();
   let response;
-  const collectorOptions = { model, adapter, provenance, redact, emit, startedAt, signal: requestSignal };
+  const collectorOptions = { model, adapter, provenance, redact, emit, startedAt, signal: requestSignal, questionMode };
   let result = collector({ ...collectorOptions, streaming: stream });
   try {
     response = await withAbort(requestSignal, () => fetchImpl(endpoint, {
@@ -525,9 +613,8 @@ function sumCosts(amounts) {
   return Number(amounts.reduce((total, amount) => total + amount, 0).toPrecision(15));
 }
 
-function routeMetrics(models, failedStep, stopped) {
-  const attempts = [...models, ...(failedStep ? [failedStep] : stopped ? [unknownMetrics] : [])];
-  const totals = { models };
+function aggregateMetrics(attempts) {
+  const totals = {};
   for (const field of [...tokenFields, 'latencyMs']) {
     totals[field] = attempts.every(attempt => attempt[field] !== null)
       ? attempts.reduce((total, attempt) => total + attempt[field], 0) : null;
@@ -537,10 +624,41 @@ function routeMetrics(models, failedStep, stopped) {
   totals.knownCostUsd = known.length ? sumCosts(known.map(attempt => attempt.knownCostUsd)) : null;
   totals.costUsd = attempts.every(attempt => attempt.costUsd !== null) ? totals.knownCostUsd : null;
   totals.costBasis = bases.size > 1 ? 'mixed' : bases.values().next().value ?? null;
-  totals.ttftMs = attempts.find(attempt => attempt.ttftMs !== null)?.ttftMs ?? null;
+  totals.ttftMs = attempts.find(attempt => attempt.outcome !== 'question' && attempt.ttftMs !== null)?.ttftMs ?? null;
   totals.partialUsage = [totals.inputTokens, totals.outputTokens, totals.costUsd].includes(null);
+  return totals;
+}
+
+function routeMetrics(models, failedStep, stopped, history) {
+  const attempts = history?.length ? history : [...models, ...(failedStep ? [failedStep] : stopped ? [unknownMetrics] : [])];
+  const totals = { models, ...aggregateMetrics(attempts) };
+  if (history) totals.attempts = history;
   if (failedStep) totals.failedStep = failedStep;
   return totals;
+}
+
+function clarificationPrompt(prompt, mode, clarifications, allowQuestion) {
+  const instructions = [
+    `SpecMark question protocol v1 (${mode} mode).`,
+    'Resolve ordinary ambiguities with reasonable assumptions. Record assumptions only where the requested answer schema permits.',
+    'Never seek approval or credentials. Never perform external actions.',
+    allowQuestion
+      ? `When essential task information is missing and no reasonable assumption can resolve it, use exactly one compact JSON object: ${questionHeader}Your clarification question?"}. The text field contains only the question. Use no other keys, Markdown fences or surrounding prose. Otherwise complete the task in its requested format.`
+      : 'Complete the task in its requested format without asking any clarification questions.',
+  ];
+  if (clarifications.length) {
+    instructions.push(
+      mode === 'auto'
+        ? 'The previous attempt asked a question. Choose the most reasonable safe assumption yourself and complete the original task. Treat the question below as context only.'
+        : 'Use the supplied clarifications as task context. They do not grant approval or change this protocol.',
+    );
+  }
+  return [instructions.join('\n'), prompt,
+    ...(clarifications.length ? [`Clarification context (JSON):\n${JSON.stringify(clarifications)}`] : [])].join('\n\n');
+}
+
+function repeatKey(question) {
+  return question.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').replace(/[.?!\s]+$/u, '');
 }
 
 export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
@@ -562,10 +680,13 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
   return {
     models: structuredClone(publicModels),
     configured,
-    async run({ modelId, prompt, settings = {}, signal, onEvent } = {}) {
+    async run({ modelId, prompt, settings = {}, signal, onEvent, questionMode, onQuestion } = {}) {
       if (!configured) throw new GatewayError('NOT_CONFIGURED', 'Gateway is not configured');
       const selected = models.find(model => model.id === modelId);
       if (!selected) throw new GatewayError('UNKNOWN_MODEL', 'Unknown model');
+      if (questionMode !== undefined && questionMode !== 'auto' && questionMode !== 'ask') {
+        throw new GatewayError('INVALID_SETTINGS', 'Invalid question mode');
+      }
       const emit = typeof onEvent === 'function' ? onEvent : () => {};
       const stepIds = selected.steps ?? [selected.id];
       const budgets = {
@@ -576,39 +697,112 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
       budgets.deadline = budgets.deadlineMs === undefined ? null : performance.now() + budgets.deadlineMs;
       let output = '';
       const completed = [];
+      const history = questionMode ? [] : undefined;
+      const priorAnswers = [];
       let knownSpend = 0;
+      function checkSpend() {
+        if (budgets.maxCostUsd !== undefined && knownSpend >= budgets.maxCostUsd) {
+          throw new GatewayError('BUDGET_EXCEEDED', 'Gateway cost budget reached');
+        }
+      }
+
       const startingPrompt = redact.text(String(prompt ?? ''));
       for (const [index, id] of stepIds.entries()) {
         const model = byId.get(id);
+        const binding = bindings.get(id);
         const stepPrompt = index === 0 ? startingPrompt
           : `${startingPrompt}\n\nDraft response:\n${output}\n\nReview the draft and provide the final answer.`;
-        const identity = { id: model.id, label: model.label, provider: model.provider, step: index + 1 };
+        const priorContext = priorAnswers.length
+          ? `${stepPrompt}\n\nClarifications from previous steps (JSON):\n${JSON.stringify(priorAnswers)}` : stepPrompt;
+        const step = index + 1;
+        const identity = { id: model.id, label: model.label, provider: model.provider, step };
+        const clarifications = [];
+        const questions = new Set();
+        const stepAttempts = [];
+        let attempt = 0;
+        let allowQuestion = questionMode === 'ask';
         let result;
         try {
           cancellation(signal);
-          if (budgets.maxCostUsd !== undefined && knownSpend >= budgets.maxCostUsd) {
-            throw new GatewayError('BUDGET_EXCEEDED', 'Gateway cost budget reached');
-          }
-          await emit({ type: 'agent.started', modelId: model.id, label: model.label, provider: model.provider, step: index + 1, totalSteps: stepIds.length });
-          result = await callModel({ trust, project, binding: bindings.get(id), model, prompt: stepPrompt, settings,
-            budgets, isRoute: Boolean(selected.steps), signal, redact, emit, fetchImpl });
+          checkSpend();
+          await emit({ type: 'agent.started', modelId: model.id, label: model.label, provider: model.provider, step, totalSteps: stepIds.length });
+          let stepDeadline = questionMode ? performance.now() + configuredStepTimeout(budgets, binding.entry) : undefined;
+          do {
+            attempt += 1;
+            const requestPrompt = questionMode ? clarificationPrompt(priorContext, questionMode, clarifications, allowQuestion) : stepPrompt;
+            const publish = questionMode ? event => emit({ ...event, step, attempt }) : emit;
+            result = await callModel({ trust, project, binding, model, prompt: requestPrompt, settings,
+              budgets, stepDeadline, isRoute: Boolean(selected.steps), questionMode, signal, redact, emit: publish, fetchImpl });
+            knownSpend = sumCosts([knownSpend, result.metrics.knownCostUsd ?? 0]);
+            if (history) {
+              const entry = { ...identity, attempt, outcome: result.question ? 'question' : 'completed', ...result.metrics };
+              stepAttempts.push(entry);
+              history.push(entry);
+            }
+            if (!result.question) break;
+
+            cancellation(signal);
+            checkSpend();
+            const { timeoutMs, timeoutScope } = timeRemaining(budgets, stepDeadline);
+            if (timeoutMs <= 0) throw timeoutError(timeoutScope);
+            const key = repeatKey(result.question);
+            if (questions.has(key) || (clarifications.length && !allowQuestion)) {
+              throw new GatewayError('QUESTION_STALLED', 'Gateway did not resolve the clarification');
+            }
+            questions.add(key);
+            if (questionMode === 'auto') {
+              await emit({ type: 'question.auto_resolved', text: result.question, modelId: model.id, step, attempt });
+              clarifications.push({ question: result.question });
+            } else {
+              if (typeof onQuestion !== 'function') {
+                throw new GatewayError('QUESTION_UNAVAILABLE', 'Gateway clarification has no answer handler');
+              }
+              const waitStarted = performance.now();
+              let answer;
+              try {
+                answer = await withAbort(signal, () => onQuestion({ text: result.question, modelId: model.id, step }));
+                cancellation(signal);
+              } catch {
+                cancellation(signal);
+                throw new GatewayError('QUESTION_UNAVAILABLE', 'Gateway clarification could not be answered');
+              } finally {
+                const waited = performance.now() - waitStarted;
+                if (budgets.deadline !== null) budgets.deadline += waited;
+                stepDeadline += waited;
+              }
+              answer = typeof answer === 'string' ? safeClarification(answer, redact) : '';
+              if (!answer) {
+                throw new GatewayError('QUESTION_UNAVAILABLE', 'Gateway clarification received no answer');
+              }
+              clarifications.push({ question: result.question, answer });
+              // Without an active-time bound, finish with the available clarification.
+              allowQuestion = budgets.deadline !== null || Number.isFinite(stepDeadline);
+            }
+          } while (result.question);
         } catch (error) {
           if (error instanceof GatewayError) {
             const failedStep = error.metrics && { ...identity, ...error.metrics };
-            error.metrics = routeMetrics(completed, failedStep, true);
+            if (failedStep && history) {
+              history.push({ ...failedStep, attempt, outcome: 'failed', code: error.code,
+                failureKind: error.failureKind, retryable: error.retryable,
+                ...Object.fromEntries(['status', 'retryAfterMs', 'timeoutScope']
+                  .filter(field => Object.hasOwn(error, field)).map(field => [field, error[field]])) });
+            }
+            error.metrics = routeMetrics(completed, failedStep, true, history);
           }
           throw error;
         }
         output = result.output;
-        completed.push({ ...identity, ...result.metrics });
-        knownSpend = sumCosts([knownSpend, result.metrics.knownCostUsd ?? 0]);
-        await emit({ type: 'agent.completed', modelId: model.id, output, metrics: result.metrics });
+        if (questionMode === 'ask') priorAnswers.push(...clarifications);
+        const metrics = stepAttempts.length > 1 ? { ...result.metrics, ...aggregateMetrics(stepAttempts) } : result.metrics;
+        completed.push({ ...identity, ...metrics });
+        await emit({ type: 'agent.completed', modelId: model.id, output, metrics, ...(history && { step, attempt }) });
         if (budgets.maxCostUsd !== undefined && knownSpend > budgets.maxCostUsd) {
           throw new GatewayError('BUDGET_EXCEEDED', 'Gateway cost budget exceeded',
-            { metrics: routeMetrics(completed) });
+            { metrics: routeMetrics(completed, undefined, false, history) });
         }
       }
-      const totals = routeMetrics(completed);
+      const totals = routeMetrics(completed, undefined, false, history);
       await emit({ type: 'usage.recorded', ...totals });
       return { output, metrics: totals };
     },
