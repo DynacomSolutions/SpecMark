@@ -21,20 +21,72 @@ function validText(value) {
   return typeof value === 'string' && value.trim() && !value.includes('\0') && redactText(value) === value;
 }
 
+const settingFields = ['temperature', 'effort', 'maxTokens', 'deadlineMs', 'timeoutMs', 'maxCostUsd'];
+const timerMaximum = 2 ** 31 - 1;
+
 function settingsFor(input) {
-  const settings = input === undefined ? {} : input;
-  fields(settings, ['temperature', 'effort', 'maxTokens']);
-  const { temperature, effort, maxTokens } = settings;
+  fields(input, settingFields);
+  const { temperature, effort, maxTokens, deadlineMs, timeoutMs, maxCostUsd } = input;
   requireInput(temperature === undefined || (Number.isFinite(temperature) && temperature >= 0),
     'Temperature must be a non-negative number.');
   requireInput(effort === undefined || validText(effort), 'Effort must be a non-empty string.');
   requireInput(maxTokens === undefined || (Number.isSafeInteger(maxTokens) && maxTokens > 0),
     'The output token limit must be a positive integer.');
-  return { ...settings };
+  requireInput([deadlineMs, timeoutMs].every(value => value === undefined
+    || (Number.isInteger(value) && value > 0 && value <= timerMaximum)),
+    'The deadline and timeout must be positive integer milliseconds.');
+  requireInput(maxCostUsd === undefined || (Number.isFinite(maxCostUsd) && maxCostUsd > 0),
+    'The cost limit must be a positive number in USD.');
+  return { ...input };
 }
 
-function publicModel({ id, label, provider, inputUsdPerMillion, outputUsdPerMillion, steps, efforts }) {
-  return { id, label, provider, inputUsdPerMillion, outputUsdPerMillion, steps, efforts };
+function effectiveSettings(settings, modelId) {
+  const { byModel, ...shared } = settings;
+  return { ...shared, ...(byModel && Object.hasOwn(byModel, modelId) ? byModel[modelId] : {}) };
+}
+
+// Model IDs are data. Store the override keys as values so that a public
+// model named "token" or "headers" survives the store's credential filter.
+function snapshotForStore(run) {
+  if (!run.settings?.byModel) return run;
+  return { ...run, settings: { ...run.settings, byModel: Object.entries(run.settings.byModel) } };
+}
+
+function restoreSettings(run) {
+  if (Array.isArray(run.settings?.byModel)) run.settings.byModel = Object.fromEntries(run.settings.byModel);
+  return run;
+}
+
+function inputSettings(input, modelIds, models) {
+  if (input === undefined) return {};
+  fields(input, [...settingFields, 'byModel']);
+  const { byModel, ...shared } = input;
+  const settings = settingsFor(shared);
+  if (byModel !== undefined) {
+    fields(byModel, modelIds);
+    settings.byModel = Object.fromEntries(Object.entries(byModel).map(([id, overrides]) =>
+      [id, settingsFor(overrides)]));
+  }
+  const byId = new Map(models.map(model => [model.id, model]));
+  for (const id of modelIds) {
+    const effort = effectiveSettings(settings, id).effort?.trim();
+    if (effort === undefined) continue;
+    const model = byId.get(id);
+    const supported = model.efforts?.includes(effort) ?? (!model.steps
+      || model.steps.some(step => byId.get(step).efforts?.includes(effort)));
+    requireInput(supported, 'Select a supported reasoning effort for each model.');
+  }
+  return settings;
+}
+
+const tariffFields = ['inputUsdPerMillion', 'outputUsdPerMillion', 'cacheReadUsdPerMillion',
+  'cacheWriteUsdPerMillion', 'reasoningUsdPerMillion'];
+
+function publicModel(model) {
+  const { id, label, provider, steps, efforts } = model;
+  const tariffs = Object.fromEntries(tariffFields.filter(field => Object.hasOwn(model, field))
+    .map(field => [field, model[field]]));
+  return { id, label, provider, steps, efforts, ...tariffs };
 }
 
 function prepareRun(input, config, catalogue) {
@@ -64,7 +116,7 @@ function prepareRun(input, config, catalogue) {
       weights, budgets, efficiencyWeights, gateCeiling,
     },
     models: modelIds.map(id => config.models.find(model => model.id === id)),
-    modelIds: [...modelIds], settings: settingsFor(input.settings), prompt,
+    modelIds: [...modelIds], settings: inputSettings(input.settings, modelIds, config.models), prompt,
     promptHash: createHash('sha256').update(prompt).digest('hex'),
     customPrompt: prompt !== scenario.prompt,
     lanes: modelIds.map(modelId => ({ modelId, status: 'queued', output: '', metrics: {}, evaluation: null })),
@@ -85,6 +137,49 @@ const terminal = new Set(['completed', 'partial', 'failed', 'cancelled']);
 const archiveOutcome = new Map([['archive.published', 'published'], ['archive.failed', 'failed']]);
 const byteLength = value => Buffer.byteLength(JSON.stringify(value));
 const sensitiveLine = /\bBearer\s*$|\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[_ -]?key|(?:(?:access|refresh|session|bearer)[_ -]?)token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd)["']?[ \t]*[:=]/i;
+const failureKinds = new Set(['cancelled', 'timeout', 'invalid_request', 'budget_exhausted', 'not_configured',
+  'upstream_unavailable', 'upstream_error', 'rate_limited']);
+const metricNumbers = ['inputTokens', 'outputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens',
+  'reasoningTokens', 'costUsd', 'knownCostUsd', 'latencyMs', 'ttftMs', 'resourceUnits', 'step'];
+const metricText = ['id', 'label', 'provider', 'costBasis', 'requestedModel', 'forwardedModel', 'responseModel', 'modelSource'];
+
+function selectFields(source, names, accepts) {
+  return Object.fromEntries(names.filter(name => Object.hasOwn(source, name) && accepts(source[name]))
+    .map(name => [name, source[name]]));
+}
+
+function modelMetrics(source) {
+  return {
+    ...selectFields(source, metricNumbers, value => value === null || Number.isFinite(value)),
+    ...selectFields(source, metricText, value => value === null || typeof value === 'string'),
+    ...selectFields(source, ['partialUsage', 'appliedEffort'], value =>
+      value === null || ['boolean', 'string', 'number'].includes(typeof value)),
+    ...(source.effectiveSettings && { effectiveSettings: selectFields(source.effectiveSettings,
+      [...settingFields, 'requestedEffort', 'stream', 'json', 'reasoningSummaries'],
+      value => value === null || ['boolean', 'string', 'number'].includes(typeof value)) }),
+  };
+}
+
+function gatewayMetrics(source = {}) {
+  if (!source || typeof source !== 'object') return {};
+  return {
+    ...modelMetrics(source),
+    ...(Array.isArray(source.models) && { models: source.models.filter(model => model && typeof model === 'object').map(modelMetrics) }),
+    ...(source.failedStep && typeof source.failedStep === 'object' && { failedStep: modelMetrics(source.failedStep) }),
+  };
+}
+
+function gatewayFailure(error) {
+  if (!failureKinds.has(error.failureKind)) return null;
+  const { failureKind, status, retryAfterMs, retryable, timeoutScope } = error;
+  return {
+    failureKind,
+    ...(Number.isInteger(status) && status >= 100 && status <= 599 && { status }),
+    ...(retryAfterMs === null || Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0 ? { retryAfterMs } : {}),
+    ...(typeof retryable === 'boolean' && { retryable }),
+    ...(['step', 'route'].includes(timeoutScope) && { timeoutScope }),
+  };
+}
 
 function credentialProtection(env) {
   const keys = [...new Set(Object.entries(env)
@@ -142,11 +237,29 @@ function safeStream(publish, safeText, multilineKey) {
   return { accept, flush };
 }
 
+function criterionScore(ratings, criteria) {
+  const ids = criteria.map(criterion => criterion.id);
+  fields(ratings, ids);
+  requireInput(ids.length && Object.keys(ratings).length === ids.length && ids.every(id =>
+    Object.hasOwn(ratings, id) && Number.isInteger(ratings[id]) && ratings[id] >= 1 && ratings[id] <= 5),
+  'Rate every criterion from 1 to 5 using its recorded ID.');
+  return ids.reduce((sum, id) => sum + ratings[id] - 1, 0) * 25 / ids.length;
+}
+
+function reviewSummary(scores) {
+  const sorted = [...scores.values()].sort((a, b) => a - b);
+  const count = sorted.length;
+  const middle = Math.floor(count / 2);
+  const median = count % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
+  return { median, spread: sorted.at(-1) - sorted[0], reviewerCount: count };
+}
+
 // Read the ordered log for unfinished output and human reviews. The immutable
 // automated evaluation stays available even after several reviewers score a lane.
 function projectRun(run, archiveEnabled) {
   const lanes = new Map(run.lanes.map(lane => [lane.modelId, lane]));
   const streaming = new Map();
+  const ratingsByLane = new Map();
   run.reviews = [];
   if (archiveEnabled && terminal.has(run.status)) run.archive = { status: 'pending' };
   for (const event of run.events) {
@@ -155,15 +268,24 @@ function projectRun(run, archiveEnabled) {
     const lane = lanes.get(event.laneId);
     if (!lane) continue;
     if (event.type === 'review.recorded') {
-      const { laneId: modelId, score, reason, reviewer, sequence, occurredAt } = event;
+      const { laneId: modelId, score, reason, reviewer, sequence, occurredAt, ratings, blind } = event;
       const previousScore = lane.reviewedScore ?? lane.evaluation?.score ?? null;
-      run.reviews.push({ modelId, score, reason, reviewer, previousScore, sequence, occurredAt });
-      lane.reviewedScore = score;
+      const review = { modelId, score, reason, reviewer, previousScore, sequence, occurredAt };
+      if (blind === true && ratings) {
+        Object.assign(review, { ratings, blind });
+        const scores = ratingsByLane.get(lane) ?? new Map();
+        scores.set(reviewer.trim().toLowerCase(), score);
+        ratingsByLane.set(lane, scores);
+        lane.reviewSummary = reviewSummary(scores);
+      }
+      lane.reviewedScore = lane.reviewSummary?.median ?? score;
+      run.reviews.push(review);
     }
     if (lane.status !== 'running') continue;
     if (event.type === 'agent.started') streaming.set(lane, '');
     if (event.type === 'output.delta') streaming.set(lane, (streaming.get(lane) ?? '') + event.text);
     if (event.type === 'agent.completed') streaming.set(lane, event.output);
+    if (event.type === 'usage.recorded') lane.metrics = gatewayMetrics(event);
   }
   for (const [lane, output] of streaming) lane.output = output;
   return run;
@@ -177,10 +299,10 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   let draining = false;
   const { safe, safeText, multilineKey } = credentialProtection(env);
   const registered = gateway.models.map(publicModel);
-  const models = registered.filter(({ id, label, provider, steps, efforts, inputUsdPerMillion, outputUsdPerMillion }) =>
-    [id, label, provider, ...(steps ?? []), ...(efforts ?? [])]
-    .every(value => validText(value) && safeText(value) === value)
-    && [inputUsdPerMillion, outputUsdPerMillion].every(value => value === undefined || Number.isFinite(value)))
+  const models = registered.filter(model =>
+    [model.id, model.label, model.provider, ...(model.steps ?? []), ...(model.efforts ?? [])]
+      .every(value => validText(value) && safeText(value) === value)
+    && tariffFields.every(field => model[field] === undefined || Number.isFinite(model[field])))
     .map(model => structuredClone(model));
   const direct = new Set(models.filter(model => !model.steps).map(model => model.id));
   const configured = Boolean(gateway.configured && registered.length === models.length && direct.size && models.every(model =>
@@ -191,7 +313,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   async function get(id) {
     const run = await store.get(id);
     if (!run) throw new RequestError(404, 'Run not found.');
-    return projectRun(safe(run), Boolean(archiveRun));
+    return projectRun(restoreSettings(safe(run)), Boolean(archiveRun));
   }
 
   function publishArchive(id) {
@@ -231,7 +353,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       job.eventBytes += byteLength(saved);
       if (update) {
         update(saved);
-        await store.save(safe(job.run));
+        await store.save(safe(snapshotForStore(job.run)));
       }
       return saved;
     });
@@ -248,10 +370,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       if (saved.type === 'agent.started') lane.output = '';
       if (saved.type === 'output.delta') lane.output += saved.text;
       if (saved.type === 'agent.completed') lane.output = saved.output;
-      if (saved.type === 'usage.recorded') {
-        const { inputTokens, outputTokens, costUsd, latencyMs, ttftMs } = saved;
-        lane.metrics = { inputTokens, outputTokens, costUsd, latencyMs, ttftMs };
-      }
+      if (saved.type === 'usage.recorded') lane.metrics = gatewayMetrics(saved);
     }, safeText, multilineKey);
     let phase = 'gateway';
     try {
@@ -264,9 +383,14 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       let result;
       try {
         result = await gateway.run({
-          modelId: laneId, prompt: run.prompt, settings: { ...run.settings }, signal,
+          modelId: laneId, prompt: run.prompt, settings: effectiveSettings(run.settings, laneId), signal,
           async onEvent(event) {
             signal.throwIfAborted();
+            if (event.type === 'usage.recorded') {
+              event = { type: event.type, modelId: event.modelId, ...gatewayMetrics(event) };
+            } else if (event.type === 'agent.completed' && event.metrics) {
+              event = { ...event, metrics: gatewayMetrics(event.metrics) };
+            }
             await stream.accept(event);
           },
         });
@@ -275,7 +399,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       }
       signal.throwIfAborted();
       lane.output = safeText(result.output);
-      lane.metrics = safe(result.metrics);
+      lane.metrics = safe(gatewayMetrics(result.metrics));
       phase = 'evaluation';
       const evaluation = run.customPrompt
         ? manualEvaluation(scenario)
@@ -294,11 +418,19 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       const status = signal.aborted ? 'cancelled' : 'failed';
       const text = signal.aborted ? 'Cancelled by the operator.'
         : phase === 'gateway' ? 'The model request failed.' : 'The evaluator failed.';
-      await emit({ type: 'lane.' + status, text }, event => {
+      const expected = phase === 'gateway' && error?.name === 'GatewayError';
+      const failure = expected ? gatewayFailure(error) : null;
+      const partial = expected && error.metrics ? safe(gatewayMetrics(error.metrics)) : null;
+      const failedStep = partial?.failedStep;
+      if (status === 'failed' && failedStep) {
+        await emit({ type: 'agent.failed', modelId: failedStep.id, step: failedStep.step, text, ...failure, metrics: failedStep });
+      }
+      await emit({ type: 'lane.' + status, text, ...failure, ...(partial && { metrics: partial }) }, event => {
         lane.status = status;
         lane.finishedAt = event.occurredAt;
         if (status === 'failed') lane.error = text;
-        if (error?.name === 'GatewayError' && error.metrics) lane.metrics = safe(error.metrics);
+        if (failure) lane.failure = failure;
+        if (partial) lane.metrics = partial;
       });
     }
   }
@@ -341,11 +473,13 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     if (draining) throw new RequestError(503, 'This server is draining.');
     if (!config.configured) throw new RequestError(503, 'The model gateway is not configured.');
     const { run: prepared, scenario } = prepareRun(input, config, catalogue);
-    requireInput(safeText(prepared.prompt) === prepared.prompt && (!prepared.settings.effort
-      || safeText(prepared.settings.effort) === prepared.settings.effort), 'Supply inputs without credentials.');
-    const run = safe(prepared);
+    const efforts = [prepared.settings.effort, ...Object.values(prepared.settings.byModel ?? {}).map(item => item.effort)];
+    requireInput(safeText(prepared.prompt) === prepared.prompt
+      && efforts.every(effort => effort === undefined || safeText(effort) === effort), 'Supply inputs without credentials.');
+    const snapshot = safe(snapshotForStore(prepared));
+    const run = restoreSettings(structuredClone(snapshot));
     const job = { run, scenario, controller: new AbortController(), writes: Promise.resolve(), eventBytes: 0 };
-    await store.create(run);
+    await store.create(snapshot);
     const events = [await record(job, { type: 'run.queued' })];
     for (const laneId of run.modelIds) events.push(await record(job, { type: 'lane.queued', laneId }));
     const accepted = { ...structuredClone(run), events, reviews: [] };
@@ -355,7 +489,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       run.status = 'failed';
       run.finishedAt = new Date().toISOString();
       for (const lane of run.lanes) if (!terminal.has(lane.status)) lane.status = 'failed';
-      await store.save(safe(run));
+      await store.save(safe(snapshotForStore(run)));
     }).catch(() => {
       console.error('Unable to persist a failed run.');
     }).then(async () => {
@@ -386,9 +520,12 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   }
 
   async function review(id, input) {
-    fields(input, ['modelId', 'score', 'reason', 'reviewer']);
-    const { modelId, score, reason, reviewer } = input;
-    requireInput(Number.isFinite(score) && score >= 0 && score <= 100, 'Score must be between 0 and 100.');
+    fields(input, ['modelId', 'score', 'reason', 'reviewer', 'ratings', 'blind']);
+    const { modelId, score, reason, reviewer, ratings, blind } = input;
+    const rubric = Object.hasOwn(input, 'ratings');
+    if (rubric) requireInput(blind === true && !Object.hasOwn(input, 'score'), 'Submit blind criterion ratings without a score.');
+    else requireInput(!Object.hasOwn(input, 'blind') && Number.isFinite(score) && score >= 0 && score <= 100,
+      'Supply a score between 0 and 100 or submit blind criterion ratings.');
     requireInput(validText(reason) && validText(reviewer), 'Specify a reviewer and a reason without credentials.');
     requireInput(safeText(reason) === reason && safeText(reviewer) === reviewer,
       'Specify a reviewer and a reason without credentials.');
@@ -398,9 +535,11 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     if (!terminal.has(run.status) || lane.status !== 'completed') {
       throw new RequestError(409, 'Only completed answers in a finished run can be reviewed.');
     }
-    await store.append(id, safe({
+    const recorded = {
       type: 'review.recorded', laneId: modelId, score, reason: reason.trim(), reviewer: reviewer.trim(),
-    }));
+    };
+    if (rubric) Object.assign(recorded, { score: criterionScore(ratings, run.scenario.criteria), ratings, blind });
+    await store.append(id, safe(recorded));
     return get(id);
   }
 
