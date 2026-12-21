@@ -86,10 +86,31 @@ const archiveOutcome = new Map([['archive.published', 'published'], ['archive.fa
 const byteLength = value => Buffer.byteLength(JSON.stringify(value));
 const sensitiveLine = /\bBearer\s*$|\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[_ -]?key|(?:(?:access|refresh|session|bearer)[_ -]?)token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd)["']?[ \t]*[:=]/i;
 
+function credentialProtection(env) {
+  const keys = [...new Set(Object.entries(env)
+    .filter(([name, value]) => /^SPECMARK_GATEWAY_KEY(?:_[A-Z][A-Z0-9_]*)?$/.test(name)
+      && typeof value === 'string' && value.trim())
+    .map(([, value]) => value.trim()))].sort((a, b) => b.length - a.length);
+  const escaped = keys.map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = keys.length ? new RegExp(escaped.join('|'), 'g') : null;
+  const replaceKeys = text => pattern ? text.replace(pattern, '[REDACTED]') : text;
+  function replaceTree(value) {
+    if (typeof value === 'string') return replaceKeys(value);
+    if (Array.isArray(value)) return value.map(replaceTree);
+    if (value === null || typeof value !== 'object' || value instanceof Date) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [replaceKeys(key), replaceTree(entry)]));
+  }
+  return {
+    safe: value => redact(replaceTree(value)),
+    safeText: text => redactText(replaceKeys(text)),
+    multilineKey: keys.some(key => /[\r\n]/.test(key)),
+  };
+}
+
 // A bearer token, a folded header or a private key can span gateway chunks.
 // Only complete, clean lines can be persisted early. Hold a sensitive suffix
 // for the whole agent step so that credentials are never redacted piecemeal.
-function safeStream(publish, safeText) {
+function safeStream(publish, safeText, multilineKey) {
   const pending = new Map();
   async function flush() {
     for (const { event, text } of pending.values()) {
@@ -100,8 +121,7 @@ function safeStream(publish, safeText) {
   async function accept(event) {
     if (event.type === 'agent.started' || event.type === 'agent.completed') await flush();
     if (event.type !== 'output.delta' && event.type !== 'reasoning.summary') {
-      return publish(Object.fromEntries(Object.entries(redact(event)).map(([key, value]) =>
-        [key, typeof value === 'string' && key !== 'type' ? safeText(value) : value])));
+      return publish(event);
     }
     if (typeof event.text !== 'string') return;
     const state = pending.get(event.type) ?? {
@@ -109,7 +129,7 @@ function safeStream(publish, safeText) {
     };
     pending.set(event.type, state);
     state.text += event.text;
-    if (state.held || !event.text.includes('\n')) return;
+    if (multilineKey || state.held || !event.text.includes('\n')) return;
     const end = state.text.lastIndexOf('\n') + 1;
     const lines = state.text.slice(0, end);
     if (safeText(lines) !== lines || sensitiveLine.test(lines)) {
@@ -155,12 +175,13 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   const runs = { completed: 0, partial: 0, failed: 0, cancelled: 0 };
   const lanes = { completed: 0, failed: 0, cancelled: 0 };
   let draining = false;
-  const key = env.SPECMARK_GATEWAY_KEY?.trim();
-  const safeText = text => redactText(key ? text.replaceAll(key, '[REDACTED]') : text);
+  const { safe, safeText, multilineKey } = credentialProtection(env);
   const registered = gateway.models.map(publicModel);
-  const models = registered.filter(({ id, label, provider, steps, efforts }) =>
+  const models = registered.filter(({ id, label, provider, steps, efforts, inputUsdPerMillion, outputUsdPerMillion }) =>
     [id, label, provider, ...(steps ?? []), ...(efforts ?? [])]
-    .every(value => validText(value) && safeText(value) === value)).map(model => structuredClone(model));
+    .every(value => validText(value) && safeText(value) === value)
+    && [inputUsdPerMillion, outputUsdPerMillion].every(value => value === undefined || Number.isFinite(value)))
+    .map(model => structuredClone(model));
   const direct = new Set(models.filter(model => !model.steps).map(model => model.id));
   const configured = Boolean(gateway.configured && registered.length === models.length && direct.size && models.every(model =>
     validText(model.id) && (!model.steps || model.steps.every(id => direct.has(id))))
@@ -170,14 +191,15 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   async function get(id) {
     const run = await store.get(id);
     if (!run) throw new RequestError(404, 'Run not found.');
-    return projectRun(run, Boolean(archiveRun));
+    return projectRun(safe(run), Boolean(archiveRun));
   }
 
   function publishArchive(id) {
     if (archiveWrites.has(id)) return archiveWrites.get(id);
     const write = (async () => {
-      const run = await store.get(id);
-      if (!run) throw new RequestError(404, 'Run not found.');
+      const saved = await store.get(id);
+      if (!saved) throw new RequestError(404, 'Run not found.');
+      const run = safe(saved);
       if (!terminal.has(run.status)) throw new RequestError(409, 'Only finished runs can be archived.');
       if (run.events.some(event => event.type === 'archive.published')) return { status: 'published' };
       run.events = run.events.filter(event => !archiveOutcome.has(event.type) && event.type !== 'review.recorded');
@@ -205,11 +227,11 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   // remain independent. Persist snapshots at transitions, never per token.
   function record(job, event, update) {
     const write = job.writes.then(async () => {
-      const saved = await store.append(job.run.id, event);
+      const saved = await store.append(job.run.id, safe(event));
       job.eventBytes += byteLength(saved);
       if (update) {
         update(saved);
-        await store.save(job.run);
+        await store.save(safe(job.run));
       }
       return saved;
     });
@@ -230,7 +252,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         const { inputTokens, outputTokens, costUsd, latencyMs, ttftMs } = saved;
         lane.metrics = { inputTokens, outputTokens, costUsd, latencyMs, ttftMs };
       }
-    }, safeText);
+    }, safeText, multilineKey);
     let phase = 'gateway';
     try {
       signal.throwIfAborted();
@@ -253,7 +275,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       }
       signal.throwIfAborted();
       lane.output = safeText(result.output);
-      lane.metrics = redact(result.metrics);
+      lane.metrics = safe(result.metrics);
       phase = 'evaluation';
       const evaluation = run.customPrompt
         ? manualEvaluation(scenario)
@@ -276,7 +298,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         lane.status = status;
         lane.finishedAt = event.occurredAt;
         if (status === 'failed') lane.error = text;
-        if (error?.name === 'GatewayError' && error.metrics) lane.metrics = redact(error.metrics);
+        if (error?.name === 'GatewayError' && error.metrics) lane.metrics = safe(error.metrics);
       });
     }
   }
@@ -318,9 +340,10 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   async function create(input) {
     if (draining) throw new RequestError(503, 'This server is draining.');
     if (!config.configured) throw new RequestError(503, 'The model gateway is not configured.');
-    const { run, scenario } = prepareRun(input, config, catalogue);
-    requireInput(safeText(run.prompt) === run.prompt && (!run.settings.effort
-      || safeText(run.settings.effort) === run.settings.effort), 'Supply inputs without credentials.');
+    const { run: prepared, scenario } = prepareRun(input, config, catalogue);
+    requireInput(safeText(prepared.prompt) === prepared.prompt && (!prepared.settings.effort
+      || safeText(prepared.settings.effort) === prepared.settings.effort), 'Supply inputs without credentials.');
+    const run = safe(prepared);
     const job = { run, scenario, controller: new AbortController(), writes: Promise.resolve(), eventBytes: 0 };
     await store.create(run);
     const events = [await record(job, { type: 'run.queued' })];
@@ -332,7 +355,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       run.status = 'failed';
       run.finishedAt = new Date().toISOString();
       for (const lane of run.lanes) if (!terminal.has(lane.status)) lane.status = 'failed';
-      await store.save(run);
+      await store.save(safe(run));
     }).catch(() => {
       console.error('Unable to persist a failed run.');
     }).then(async () => {
@@ -375,15 +398,15 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     if (!terminal.has(run.status) || lane.status !== 'completed') {
       throw new RequestError(409, 'Only completed answers in a finished run can be reviewed.');
     }
-    await store.append(id, {
+    await store.append(id, safe({
       type: 'review.recorded', laneId: modelId, score, reason: reason.trim(), reviewer: reviewer.trim(),
-    });
+    }));
     return get(id);
   }
 
   return {
     get config() { return structuredClone(config); },
-    create, get, list: () => store.list(), cancel, review, retryArchive,
+    create, get, list: async () => safe(await store.list()), cancel, review, retryArchive,
     metrics: () => ({ activeRuns: jobs.size, runs: { ...runs }, lanes: { ...lanes } }),
     get ready() { return !draining && config.configured; },
     beginDrain() { draining = true; },
