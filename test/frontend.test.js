@@ -2,9 +2,35 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { evaluateScenario, exampleOutput, materializeScenario, scenarios } from '../src/scenarios.js';
 import { examples, exampleRun, replayFrame, reviewExample } from '../src/ui/example.js';
-import { apiClient, isActive, laneScore, requestBody, timeline } from '../src/ui/runs.js';
+import { answerBlocks, apiClient, isActive, laneScore, requestBody, timeline } from '../src/ui/runs.js';
 
 const anchor = '2026-12-22T23:30:00.000Z';
+
+test('structured answers format JSON without changing its original token spelling or key order', () => {
+  const output = ' {"9":[{},[],-0,9007199254740993],"2":"a  \\"b\\"","2":"\\u0061"}\n';
+  const expected = [
+    '{', '  "9": [', '    {},', '    [],', '    -0,', '    9007199254740993',
+    '  ],', '  "2": "a  \\"b\\"",', '  "2": "\\u0061"', '}',
+  ].join('\n');
+  assert.deepEqual(answerBlocks(output), [{ kind: 'code', language: 'json', text: expected }]);
+  assert.deepEqual(answerBlocks('```JSON\n{}\n```'), [{ kind: 'code', language: 'json', text: '{}' }]);
+});
+
+test('answer fences preserve source spacing and ordinary backticks in prose', () => {
+  const prose = '  ## Heading\r\n\r\n- **Text** with `inline code` and <img onerror=alert(1)>.\r\n';
+  const code = '  const value = "```";  \r\n```\r\n\r\n';
+  const suffix = '\r\n  Remaining text  ';
+  const output = prose + '````js\r\n' + code + '````\r\n' + suffix;
+  assert.deepEqual(answerBlocks(output), [
+    { kind: 'prose', text: prose },
+    { kind: 'code', language: 'js', text: code },
+    { kind: 'prose', text: suffix },
+  ]);
+  assert.deepEqual(answerBlocks('~~~json\n{"unfinished":\n'), [
+    { kind: 'code', language: 'json', text: '{"unfinished":\n' },
+  ]);
+  assert.deepEqual(answerBlocks('inline ``` stays inline'), [{ kind: 'prose', text: 'inline ``` stays inline' }]);
+});
 
 test('each replay uses its catalogue response and evaluates the displayed text', async () => {
   for (const { id } of scenarios) {

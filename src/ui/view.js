@@ -1,5 +1,5 @@
 import {
-  checkSummary, duration, formatNumber, isActive, laneScore, modelIcon, money,
+  answerBlocks, checkSummary, duration, formatNumber, isActive, laneScore, modelIcon, money,
   rankedLanes, resourceRows, runTotals, sumIfKnown, timeline,
 } from './runs.js';
 
@@ -90,20 +90,67 @@ function buildActivity(run, activity) {
   return list;
 }
 
-function renderAnswer(text) {
+function appendProse(node, text) {
+  for (const line of text.split(/(\r\n?|\n)/)) {
+    const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
+    const row = heading ? element('strong', 'answer-title') : node;
+    const content = heading ? heading[1] : line;
+    let start = 0;
+    for (const { 0: token, 1: code, 2: bold, index } of content.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*/g)) {
+      row.append(content.slice(start, index), code ? element('code', '', code) : element('strong', '', bold));
+      start = index + token.length;
+    }
+    row.append(content.slice(start));
+    if (heading) node.append(row);
+  }
+}
+
+export function renderAnswer(text) {
   const answer = element('div', 'answer');
-  // Fenced code remains copyable text. Treat HTML and links in a model response as literal output.
-  const parts = text.split('```');
-  for (const [index, part] of parts.entries()) {
-    if (!part.trim()) continue;
-    if (index % 2) {
-      const code = part.replace(/^[\w+-]*\r?\n/, '').trimEnd();
-      answer.append(element('pre', '', element('code', '', code)));
+  // Model output is untrusted. Every token enters the DOM as text.
+  for (const block of answerBlocks(text)) {
+    if (block.kind === 'code') {
+      const label = block.language ? element('div', 'code-language', block.language) : null;
+      answer.append(element('div', 'answer-code', label, element('pre', '', element('code', '', block.text))));
     } else {
-      answer.append(element('p', '', part.trim()));
+      const prose = element('div', 'answer-prose');
+      appendProse(prose, block.text);
+      answer.append(prose);
     }
   }
   return answer;
+}
+
+function copyResponse(text, answer, announce) {
+  const copy = action('Copy response', 'copy', async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      answer.querySelector('.copy-source')?.remove();
+      copy.replaceChildren(icon('check'), element('span', 'sr-only', 'Copied'));
+      announce('Response copied.');
+      copy.addEventListener('blur', () => copy.replaceChildren(icon('copy'),
+        element('span', 'sr-only', 'Copy response')), { once: true });
+    } catch {
+      let source = answer.querySelector('.copy-source');
+      if (!source) {
+        source = element('textarea', 'copy-source');
+        source.value = text;
+        source.readOnly = true;
+        source.rows = 3;
+        source.setAttribute('aria-label', 'Original response text');
+        source.addEventListener('copy', event => {
+          event.clipboardData.setData('text/plain', text);
+          event.preventDefault();
+        });
+        answer.prepend(source);
+      }
+      source.focus();
+      source.select();
+      announce('Original response selected. Use your device’s copy command.');
+    }
+  }, true);
+  copy.className = 'copy-response';
+  return copy;
 }
 
 function evidenceFor(lane, reviews) {
@@ -153,23 +200,10 @@ function buildLane(run, lane, model, announce) {
   }
   const hasStream = activity.some(item => item.type === 'output.delta' || item.type === 'agent.completed');
   if (lane.output && (lane.status === 'completed' || !hasStream)) {
-    const copy = action('Copy response', 'copy', async () => {
-      try {
-        await navigator.clipboard.writeText(lane.output);
-        copy.replaceChildren(icon('check'), element('span', 'sr-only', 'Copied'));
-        announce('Response copied.');
-        copy.addEventListener('blur', () => copy.replaceChildren(icon('copy'), element('span', 'sr-only', 'Copy response')), { once: true });
-      } catch {
-        const range = document.createRange();
-        range.selectNodeContents(body.querySelector('.answer'));
-        const selection = window.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
-        announce('Text selected. Use your device’s copy command.');
-      }
-    }, true);
+    const answer = renderAnswer(lane.output);
+    const copy = copyResponse(lane.output, answer, announce);
     const title = lane.status === 'completed' ? 'Final response' : 'Partial response';
-    body.append(element('h4', 'response-heading', icon('message'), title, copy), renderAnswer(lane.output));
+    body.append(element('h4', 'response-heading', icon('message'), element('span', '', title), copy), answer);
   } else if (lane.status === 'completed') {
     body.append(element('p', 'subtle', 'No text returned.'));
   } else if (lane.status === 'running' && !hasStream) {
@@ -234,7 +268,7 @@ function benchmark(run, modelFor, review, lanes) {
       const evidence = [...lanes.children].find(item => item.dataset.lane === lane.modelId)?.querySelector('.evidence');
       if (evidence) {
         evidence.open = true;
-        evidence.querySelector('summary').focus();
+        evidence.querySelector('summary').focus({ preventScroll: true });
         evidence.scrollIntoView({ block: 'nearest', inline: 'center' });
       }
     }) : stateLabel(lane.status);
@@ -270,6 +304,9 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
       const transcript = node.querySelector('.transcript');
       scrollPositions.push([transcript, previousTranscript.scrollTop]);
       if (previousTranscript === document.activeElement) focus = transcript;
+      if (old.querySelector('.copy-response') === document.activeElement) {
+        focus = node.querySelector('.copy-response') ?? transcript;
+      }
       const expanded = new Map([...old.querySelectorAll('details')].map(d => [d.dataset.entry, d.open]));
       const active = old.contains(document.activeElement) ? document.activeElement.closest('details')?.dataset.entry : null;
       for (const details of node.querySelectorAll('details')) {

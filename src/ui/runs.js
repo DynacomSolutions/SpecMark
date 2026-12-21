@@ -70,6 +70,68 @@ export function modelIcon(model) {
   return 'model';
 }
 
+function formatJson(text) {
+  if (!/^\s*[\[{]/.test(text)) return null;
+  try {
+    JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  // Change spacing between tokens without reserialising numbers, strings or keys.
+  const tokens = text.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g);
+  const parts = [];
+  let depth = 0;
+  let previous;
+  for (const token of tokens) {
+    const opens = token === '{' || token === '[';
+    const closes = token === '}' || token === ']';
+    const afterOpen = previous === '{' || previous === '[';
+    if (closes) depth--;
+    if ((closes && !afterOpen) || (afterOpen && !closes) || previous === ',') {
+      parts.push('\n', '  '.repeat(depth));
+    } else if (previous === ':') {
+      parts.push(' ');
+    }
+    parts.push(token);
+    if (opens) depth++;
+    previous = token;
+  }
+  return parts.join('');
+}
+
+export function answerBlocks(text) {
+  const json = formatJson(text);
+  if (json !== null) return [{ kind: 'code', language: 'json', text: json }];
+
+  const blocks = [];
+  let start = 0;
+  let fence;
+  for (const { 0: line, index } of text.matchAll(/[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$/g)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
+    if (!marker) continue;
+    const [, delimiter, info] = marker;
+    if (fence) {
+      if (delimiter[0] !== fence.delimiter[0] || delimiter.length < fence.delimiter.length || info.trim()) continue;
+      const code = text.slice(start, index);
+      blocks.push({
+        kind: 'code', language: fence.language,
+        text: fence.language === 'json' ? formatJson(code) ?? code : code,
+      });
+      fence = null;
+    } else {
+      if (delimiter[0] === '`' && info.includes('`')) continue;
+      if (index > start) blocks.push({ kind: 'prose', text: text.slice(start, index) });
+      const language = info.trim().split(/\s+/, 1)[0];
+      fence = { delimiter, language: /^[\w+#.-]+$/.test(language) ? language.toLowerCase() : '' };
+    }
+    start = index + line.length;
+  }
+  if (fence) blocks.push({ kind: 'code', language: fence.language, text: text.slice(start) });
+  else if (start < text.length) blocks.push({ kind: 'prose', text: text.slice(start) });
+  return blocks;
+}
+
 const eventKinds = {
   'lane.queued': ['clock', 'Queued'],
   'lane.started': ['run', 'Started'],
