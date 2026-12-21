@@ -100,7 +100,7 @@ button.primary:hover:enabled { background: #fff; color: var(--bg); }
 #revision, #custom { font: .79rem var(--mono); }
 #custom { color: var(--muted); }
 #expand { margin-left: auto; }
-#prompt {
+#prompt, .question-answer textarea {
   display: block;
   width: 100%;
   max-width: 100%;
@@ -358,9 +358,11 @@ dialog textarea { resize: vertical; }
 
 .question-mode { display: flex; align-items: center; gap: .45rem; color: var(--muted); }
 .question-mode input { accent-color: var(--text); }
-#waitingQuestions { color: var(--muted); }
+#waitingQuestions { border-color: var(--line); color: var(--muted); }
 .chat-question { padding: .55rem .7rem; border: 1px solid var(--line); background: var(--surface); }
+.chat-question > strong { display: flex; align-items: center; gap: .35rem; }
 .question-answer { display: grid; gap: .45rem; margin-top: .45rem; }
+.question-answer label { display: grid; gap: .25rem; min-width: 0; }
 .question-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; }
 .question-status { color: var(--subtle); font-size: .82rem; }
 #runTiming { color: var(--subtle); font-family: var(--mono); }
