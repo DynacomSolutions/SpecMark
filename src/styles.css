@@ -145,7 +145,7 @@ button.primary:hover:enabled { background: #fff; color: var(--bg); }
   border-block: 1px solid var(--line);
 }
 .lanes[data-run=""] { block-size: auto; }
-.lane { display: flex; flex-direction: column; min-width: 0; min-height: 0; scroll-snap-align: start; }
+.lane { display: flex; flex-direction: column; min-width: 0; min-height: 0; scroll-snap-align: start; scroll-snap-stop: always; }
 .lane + .lane { border-left: 1px solid var(--line); }
 .lane-header {
   display: flex;
