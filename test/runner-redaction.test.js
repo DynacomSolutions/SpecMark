@@ -101,6 +101,26 @@ test('holds split protected JSON values through persistence in the run journal',
   assert.doesNotMatch(JSON.stringify([log, snapshots.get(id)]), /private-contents|opaque-(?:access|session)/);
 });
 
+test('holds a multiline session header even when it is the first sensitive field', async () => {
+  const draft = '{\n "nested": {\n  "X-Session-Id"\n  :\n  "opaque-session",\n'
+    + '  "X-Custom-Auth"\n  : {"nested": "opaque-custom"},\n  "X-axis": "elapsed"\n }\n}';
+  const { runner, events, snapshots } = fixture(async ({ onEvent }) => {
+    for (const text of draft) await onEvent({ type: 'output.delta', text });
+    return { output: draft, metrics: {} };
+  });
+  const { id } = await runner.create(input);
+  await runner.drain();
+  const log = events.get(id);
+  const journal = log.filter(event => event.type === 'output.delta').map(event => event.text).join('');
+  const snapshot = snapshots.get(id);
+  const expected = {
+    nested: { 'X-Session-Id': '[REDACTED]', 'X-Custom-Auth': '[REDACTED]', 'X-axis': 'elapsed' },
+  };
+  assert.deepEqual(JSON.parse(journal), expected);
+  assert.deepEqual(JSON.parse(snapshot.lanes[0].output), expected);
+  assert.doesNotMatch(JSON.stringify([log, snapshot]), /opaque-(?:session|custom)/);
+});
+
 test('filters public model metadata and rejects inputs containing any gateway key', async () => {
   for (const key of [defaultKey, writerKey, readerKey]) {
     const { runner } = fixture(undefined, {

@@ -110,13 +110,16 @@ for (const stream of [false, true]) {
     const calls = [];
     const draft = JSON.stringify({
       before: 'a useful result',
+      'X-Session-Id': 'synthetic-session',
+      'X-axis': 'elapsed',
       credentials: [{ data: 'synthetic-array-value', nested: ['a ] bracket', 'a "quote"'] }],
       details: {
         api_key: { nested: ['synthetic-object-value', { data: 'a } brace' }] },
         cookies: ['synthetic-cookie-value'], password: 1234, token: false, other: null,
       },
       after: '14:20 UTC',
-    }, null, 2).replace('"credentials"', '"cred\\u0065ntials"');
+    }, null, 2).replace('"credentials"', '"cred\\u0065ntials"')
+      .replace('"X-Session-Id": ', '"X-Session-Id"\n  :\n  ');
     const gateway = createGateway(env(), async (_url, options) => {
       const request = JSON.parse(options.body);
       calls.push(request);
@@ -138,7 +141,7 @@ for (const stream of [false, true]) {
     assert.ok(prompt.startsWith(prefix));
     const forwarded = prompt.slice(prefix.length).split('\n\nReview the draft')[0];
     assert.deepEqual(JSON.parse(forwarded), {
-      before: 'a useful result', credentials: '[REDACTED]',
+      before: 'a useful result', 'X-Session-Id': '[REDACTED]', 'X-axis': 'elapsed', credentials: '[REDACTED]',
       details: {
         api_key: '[REDACTED]', cookies: '[REDACTED]', password: '[REDACTED]', token: '[REDACTED]', other: null,
       },

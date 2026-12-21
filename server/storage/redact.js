@@ -1,12 +1,16 @@
 const replacement = '[REDACTED]';
-const sensitiveKey = /^(?:proxyauthenticate|proxyconnection|xforwarded.*|headers|rawheaders|requestheaders|responseheaders|providerheaders|authorization|proxyauthorization|cookie|setcookie|cookies|xapikey|apikey|xauthtoken|xsessiontoken|xprivateaccess|xcsrftoken|xjfrogartapi|authtoken|accesstoken|refreshtoken|idtoken|sessiontoken|sessionid|bearertoken|token|password|passwd|secret|clientsecret|privatekey|credentials|accesskeyid|secretaccesskey|providerrequestid|upstreamrequestid)$/;
+const sensitiveKey = /^(?:proxyauthenticate|proxyconnection|xforwarded.*|headers|rawheaders|requestheaders|responseheaders|providerheaders|authorization|proxyauthorization|cookie|setcookie|cookies|xapikey|apikey|xauthtoken|xsessiontoken|xsessionid|xprivateaccess|xcsrftoken|xjfrogartapi|authtoken|accesstoken|refreshtoken|idtoken|sessiontoken|sessionid|bearertoken|token|password|passwd|secret|clientsecret|privatekey|credentials|accesskeyid|secretaccesskey|providerrequestid|upstreamrequestid)$/;
 
 function protectedName(name) {
   return sensitiveKey.test(name.toLowerCase().replace(/[^a-z0-9]/g, ''));
 }
 
 function protectedJsonName(raw) {
-  try { return protectedName(JSON.parse(raw)); }
+  try {
+    const key = JSON.parse(raw);
+    // Model output may quote any raw X- header. Keep the chart axis exception.
+    return /^x-(?!axis$)[\w-]+$/i.test(key) || protectedName(key);
+  }
   catch { return false; }
 }
 
