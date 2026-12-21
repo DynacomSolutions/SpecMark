@@ -23,16 +23,17 @@ function validText(value) {
   return typeof value === 'string' && value.trim() && !value.includes('\0') && redactText(value) === value;
 }
 
-const settingFields = ['temperature', 'effort', 'maxTokens', 'deadlineMs', 'timeoutMs', 'maxCostUsd'];
+const settingFields = ['temperature', 'effort', 'mode', 'maxTokens', 'deadlineMs', 'timeoutMs', 'maxCostUsd'];
 const timerMaximum = 2 ** 31 - 1;
 
 function settingsFor(input) {
   fields(input, settingFields);
-  const { temperature, effort, maxTokens, deadlineMs, timeoutMs, maxCostUsd } = input;
+  const { temperature, effort, mode, maxTokens, deadlineMs, timeoutMs, maxCostUsd } = input;
   requireInput(temperature === undefined || (Number.isFinite(temperature) && temperature >= 0),
     'Temperature must be a non-negative number.');
+  requireInput(mode === undefined || (validText(mode) && /^[A-Za-z][A-Za-z0-9_-]*$/.test(mode)), 'Select a valid model mode.');
   requireInput(effort === undefined || validText(effort), 'Effort must be a non-empty string.');
-  requireInput(effort?.trim().toLowerCase() !== 'ultracode', 'UltraCode is unavailable for benchmark runs.');
+  requireInput(!/^ultra[\s_-]*code$/i.test(effort?.trim() ?? ''), 'UltraCode is a mode, not a reasoning effort.');
   requireInput(maxTokens === undefined || (Number.isSafeInteger(maxTokens) && maxTokens > 0),
     'The output token limit must be a positive integer.');
   requireInput([deadlineMs, timeoutMs].every(value => value === undefined
@@ -72,9 +73,15 @@ function inputSettings(input, modelIds, models) {
   }
   const byId = new Map(models.map(model => [model.id, model]));
   for (const id of modelIds) {
-    const effort = effectiveSettings(settings, id).effort?.trim();
-    if (effort === undefined) continue;
+    const applied = effectiveSettings(settings, id);
     const model = byId.get(id);
+    if (applied.mode !== undefined) {
+      requireInput(model.modes?.includes(applied.mode)
+        && (!model.steps || model.steps.every(step => byId.get(step)?.modes?.includes(applied.mode))),
+      'Select a mode supported by the model and every step of its route.');
+    }
+    const effort = applied.effort?.trim();
+    if (effort === undefined) continue;
     const supported = model.efforts?.includes(effort) ?? (!model.steps
       || model.steps.some(step => byId.get(step).efforts?.includes(effort)));
     requireInput(supported, 'Select a supported reasoning effort for each model.');
@@ -86,18 +93,19 @@ const tariffFields = ['inputUsdPerMillion', 'outputUsdPerMillion', 'cacheReadUsd
   'cacheWriteUsdPerMillion', 'reasoningUsdPerMillion'];
 
 function publicModel(model) {
-  const { id, label, provider, steps, efforts } = model;
+  const { id, label, provider, steps, efforts, modes } = model;
   const tariffs = Object.fromEntries(tariffFields.filter(field => Object.hasOwn(model, field))
     .map(field => [field, model[field]]));
-  return { id, label, provider, steps, efforts, ...tariffs };
+  return { id, label, provider, steps, efforts, ...(modes && { modes }), ...tariffs };
 }
 
 function prepareRun(input, config, catalogue) {
-  fields(input, ['scenarioId', 'scenarioVersion', 'modelIds', 'prompt', 'settings', 'anchorUtc', 'questionMode']);
+  fields(input, ['scenarioId', 'scenarioVersion', 'modelIds', 'prompt', 'settings', 'anchorUtc', 'questionMode', 'partIds']);
   const { modelIds, scenarioId, scenarioVersion } = input;
   requireInput(Array.isArray(modelIds) && modelIds.length && new Set(modelIds).size === modelIds.length
     && modelIds.every(id => config.models.some(model => model.id === id)), 'Select distinct registered models.');
-  requireInput(catalogue.scenarios.some(s => s.id === scenarioId), 'Select a registered scenario.');
+  const registered = catalogue.scenarios.find(s => s.id === scenarioId);
+  requireInput(registered, 'Select a registered scenario.');
   const createdAt = new Date().toISOString();
   const anchor = input.anchorUtc === undefined ? createdAt : input.anchorUtc;
   requireInput(typeof anchor === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(anchor)
@@ -106,7 +114,12 @@ function prepareRun(input, config, catalogue) {
   const anchorUtc = anchor;
   requireInput(input.questionMode === undefined || input.questionMode === 'auto' || input.questionMode === 'ask',
     'Question mode must be auto or ask.');
-  const scenario = catalogue.materializeScenario(scenarioId, anchorUtc);
+  const { partIds } = input;
+  requireInput(partIds === undefined || (Array.isArray(partIds) && partIds.length > 0
+    && new Set(partIds).size === partIds.length
+    && [...partIds].every(id => registered.criteria.some(criterion => criterion.id === id))),
+    'Select distinct criterion IDs from the registered scenario.');
+  const scenario = catalogue.materializeScenario(scenarioId, anchorUtc, partIds);
   if (scenarioVersion !== undefined && (!['string', 'number'].includes(typeof scenarioVersion)
     || String(scenarioVersion) !== String(scenario.version))) {
     throw new RequestError(409, 'The scenario has changed. Reload the catalogue before running it.');
@@ -118,6 +131,10 @@ function prepareRun(input, config, catalogue) {
     id: randomUUID(), createdAt, anchorUtc, status: 'queued',
     scenario: {
       id, version, title, criteria: criteria.map(({ id, label }) => ({ id, label })),
+      ...(scenario.reviewCriteria && {
+        reviewCriteria: scenario.reviewCriteria.map(({ id, label, description }) => ({ id, label, description })),
+      }),
+      ...(scenario.partIds && { partIds: [...scenario.partIds] }),
       weights, budgets, efficiencyWeights, gateCeiling,
     },
     models: modelIds.map(id => config.models.find(model => model.id === id)),
@@ -147,7 +164,9 @@ const failureKinds = new Set(['cancelled', 'timeout', 'invalid_request', 'budget
   'upstream_unavailable', 'upstream_error', 'rate_limited']);
 const metricNumbers = ['inputTokens', 'outputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens',
   'reasoningTokens', 'costUsd', 'knownCostUsd', 'latencyMs', 'ttftMs', 'resourceUnits', 'step', 'attempt'];
-const metricText = ['id', 'label', 'provider', 'costBasis', 'requestedModel', 'forwardedModel', 'responseModel', 'modelSource', 'outcome'];
+const metricText = ['id', 'label', 'provider', 'costBasis', 'requestedModel', 'forwardedModel', 'responseModel',
+  'modelSource', 'outcome', 'appliedMode', 'requestedMode', 'requestedServiceTier', 'responseServiceTier',
+  'requestedSpeed', 'responseSpeed'];
 
 function selectFields(source, names, accepts) {
   return Object.fromEntries(names.filter(name => Object.hasOwn(source, name) && accepts(source[name]))
@@ -161,7 +180,7 @@ function modelMetrics(source) {
     ...selectFields(source, ['partialUsage', 'appliedEffort'], value =>
       value === null || ['boolean', 'string', 'number'].includes(typeof value)),
     ...(source.effectiveSettings && { effectiveSettings: selectFields(source.effectiveSettings,
-      [...settingFields, 'requestedEffort', 'stream', 'json', 'reasoningSummaries'],
+      [...settingFields, 'requestedEffort', 'requestedMode', 'stream', 'json', 'reasoningSummaries', 'serviceTier', 'speed'],
       value => value === null || ['boolean', 'string', 'number'].includes(typeof value)) }),
   };
 }
@@ -253,6 +272,26 @@ function criterionScore(ratings, criteria) {
   return ids.reduce((sum, id) => sum + ratings[id] - 1, 0) * 25 / ids.length;
 }
 
+function reviewCriteriaFor(run) {
+  return run.scenario?.reviewCriteria ?? run.scenario?.criteria ?? [];
+}
+
+function reviewNotes(notes, criteria, safeText) {
+  if (notes === undefined) return undefined;
+  requireInput(notes && typeof notes === 'object' && !Array.isArray(notes),
+    'Criterion notes must be an object keyed by recorded criterion ID.');
+  const ids = new Set(criteria.map(criterion => criterion.id));
+  requireInput(Object.keys(notes).every(id => ids.has(id)), 'Criterion notes must use recorded criterion IDs.');
+  const cleaned = {};
+  for (const [id, value] of Object.entries(notes)) {
+    requireInput(validText(value), 'Criterion notes must be non-empty text.');
+    const note = value.trim();
+    requireInput(safeText(note) === note, 'Criterion notes must not contain credentials.');
+    cleaned[id] = note;
+  }
+  return cleaned;
+}
+
 function reviewSummary(scores) {
   const sorted = [...scores.values()].sort((a, b) => a - b);
   const count = sorted.length;
@@ -331,11 +370,11 @@ function projectRun(run, archiveEnabled, now) {
     const lane = lanes.get(event.laneId);
     if (!lane) continue;
     if (event.type === 'review.recorded') {
-      const { laneId: modelId, score, reason, reviewer, sequence, occurredAt, ratings, blind } = event;
+      const { laneId: modelId, score, reason, reviewer, sequence, occurredAt, ratings, blind, notes } = event;
       const previousScore = lane.reviewedScore ?? lane.evaluation?.score ?? null;
-      const review = { modelId, score, reason, reviewer, previousScore, sequence, occurredAt };
-      if (blind === true && ratings) {
-        Object.assign(review, { ratings, blind });
+      const review = { modelId, score, ...(reason !== undefined && { reason }), reviewer, previousScore, sequence, occurredAt };
+      if (ratings && (blind === true || (blind === false && run.scenario.reviewCriteria?.length))) {
+        Object.assign(review, { ratings, blind, ...(notes && { notes }) });
         const scores = ratingsByLane.get(lane) ?? new Map();
         scores.set(reviewer.trim().toLowerCase(), score);
         ratingsByLane.set(lane, scores);
@@ -367,7 +406,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   const admission = createAdmissionPolicy(env, safeText);
   const registered = gateway.models.map(publicModel);
   const models = registered.filter(model =>
-    [model.id, model.label, model.provider, ...(model.steps ?? []), ...(model.efforts ?? [])]
+    [model.id, model.label, model.provider, ...(model.steps ?? []), ...(model.efforts ?? []), ...(model.modes ?? [])]
       .every(value => validText(value) && safeText(value) === value)
     && tariffFields.every(field => model[field] === undefined || Number.isFinite(model[field])))
     .map(model => structuredClone(model));
@@ -433,34 +472,139 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     return saved;
   }
 
-  function enqueue(job, operation) {
-    const write = job.writes.then(operation);
+  const terminalLaneEvent = type => /^lane\.(?:completed|failed|cancelled)$/.test(type);
+  const matchesOutcome = (event, kind, state) => event.type === kind + '.' + state.status
+    && typeof event.occurredAt === 'string' && event.occurredAt === state.finishedAt;
+
+  function rejectedByConstraint(error) {
+    // Both backends roll back on a database constraint rejection.
+    // SQLite stores the primary result code in the low byte of the extended code.
+    const sqliteConstraint = 19;
+    return (error?.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === sqliteConstraint)
+      || (error?.severity === 'ERROR' && /^23\d{3}$/.test(error.code));
+  }
+
+  function reconcileSnapshot(job, saved) {
+    const { run, pendingLaneOutcome } = job;
+    if (saved?.id !== run.id) throw new Error('Missing run during write recovery');
+    const outcomes = saved.events.filter(event => terminalRunEvent(event.type));
+    const [outcome] = outcomes;
+    if (outcomes.length > 1 || Boolean(outcome) !== terminal.has(saved.status)
+      || (outcome && !matchesOutcome(outcome, 'run', saved))
+      || (terminal.has(run.status) && (run.status !== saved.status || run.finishedAt !== saved.finishedAt))) {
+      throw new Error('Inconsistent terminal run snapshot and journal');
+    }
+
+    const savedLanes = new Map(saved.lanes.map(lane => [lane.modelId, lane]));
+    const laneOutcomes = new Map();
+    for (const event of saved.events) {
+      if (!terminalLaneEvent(event.type)) continue;
+      const lane = savedLanes.get(event.laneId);
+      if (!lane || laneOutcomes.has(event.laneId) || !matchesOutcome(event, 'lane', lane)
+        || (lane.status === 'completed' && !lane.evaluation)) {
+        throw new Error('Inconsistent terminal lane snapshot and journal');
+      }
+      laneOutcomes.set(event.laneId, event);
+    }
+    if (savedLanes.size !== run.lanes.length || savedLanes.size !== saved.lanes.length) {
+      throw new Error('Inconsistent run lanes during write recovery');
+    }
+    for (const lane of run.lanes) {
+      const durable = savedLanes.get(lane.modelId);
+      // Run recovery can mark an unfinished lane failed without a lane event.
+      const failedWithRun = outcome?.type === 'run.failed' && durable?.status === 'failed' && !durable.finishedAt;
+      if (!durable || (terminal.has(durable.status) && !laneOutcomes.has(lane.modelId) && !failedWithRun)
+        || (terminal.has(lane.status) && (lane.status !== durable.status || lane.finishedAt !== durable.finishedAt))) {
+        throw new Error('Inconsistent run lanes during write recovery');
+      }
+    }
+    const confirmed = pendingLaneOutcome && laneOutcomes.get(pendingLaneOutcome.laneId);
+    if (pendingLaneOutcome) {
+      // A read that omits a reserved event can race the original commit.
+      if (!confirmed || confirmed.type !== pendingLaneOutcome.type
+        || (pendingLaneOutcome.sequence !== undefined && confirmed.sequence !== pendingLaneOutcome.sequence)
+        || (pendingLaneOutcome.occurredAt !== undefined && confirmed.occurredAt !== pendingLaneOutcome.occurredAt)) {
+        throw new Error('Unable to confirm the pending lane outcome');
+      }
+    }
+
+    // Other lanes can still hold live output and metrics that are ahead of storage.
+    for (const lane of run.lanes) {
+      if (outcome || laneOutcomes.has(lane.modelId)) Object.assign(lane, savedLanes.get(lane.modelId));
+    }
+    run.status = saved.status;
+    run.startedAt = saved.startedAt;
+    run.finishedAt = saved.finishedAt;
+    if (confirmed && pendingLaneOutcome.countBytes) job.eventBytes += byteLength(confirmed);
+    job.pendingLaneOutcome = undefined;
+    return confirmed;
+  }
+
+  async function reconcileWrite(job) {
+    try {
+      return reconcileSnapshot(job, await store.get(job.run.id));
+    } catch (error) {
+      settlementUncertain = true;
+      throw error;
+    }
+  }
+
+  function enqueue(job, operation, recovering = false) {
+    const write = job.writes.then(async () => {
+      if (job.writeFailed || recovering) {
+        await reconcileWrite(job);
+        job.writeFailed = false;
+      }
+      return operation();
+    });
     job.writes = write.catch(() => { job.writeFailed = true; });
     return write;
   }
 
-  function record(job, event, update) {
+  function record(job, event, update, recovering = false) {
     return enqueue(job, async () => {
-      if (!update) return append(job, event);
       const { run } = job;
+      const laneTerminal = terminalLaneEvent(event.type);
+      if ((terminalRunEvent(event.type) && terminal.has(run.status))
+        || (laneTerminal && run.lanes.some(lane => lane.modelId === event.laneId && terminal.has(lane.status)))) {
+        return undefined;
+      }
+      if (!update) return append(job, event);
+      let reserved;
       const snapshot = saved => {
         const draft = structuredClone(run);
         update(saved, draft);
-        return safe(snapshotForStore(draft));
+        const state = safe(snapshotForStore(draft));
+        reserved = saved;
+        return state;
       };
       let saved;
-      if (typeof store.transition === 'function') {
-        saved = await store.transition(run.id, safe(event), snapshot);
-        job.eventBytes += byteLength(saved);
-      } else {
-        // Injected stores can use the original append and save interface.
-        saved = await append(job, event);
-        await store.save(snapshot(saved));
+      const atomic = typeof store.transition === 'function';
+      try {
+        if (atomic) {
+          saved = await store.transition(run.id, safe(event), snapshot);
+          job.eventBytes += byteLength(saved);
+        } else {
+          // Injected stores can use the original append and save interface.
+          saved = await append(job, event);
+          await store.save(snapshot(saved));
+        }
+      } catch (error) {
+        if (laneTerminal && (!atomic || (reserved && !rejectedByConstraint(error)))) {
+          job.pendingLaneOutcome = {
+            type: event.type, laneId: event.laneId, sequence: reserved?.sequence,
+            occurredAt: reserved?.occurredAt, countBytes: !saved,
+          };
+          // Try to confirm the lane while this write still owns the queue.
+          return reconcileWrite(job);
+        }
+        if (terminalRunEvent(event.type)) settlementUncertain = true;
+        throw error;
       }
       // Apply the committed fields without replacing lanes held by active work.
       update(saved, run);
       return saved;
-    });
+    }, recovering);
   }
 
   function questionEvent(type, question, extra = {}) {
@@ -717,7 +861,9 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       }
     }
     if (job.writeFailed || results.some(result => result.status === 'rejected')) {
-      throw new Error('Incomplete run journal.');
+      await enqueue(job, () => {
+        if (run.lanes.some(lane => !terminal.has(lane.status))) throw new Error('Incomplete run journal.');
+      }, true);
     }
     const completed = run.lanes.filter(lane => lane.status === 'completed').length;
     const status = completed === run.lanes.length ? 'completed'
@@ -732,19 +878,6 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     // A transaction can commit before the client loses its acknowledgement.
     // Keep the process fenced even if another read can recover the outcome.
     if (job.writeFailed) settlementUncertain = true;
-    const saved = await store.get(job.run.id);
-    if (!saved) throw new Error('Missing run during recovery');
-    const outcomes = saved.events.filter(event => terminalRunEvent(event.type));
-    if (outcomes.length || terminal.has(saved.status)) {
-      if (outcomes.length !== 1 || outcomes[0].type !== 'run.' + saved.status
-        || outcomes[0].occurredAt !== saved.finishedAt) {
-        throw new Error('Inconsistent terminal snapshot and journal');
-      }
-      job.run.status = saved.status;
-      job.run.finishedAt = saved.finishedAt;
-      job.run.lanes = saved.lanes;
-      return;
-    }
     // Only the owner can write snapshots. The store also checks the latest
     // snapshot under its write lock in case the original commit is still in flight.
     await record(job, { type: 'run.failed' }, (event, target) => {
@@ -753,7 +886,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       for (const lane of target.lanes) {
         if (!terminal.has(lane.status)) lane.status = 'failed';
       }
-    });
+    }, true);
   }
 
   async function create(input) {
@@ -838,15 +971,20 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   }
 
   async function review(id, input) {
-    fields(input, ['modelId', 'score', 'reason', 'reviewer', 'ratings', 'blind']);
-    const { modelId, score, reason, reviewer, ratings, blind } = input;
+    fields(input, ['modelId', 'score', 'reason', 'reviewer', 'ratings', 'blind', 'notes']);
+    const { modelId, score, reason, reviewer, ratings, blind, notes } = input;
     const rubric = Object.hasOwn(input, 'ratings');
-    if (rubric) requireInput(blind === true && !Object.hasOwn(input, 'score'), 'Submit blind criterion ratings without a score.');
-    else requireInput(!Object.hasOwn(input, 'blind') && Number.isFinite(score) && score >= 0 && score <= 100,
-      'Supply a score between 0 and 100 or submit blind criterion ratings.');
-    requireInput(validText(reason) && validText(reviewer), 'Specify a reviewer and a reason without credentials.');
-    requireInput(safeText(reason) === reason && safeText(reviewer) === reviewer,
-      'Specify a reviewer and a reason without credentials.');
+    if (rubric) requireInput(typeof blind === 'boolean' && !Object.hasOwn(input, 'score'),
+      'Specify the review type and submit criterion ratings without a score.');
+    else requireInput(!Object.hasOwn(input, 'blind') && !Object.hasOwn(input, 'notes')
+      && Number.isFinite(score) && score >= 0 && score <= 100,
+    'Supply a score between 0 and 100 or submit criterion ratings.');
+    requireInput(validText(reviewer), 'Specify a reviewer without credentials.');
+    requireInput(safeText(reviewer) === reviewer, 'Specify a reviewer without credentials.');
+    requireInput(rubric ? reason === undefined || validText(reason) : validText(reason),
+      rubric ? 'Specify a reviewer and an optional reason without credentials.' : 'Specify a reviewer and a reason without credentials.');
+    requireInput(reason === undefined || safeText(reason) === reason,
+      'Specify a reason without credentials.');
     const run = await get(id);
     const lane = run.lanes.find(candidate => candidate.modelId === modelId);
     requireInput(lane, 'Select a model from this run.');
@@ -854,9 +992,18 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       throw new RequestError(409, 'Only completed answers in a finished run can be reviewed.');
     }
     const recorded = {
-      type: 'review.recorded', laneId: modelId, score, reason: reason.trim(), reviewer: reviewer.trim(),
+      type: 'review.recorded', laneId: modelId, score, ...(reason !== undefined && { reason: reason.trim() }), reviewer: reviewer.trim(),
     };
-    if (rubric) Object.assign(recorded, { score: criterionScore(ratings, run.scenario.criteria), ratings, blind });
+    if (rubric) {
+      requireInput(blind || run.scenario.reviewCriteria?.length, 'Use blind review for this scenario.');
+      requireInput(lane.output?.trim(), 'This model returned no final product.');
+      const criteria = reviewCriteriaFor(run);
+      const cleanedNotes = reviewNotes(notes, criteria, safeText);
+      Object.assign(recorded, {
+        score: criterionScore(ratings, criteria), ratings, blind,
+        ...(cleanedNotes && { notes: cleanedNotes }),
+      });
+    }
     await store.append(id, safe(recorded));
     return get(id);
   }

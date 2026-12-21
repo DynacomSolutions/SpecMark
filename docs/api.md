@@ -29,7 +29,9 @@ Credentials and private gateway metadata never appear in this response.
 
 ## Runs
 
-`POST /api/runs` accepts `scenarioId`, `modelIds`, and optional `scenarioVersion`, `prompt`, `settings`, `anchorUtc`, and `questionMode`. `questionMode` is `ask` for human questions or `auto` for gateway self-resolution. If omitted, the direct baseline protocol remains active. The server returns HTTP 202 with the queued run snapshot.
+`POST /api/runs` accepts `scenarioId`, `modelIds`, and optional `scenarioVersion`, `prompt`, `settings`, `anchorUtc`, `questionMode`, and `partIds`. `questionMode` is `ask` for human questions or `auto` for gateway self-resolution. If omitted, the direct baseline protocol remains active. The server returns HTTP 202 with the queued run snapshot.
+
+Use `partIds` to select benchmark tasks by their registered criterion IDs. The array must contain at least one distinct ID from that benchmark. Omit it or supply all IDs for the original full benchmark. For a strict subset, the server builds the focused prompt and records `scenario.partIds` and `scenario.criteria` in catalogue order. An explicit `prompt` that differs from that generated prompt requires human scoring. Task selection applies to all lanes independently of question mode and per-model settings.
 
 | Setting | Accepted value |
 | --- | --- |
@@ -71,14 +73,16 @@ A gateway failure can provide `lane.failure` with `failureKind`, optional HTTP `
 
 | Form | JSON fields |
 | --- | --- |
-| Criterion ratings | `modelId`, `reviewer`, `reason`, `ratings`, and `blind: true`. Include every criterion ID from the saved run in `ratings`, each with an integer from 1 to 5. |
+| Criterion ratings | `modelId`, `reviewer`, optional `reason`, `ratings`, and an explicit `blind` boolean. Classic scenarios require `true`. Use `false` only to score a visible product with a saved `reviewCriteria` rubric. Include every criterion ID from the saved run in `ratings`, each with an integer from 1 to 5. A sparse optional `notes` object may contain non-empty text keyed by reviewed criterion ID. |
 | Legacy score | `modelId`, `reviewer`, `reason`, and a numerical `score` from 0 to 100. |
 
-Reviews apply only to completed lanes in a finished run. The API uses the supplied reviewer name and requires no reviewer login. Each entry is appended to the event history. The response lists all reviews with their individual scores and the previous displayed score.
+Reviews apply only to completed lanes in a finished run. The API uses the supplied reviewer name and requires no reviewer login. Each entry is appended to the event history. The response lists all reviews with their individual scores and the previous displayed score. New scenarios can provide `reviewCriteria` with short labels and concrete descriptions. Scoring uses `reviewCriteria` when present and falls back to `criteria` for classic scenarios. Visible and blind reviews record the review type separately. Both count towards the latest score per reviewer. Criterion notes remain in the review response and are excluded from prompts, archives, and diagnostics.
 
 The score for a criterion review is `25 × (mean rating − 1)`, with equal weight for each criterion. The server uses the latest criterion review from each distinct reviewer name, after trimming whitespace and ignoring case. It reports the median as `lane.reviewedScore`. `lane.reviewSummary` reports `median`, `spread` (highest minus lowest score), and `reviewerCount`. A lane with only legacy scores uses its latest legacy score.
 
 Custom prompts leave checks and automated scores unset for human review. Built-in prompts can receive a provisional quality and coverage score when efficiency data is incomplete. The saved automated evaluation and gate result remain available throughout review.
+
+Focused runs use only the selected criteria for automated checks and blind ratings. The `focused` automated score uses quality and coverage. Focused evaluations leave the full gate and clean first-pass status unset.
 
 ## Errors
 

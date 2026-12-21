@@ -34,7 +34,9 @@ async function fixture(t) {
       gates.push(gate);
       return gate;
     },
-    async worker(releaseId, { run = async () => output, archiveRun, overrides = {} } = {}) {
+    async worker(releaseId, {
+      run = async () => output, archiveRun, overrides = {}, gatewayModels = models, listen = true,
+    } = {}) {
       const path = join(root, (releaseId ?? 'standalone') + '.json');
       const env = {
         HOST: host, PORT: '0', SPECMARK_METRICS_PORT: '0', SPECMARK_DB_PATH: join(root, 'runs.sqlite'),
@@ -43,14 +45,14 @@ async function fixture(t) {
       };
       const store = await createStore(env);
       const app = await createApplication({
-        env, store, gateway: { configured: true, models, run }, archiveRun,
+        env, store, gateway: { configured: true, models: gatewayModels, run }, archiveRun,
         startTelemetry: async () => ({ stop: async () => ({}) }),
       });
       apps.push(app);
       const { runner, server } = app;
-      const { port } = await app.listen();
+      const port = listen ? (await app.listen()).port : undefined;
       const origin = 'http://' + host + ':' + port;
-      const metricsUrl = 'http://' + host + ':' + app.metricsServer.address().port + '/metrics';
+      const metricsUrl = listen ? 'http://' + host + ':' + app.metricsServer.address().port + '/metrics' : undefined;
       async function write(policy) {
         await writeFile(path + '.next', typeof policy === 'string' ? policy : JSON.stringify(policy));
         await rename(path + '.next', path);
@@ -292,10 +294,181 @@ test('recovers a committed completion after a lost reply without a second termin
   assert.match(await old.scrape(), /specmark_release_retirement_ready\{[^}]+\} 0/);
 });
 
+test('reconciles a committed lane completion before the queue can write lane.failed', options, async t => {
+  const { worker } = await fixture(t);
+  const old = await worker('old', { listen: false });
+  const reader = await worker('reader', { listen: false });
+  await old.policy('open');
+  const transition = old.store.transition;
+  old.store.transition = async (id, event, derive) => {
+    const saved = await transition(id, event, derive);
+    if (event.type === 'lane.completed') throw new Error('Response lost after lane commit.');
+    return saved;
+  };
+  const { id } = await old.runner.create(input);
+  await old.policy('closed', 'r2');
+  await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+  const saved = await reader.store.get(id);
+  assert.equal(saved.lanes[0].status, 'completed');
+  assert.ok(saved.lanes[0].evaluation);
+  assert.equal(saved.events.filter(event => event.type.startsWith('lane.')).map(event => event.type).at(-1),
+    'lane.completed');
+  assert.equal(saved.events.some(event => event.type === 'lane.failed'), false);
+  assert.equal(saved.status, 'completed');
+});
+
+test('preserves both lane results when another lane queues a write before a lost completion reply', options, async t => {
+  const { worker, gate } = await fixture(t);
+  const second = { id: 'second', label: 'Second', provider: 'fixture' };
+  const secondStarted = gate();
+  const firstCommitted = gate();
+  const secondQueued = gate();
+  const calls = [];
+  const old = await worker('old', {
+    listen: false,
+    gatewayModels: [...models, second],
+    async run({ modelId, onEvent }) {
+      calls.push(modelId);
+      if (modelId === second.id) {
+        secondStarted.resolve();
+        await firstCommitted.promise;
+        const write = onEvent({ type: 'usage.recorded', modelId, outputTokens: 4 });
+        secondQueued.resolve();
+        await write;
+      } else {
+        await secondStarted.promise;
+      }
+      return { ...output, output: 'Answer from ' + modelId };
+    },
+  });
+  await old.policy('open');
+  const transition = old.store.transition;
+  const attempts = [];
+  old.store.transition = async (id, event, derive) => {
+    attempts.push([event.type, event.laneId]);
+    const saved = await transition(id, event, derive);
+    if (event.type === 'lane.completed' && event.laneId === 'offline') {
+      firstCommitted.resolve();
+      await secondQueued.promise;
+      throw new Error('Response lost after lane commit.');
+    }
+    return saved;
+  };
+  const { id } = await old.runner.create({ ...input, modelIds: ['offline', second.id] });
+  await old.policy('closed', 'r2');
+  await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+  const saved = await old.store.get(id);
+  assert.deepEqual(calls.sort(), ['offline', second.id]);
+  assert.equal(saved.status, 'completed');
+  for (const lane of saved.lanes) {
+    assert.equal(lane.status, 'completed');
+    assert.equal(lane.output, 'Answer from ' + lane.modelId);
+    assert.ok(lane.evaluation);
+  }
+  assert.deepEqual(attempts.filter(([type]) => type === 'lane.failed'), []);
+  assert.deepEqual(saved.events.filter(event => ['lane.completed', 'usage.recorded'].includes(event.type))
+    .map(({ type, laneId }) => [type, laneId]),
+  [['lane.completed', 'offline'], ['usage.recorded', second.id], ['lane.completed', second.id]]);
+  assert.deepEqual(old.runner.metrics().lanes, { completed: 2, failed: 0, cancelled: 0 });
+  assert.equal(retirement(old).ready, true);
+});
+
+test('a lane completion rejected before reservation can record one lane failure', options, async t => {
+  const { worker } = await fixture(t);
+  let calls = 0;
+  const old = await worker('old', {
+    listen: false,
+    async run() {
+      calls++;
+      return output;
+    },
+  });
+  await old.policy('open');
+  const { transition } = old.store;
+  old.store.transition = async (id, event, derive) => {
+    if (event.type === 'lane.completed') throw new Error('Write rejected before reservation.');
+    return transition(id, event, derive);
+  };
+  const { id } = await old.runner.create(input);
+  await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+  const saved = await old.store.get(id);
+  assert.equal(calls, 1);
+  assert.equal(saved.status, 'failed');
+  assert.equal(saved.lanes[0].status, 'failed');
+  assert.deepEqual(saved.events.filter(event => event.type.startsWith('lane.')).map(event => event.type),
+    ['lane.queued', 'lane.started', 'lane.failed']);
+});
+
+test('confirms a committed lane after a transient recovery read failure', options, async t => {
+  const { worker } = await fixture(t);
+  const old = await worker('old', { listen: false });
+  await old.policy('open');
+  const { transition, get } = old.store;
+  const attempts = [];
+  old.store.transition = async (id, event, derive) => {
+    attempts.push(event.type);
+    const saved = await transition(id, event, derive);
+    if (event.type === 'lane.completed') {
+      old.store.get = async () => {
+        old.store.get = get;
+        throw new Error('Recovery read temporarily unavailable.');
+      };
+      throw new Error('Response lost after lane commit.');
+    }
+    return saved;
+  };
+  const { id } = await old.runner.create(input);
+  await old.policy('closed', 'r2');
+  await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+  const saved = await get(id);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.lanes[0].status, 'completed');
+  assert.ok(saved.lanes[0].evaluation);
+  assert.deepEqual(attempts, ['run.started', 'lane.started', 'lane.completed', 'run.completed']);
+  assert.equal(retirement(old).ready, false);
+});
+
+for (const problem of ['unavailable', 'inconsistent', 'stale']) {
+  test('preserves a committed lane and fences retirement when lane recovery evidence is ' + problem, options, async t => {
+    const { worker } = await fixture(t);
+    const archives = [];
+    const old = await worker('old', { listen: false, archiveRun: async run => archives.push(run.status) });
+    await old.policy('open');
+    const { transition, get } = old.store;
+    const attempts = [];
+    old.store.transition = async (id, event, derive) => {
+      attempts.push(event.type);
+      const before = problem === 'stale' && event.type === 'lane.completed' ? await get(id) : undefined;
+      const saved = await transition(id, event, derive);
+      if (event.type === 'lane.completed') {
+        old.store.get = async id => {
+          if (problem === 'unavailable') throw new Error('Storage unavailable');
+          if (before) return before;
+          const durable = await get(id);
+          durable.lanes[0].finishedAt = null;
+          return durable;
+        };
+        throw new Error('Response lost after lane commit.');
+      }
+      return saved;
+    };
+    const { id } = await old.runner.create(input);
+    await old.policy('closed', 'r2');
+    await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
+    const saved = await get(id);
+    assert.equal(saved.lanes[0].status, 'completed');
+    assert.ok(saved.lanes[0].evaluation);
+    assert.equal(saved.status, 'running');
+    assert.deepEqual(attempts, ['run.started', 'lane.started', 'lane.completed']);
+    assert.deepEqual(archives, []);
+    assert.equal(retirement(old).ready, false);
+  });
+}
+
 test('a rolled-back terminal transition can record one failure and keeps retirement fenced', options, async t => {
   const { worker } = await fixture(t);
-  const old = await worker('old');
-  const reader = await worker('reader');
+  const old = await worker('old', { listen: false });
+  const reader = await worker('reader', { listen: false });
   await old.policy('open');
   const transition = old.store.transition;
   old.store.transition = async (id, event, derive) => {
@@ -316,8 +489,8 @@ for (const problem of ['unavailable', 'inconsistent']) {
   test('holds retirement and skips archival when recovery evidence is ' + problem, options, async t => {
     const { worker } = await fixture(t);
     const archives = [];
-    const old = await worker('old', { archiveRun: async run => archives.push(run.status) });
-    const reader = await worker('reader');
+    const old = await worker('old', { listen: false, archiveRun: async run => archives.push(run.status) });
+    const reader = await worker('reader', { listen: false });
     await old.policy('open');
     const { transition, get } = old.store;
     const attempts = [];
@@ -349,7 +522,7 @@ for (const problem of ['unavailable', 'inconsistent']) {
 for (const stage of ['create', 'terminal', 'archive']) {
   test('an unconfirmed ' + stage + ' write holds retirement', options, async t => {
     const { worker } = await fixture(t);
-    const old = await worker('old', { archiveRun: stage === 'archive' ? async () => {} : undefined });
+    const old = await worker('old', { listen: false, archiveRun: stage === 'archive' ? async () => {} : undefined });
     await old.policy('open');
     const ioFailure = new Error('Synthetic lost write acknowledgement.');
     if (stage === 'create') {
