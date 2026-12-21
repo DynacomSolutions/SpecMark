@@ -134,6 +134,7 @@ export function requestBody(scenario, anchorUtc, modelIds, prompt, settings, que
   return {
     scenarioId: scenario.id, scenarioVersion: scenario.version, anchorUtc,
     modelIds: [...modelIds], prompt, settings: { ...settings },
+    ...(scenario.partIds && { partIds: [...scenario.partIds] }),
     ...(questionMode !== undefined && { questionMode }),
   };
 }

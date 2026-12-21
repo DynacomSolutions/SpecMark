@@ -6,6 +6,8 @@ The eight benchmarks use synthetic tasks and fixtures. Keep prompts, exports and
 
 Each version defines four criteria, with weights for quality (Q), coverage (C) and efficiency (E). The linked source defines the exact prompt, reference evidence, budgets and evaluator. A run retains its scenario version and recorded results.
 
+Each criterion is a selectable task. A focused run asks for the selected tasks and keeps their IDs with the saved rubric. Selecting all four uses the original full benchmark. Sample replay uses the catalogue answers and applies the recorded task selection to their scoring and review.
+
 | ID and version | Scenario | Automated evidence | Weights Q/C/E | Gate ceiling |
 | --- | --- | --- | --- | --- |
 | [BM-01 v2](../src/scenarios/bm01.js) | Assistant brief and patch | Matches 12 primary and four boundary vector results, three design trade-offs and a linked recommendation. Checks for a code block. | 45/35/20% | 60 |
@@ -32,6 +34,7 @@ Quality measures correctness. Coverage measures criterion evidence. Efficiency u
 | `full` | Quality, coverage and all required efficiency inputs. |
 | `quality-coverage-cost-latency` | Quality and coverage plus efficiency from known cost and latency. A suitable resource measure is missing. |
 | `quality-coverage` | Quality and coverage only. Cost or latency evidence is incomplete. |
+| `focused` | Quality and coverage for the selected tasks. Full gate, clean first-pass and efficiency results are unset. |
 | `manual` | Automated score unavailable, including for an edited prompt. |
 
 An incomplete spend subtotal cannot substitute for total cost. Runner samples cannot stand in for a model's resource measurement. Replay scores and metrics describe the simulated fixtures.

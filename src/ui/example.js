@@ -82,7 +82,8 @@ export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc, setti
   const sorted = sortEvents(events);
   const record = {
     id, createdAt, anchorUtc, example: true, status: 'completed', prompt: scenario.prompt,
-    scenario, models: modelIds.map(id => examples.find(model => model.id === id)), modelIds: [...modelIds], lanes,
+    scenario: structuredClone(scenario),
+    models: modelIds.map(id => examples.find(model => model.id === id)), modelIds: [...modelIds], lanes,
     events: sorted, settings: structuredClone(settings), reviews: [],
     finishedAt: sorted.at(-1).occurredAt,
   };

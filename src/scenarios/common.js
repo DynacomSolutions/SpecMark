@@ -62,6 +62,19 @@ export function scoreScenario(scenario, outputString, metrics, checkers, gateIds
   const passed = checks.filter((check) => check.passed === true).length;
   const covered = results.filter((check) => check.covered === true).length;
   const coverage = checks.length && (answered.length || covered) ? (covered / checks.length) * 100 : null;
+  if (scenario.partIds) {
+    const quality = answered.length ? (passed / checks.length) * 100 : null;
+    const { quality: qualityWeight, coverage: coverageWeight } = scenario.weights;
+    const score = quality === null ? null
+      : (quality * qualityWeight + coverage * coverageWeight) / (qualityWeight + coverageWeight);
+    return {
+      score: score === null ? null : Number(score.toFixed(2)),
+      scoreBasis: score === null ? 'manual' : 'focused',
+      efficiencyBasis: null,
+      checks, dimensions: { quality, coverage, efficiency: null },
+      gatePassed: null, firstPassClean: null,
+    };
+  }
   const quality = assessment.quality ?? (answered.length ? (passed / checks.length) * 100 : null);
   const gateChecks = gateIds.map((id) => checks.find((check) => check.id === id));
   const gatePassed = Object.hasOwn(assessment, 'gatePassed') ? assessment.gatePassed : gateChecks.length ? (gateChecks.every((check) => check?.passed === true) ? true : gateChecks.some((check) => check?.passed === false) ? false : null) : null;

@@ -110,7 +110,7 @@ export function evaluate(output, metrics, provided = scenario) {
   const picks = supported.filter(option => option.id === rec?.option);
   const linked = picks.length === 1 && byId.get(rec.option).length === 1
     && rec.priority === picks[0].benefit && Array.isArray(rec.criteria)
-    && rec.criteria.length === 3 && provided.criteria.slice(0, 3).every(({ id }) => rec.criteria.includes(id));
+    && rec.criteria.length === 3 && scenario.criteria.slice(0, 3).every(({ id }) => rec.criteria.includes(id));
   const checks = {
     'AC-01.1': () => evidence(allOptions, 'All three designs have the correct benefit and drawback.',
       `${tradeOffs} of ${provided.optionCount} designs have distinct IDs and supported trade-offs.`, options.length > 0),
