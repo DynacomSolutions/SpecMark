@@ -93,6 +93,11 @@
             <button type="button" id="criteria" aria-expanded="false" aria-controls="checklist" disabled>
               <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks">Checks</span>
             </button>
+            <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
+              <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
+              <span>Answer automatically</span>
+            </label>
+            <span id="questionModeHelp" class="sr-only">Resolve routine clarifications automatically. Approvals still require a person.</span>
             <button type="button" id="resumeRun" hidden><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg>Open current run</button>
             <button type="submit" class="primary" id="runButton" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>
               <svg class="icon" aria-hidden="true"><use href="#icon-run"/></svg>Run
@@ -109,6 +114,8 @@
           <h2 id="runSummary"></h2>
           <span id="status" role="status">Connecting…</span>
           <span id="mode" class="mode"></span>
+          <span id="runTiming" class="subtle" hidden></span>
+          <button type="button" id="waitingQuestions" aria-controls="lanes" hidden></button>
           <button type="button" id="runCancel" hidden>Cancel run</button>
           <div id="navigation" hidden>
             <button id="previous" aria-label="Previous model" title="Previous model"><svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg></button>

@@ -16,7 +16,12 @@ const samples = [
   { latencyMs: 3300, ttftMs: 410, inputTokens: 796, outputTokens: 302, costUsd: .0068 },
 ];
 
-export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc, settings = {} }) {
+function sortEvents(events) {
+  events.sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
+  return events.map((event, index) => ({ ...event, sequence: index + 1 }));
+}
+
+export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc, settings = {}, questionMode }) {
   const time = offset => new Date(Date.parse(createdAt) + offset).toISOString();
   const events = [];
   const lanes = modelIds.map(modelId => {
@@ -53,31 +58,95 @@ export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc, setti
       startedAt: createdAt, finishedAt: time(metrics.latencyMs),
     };
   });
-  events.sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
-  events.forEach((event, index) => { event.sequence = index + 1; });
-  return {
-    id, createdAt, anchorUtc, example: true, status: 'completed', prompt: scenario.prompt,
-    scenario, models: modelIds.map(id => examples.find(model => model.id === id)), modelIds: [...modelIds], lanes, events, settings: structuredClone(settings), reviews: [],
-    finishedAt: events.at(-1).occurredAt,
+  const laneId = modelIds[0];
+  const question = laneId && questionMode && {
+    id: 'sample-clarification', laneId, modelId: examples.find(model => model.id === laneId).steps?.[0] ?? laneId,
+    step: 1, text: 'Should I use the time already specified in this scenario?', scope: 'main',
+    askedAt: time(240), blocking: true,
   };
+  if (question) {
+    const { id: questionId, askedAt: occurredAt, ...fields } = question;
+    events.push({ ...fields, questionId, occurredAt,
+      type: questionMode === 'ask' ? 'question.asked' : 'question.auto_resolved' });
+    if (questionMode === 'auto') {
+      events.push({ ...fields, questionId, occurredAt, type: 'question.answered', source: 'auto',
+        answer: 'Use the time already specified in the scenario.' });
+    }
+  }
+  const sorted = sortEvents(events);
+  const record = {
+    id, createdAt, anchorUtc, example: true, status: 'completed', prompt: scenario.prompt,
+    scenario, models: modelIds.map(id => examples.find(model => model.id === id)), modelIds: [...modelIds], lanes,
+    events: sorted, settings: structuredClone(settings), reviews: [],
+    finishedAt: sorted.at(-1).occurredAt,
+  };
+  if (!question) return record;
+  return { ...record, questionMode, ...(questionMode === 'ask' && { demoQuestion: question }),
+    ...replayTiming(record, Date.parse(record.finishedAt), lanes) };
+}
+
+export function answerExample(example, questionId, answer, elapsedMs) {
+  const question = example.demoQuestion;
+  const reply = answer.trim();
+  const cutoff = Date.parse(example.createdAt) + elapsedMs;
+  const asked = Date.parse(question?.askedAt);
+  if (!question || question.id !== questionId || example.demoAnsweredAt || !reply || cutoff < asked) {
+    throw new Error('This simulated question is no longer waiting for an answer.');
+  }
+  const shift = time => new Date(Date.parse(time) + cutoff - asked).toISOString();
+  const answeredAt = new Date(cutoff).toISOString();
+  const events = sortEvents([
+    ...example.events.map(event => event.laneId === question.laneId && Date.parse(event.occurredAt) > asked
+      ? { ...event, occurredAt: shift(event.occurredAt) } : event),
+    { type: 'question.answered', questionId, occurredAt: answeredAt, laneId: question.laneId,
+      modelId: question.modelId, text: question.text, scope: question.scope, step: question.step, answer: reply },
+  ]);
+  const lanes = example.lanes.map(lane => lane.modelId === question.laneId
+    ? { ...lane, finishedAt: shift(lane.finishedAt) } : lane);
+  const finishedAt = events.at(-1).occurredAt;
+  const resumed = { ...example, events, lanes, finishedAt, demoAnsweredAt: answeredAt };
+  return { ...resumed, ...replayTiming(resumed, Date.parse(finishedAt), lanes) };
+}
+
+function replayTiming(example, cutoff, lanes) {
+  const start = Date.parse(example.createdAt);
+  const question = example.demoQuestion;
+  const asked = Date.parse(question?.askedAt);
+  const waitsUntil = Math.min(cutoff, Date.parse(example.demoAnsweredAt ?? '') || cutoff);
+  const othersEnd = Math.max(asked, ...example.lanes
+    .filter(lane => lane.modelId !== question?.laneId).map(lane => Date.parse(lane.finishedAt)));
+  const humanWaitMs = question ? Math.max(0, waitsUntil - othersEnd) : 0;
+  const elapsedMs = Math.max(0, cutoff - start);
+  return { elapsedMs, humanWaitMs, activeMs: elapsedMs - humanWaitMs, lanes: lanes.map(lane => {
+    const elapsed = Math.min(cutoff, Date.parse(lane.finishedAt) || cutoff) - start;
+    const waiting = lane.modelId === question?.laneId ? Math.max(0, waitsUntil - asked) : 0;
+    return { ...lane, elapsedMs: elapsed, humanWaitMs: waiting, activeMs: elapsed - waiting };
+  }) };
 }
 
 export function replayFrame(example, elapsedMs, cancel = false) {
   const cutoff = Date.parse(example.createdAt) + elapsedMs;
-  const events = example.events.filter(event => Date.parse(event.occurredAt) <= cutoff);
+  const question = example.demoQuestion;
+  const asked = Date.parse(question?.askedAt);
+  const waiting = question && !example.demoAnsweredAt && cutoff >= asked;
+  const events = example.events.filter(event => Date.parse(event.occurredAt) <= cutoff
+    && (!waiting || event.laneId !== question.laneId || Date.parse(event.occurredAt) <= asked));
   const status = cancel ? 'cancelled' : 'running';
-  const lanes = example.lanes.map(lane => Date.parse(lane.finishedAt) <= cutoff ? lane
-    : { modelId: lane.modelId, status, output: '', metrics: {}, evaluation: null });
+  const lanes = example.lanes.map(lane => Date.parse(lane.finishedAt) <= cutoff
+    && !(waiting && lane.modelId === question.laneId) ? lane
+    : { modelId: lane.modelId, status, startedAt: example.createdAt, output: '', metrics: {}, evaluation: null });
   if (lanes.every(lane => lane.status === 'completed')) return example;
   if (cancel) {
     for (const lane of lanes.filter(lane => lane.status === 'cancelled')) {
       events.push({
-        type: 'lane.cancelled', laneId: lane.modelId, sequence: events.length + 1,
+        type: 'lane.cancelled', laneId: lane.modelId, sequence: (events.at(-1)?.sequence ?? 0) + 1,
         occurredAt: new Date(cutoff).toISOString(), text: 'Replay stopped.',
       });
     }
   }
-  return { ...example, status, lanes, events, finishedAt: cancel ? new Date(cutoff).toISOString() : null };
+  return { ...example, status, lanes, events, finishedAt: cancel ? new Date(cutoff).toISOString() : null,
+    ...(example.questionMode && replayTiming(example, cutoff, lanes)),
+    ...(example.questionMode && { pendingQuestions: waiting && !cancel ? [question] : [] }) };
 }
 
 // A sample review never crosses the network. Only fictional example runs use this store.

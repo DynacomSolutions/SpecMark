@@ -102,10 +102,11 @@ export function settingsFrom(fields) {
   return settings;
 }
 
-export function requestBody(scenario, anchorUtc, modelIds, prompt, settings) {
+export function requestBody(scenario, anchorUtc, modelIds, prompt, settings, questionMode) {
   return {
     scenarioId: scenario.id, scenarioVersion: scenario.version, anchorUtc,
     modelIds: [...modelIds], prompt, settings: { ...settings },
+    ...(questionMode !== undefined && { questionMode }),
   };
 }
 
@@ -197,13 +198,21 @@ const eventKinds = {
   'tool.failed': ['error', 'Tool failed'],
   'output.delta': ['message', 'Response'],
   'output.image': ['image', 'Image'],
+  'question.asked': ['message', 'Clarification'],
+  'question.answered': ['check', 'Answer'],
+  'question.auto_resolved': ['check', 'Clarification answered automatically'],
+  'question.cancelled': ['stop', 'Clarification cancelled'],
 };
 
 // Keep the transcript chronological, with a single block for adjacent streaming fragments.
 // Only provider summaries are displayed. Unknown event payloads never enter the DOM.
 export function timeline(run, lane) {
   const items = [];
-  const events = (run.events ?? []).filter(event => event.laneId === lane.modelId)
+  const laneId = lane.id ?? lane.modelId;
+  const matchesLane = event => event.laneId === laneId || event.laneId === lane.modelId;
+  const pending = new Map((isActive(run) ? run.pendingQuestions ?? [] : [])
+    .filter(matchesLane).map(question => [question.id, question]));
+  const events = (run.events ?? []).filter(matchesLane)
     .sort((a, b) => a.sequence - b.sequence);
   const latestAgent = events.findLast(event => event.type === 'agent.completed');
   const finalAgent = lane.status === 'completed' && latestAgent?.output === lane.output ? latestAgent : null;
@@ -220,6 +229,23 @@ export function timeline(run, lane) {
     if (type === 'lane.queued' && lane.status !== 'queued') continue;
     if (event === finalAgent || snapshots.has(event)) continue;
     const [icon, name] = eventKinds[type];
+    const questionId = event.questionId ?? event.question?.id;
+    if (type === 'question.asked') {
+      const question = pending.get(questionId);
+      pending.delete(questionId);
+      items.push({ sequence, occurredAt, icon, title: name, type, question, modelId: event.modelId,
+        scope: question?.scope ?? event.scope, step: question?.step ?? event.step, reused: event.reused,
+        text: question?.text ?? event.text ?? event.question?.text ?? '' });
+      continue;
+    }
+    if (type === 'question.answered') {
+      const automatic = event.source === 'auto' || event.mode === 'auto' || event.automatic === true;
+      const answer = event.answer ?? event.text ?? '';
+      const title = event.reused ? 'Previous answer reused' : automatic ? 'Automatic answer' : 'Your answer';
+      items.push({ sequence, occurredAt, icon, title,
+        type, modelId: event.modelId, text: answer });
+      continue;
+    }
     const label = type.startsWith('agent.') ? event.label ?? event.modelId
       : type.startsWith('tool.') ? event.tool : '';
     const title = label ? `${name} · ${label}` : name;
@@ -232,6 +258,10 @@ export function timeline(run, lane) {
     }
     items.push({ sequence, occurredAt, icon, title, text, type, modelId: event.modelId,
       image: type === 'output.image' ? safeImage(event.url) : null });
+  }
+  for (const question of pending.values()) {
+    items.push({ occurredAt: question.askedAt, icon: 'message', title: 'Clarification', type: 'question.asked',
+      text: question.text, scope: question.scope, step: question.step, modelId: question.modelId, question });
   }
   if (lane.error && !items.some(item => item.type === 'lane.failed')) {
     items.push({ type: 'lane.failed', icon: 'error', title: 'Request failed', text: lane.error });
@@ -304,6 +334,7 @@ export function apiClient(fetchRequest = fetch) {
     run: id => request(path(id)),
     create: input => request('runs', input),
     cancel: id => request(`${path(id)}/cancel`, {}),
+    answer: (id, questionId, answer) => request(`${path(id)}/answers`, { questionId, answer }),
     review: (id, input) => request(`${path(id)}/reviews`, input),
   };
 }

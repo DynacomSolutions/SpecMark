@@ -1,7 +1,8 @@
 import { scenarios, materializeScenario } from './scenarios.js';
 import { apiClient, isActive, requestBody } from './ui/runs.js';
 import { browseHistory, chooseModels, changeSettings, recordReview } from './ui/dialogs.js';
-import { examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
+import { answerExample, examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
+import { pendingQuestions, questionEditor, timingText, waitingForRun, waitingIndicator } from './ui/questions.js';
 import { element, icon, modelMark, showRun, stateLabel } from './ui/view.js';
 
 // Keep API requests rooted at /api when the app opens from /runs/<id>.
@@ -11,7 +12,12 @@ const prompt = byId('prompt');
 const scenarioPicker = byId('scenario');
 const lanes = byId('lanes');
 const runButton = byId('runButton');
+const autoAnswer = byId('answerAutomatically');
+const questionMode = () => autoAnswer.checked ? 'auto' : 'ask';
+const editor = questionEditor(element);
+const showWaiting = waitingIndicator(byId('waitingQuestions'), lanes);
 const activeKey = 'specmark.active-run';
+const replayKey = 'specmark.active-replay';
 const sampleAnchor = '2026-12-22T23:30:00.000Z';
 const defaultId = scenarios.find(s => s.id === 'BM-04')?.id ?? scenarios[0].id;
 const modelFor = id => run?.models?.find(model => model.id === id)
@@ -31,6 +37,7 @@ let run;
 let busy = false;
 let playbackSpeed = 1;
 let stopPlayback;
+let replyToReplay;
 let refreshTimer;
 let generation = 0;
 let routeGeneration = 0;
@@ -89,7 +96,7 @@ function updateControls() {
   byId('custom').hidden = !edited;
   byId('custom').textContent = live ? 'Edited · Manual scoring' : 'Restore the sample to replay';
   byId('restore').hidden = !edited || locked;
-  for (const id of ['models', 'settings', 'scenario']) byId(id).disabled = locked;
+  for (const id of ['models', 'settings', 'scenario', 'answerAutomatically']) byId(id).disabled = locked;
   for (const id of ['newRun', 'history']) byId(id).disabled = busy || (active && !live);
   byId('criteria').disabled = false;
   prompt.disabled = false;
@@ -100,6 +107,7 @@ function updateControls() {
   runButton.title = `${label} (Ctrl or Command + Enter)`;
   runButton.replaceChildren(icon('run'), label);
   if (busy) byId('status').textContent = active ? 'Cancelling…' : 'Starting…';
+  else if (waitingForRun(run)) byId('status').textContent = 'Run waiting for answers';
   else if (run) byId('status').replaceChildren(stateLabel(run.status));
   else byId('status').textContent = 'Ready';
   if (unavailable) notice('A model from this run is unavailable. Choose a registered model to run again.');
@@ -127,8 +135,13 @@ function render() {
   byId('runSummary').textContent = run?.scenario.title ?? scenario.title;
   byId('mode').replaceChildren(icon(run?.example || !live ? 'flask' : 'activity'),
     run?.example || !live ? 'Simulated replay' : 'Live');
+  const elapsedMs = run?.elapsedMs ?? ((Date.parse(run?.finishedAt) || Date.now()) - Date.parse(run?.createdAt));
+  const timing = timingText({ elapsedMs, activeMs: run?.activeMs, humanWaitMs: run?.humanWaitMs });
+  byId('runTiming').textContent = timing;
+  byId('runTiming').hidden = !timing;
   if (run?.example && !isActive(run)) localRuns.set(run.id, run);
-  showRun({ run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'), review, announce });
+  showRun({ run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'), review, announce, editor, answer, busy });
+  showWaiting(run);
   updateNavigation();
 }
 
@@ -136,6 +149,7 @@ function clearResults() {
   generation++;
   clearTimeout(refreshTimer);
   stopPlayback = undefined;
+  replyToReplay = undefined;
   run = null;
   rememberActive(null);
   lanes.scrollLeft = 0;
@@ -167,6 +181,43 @@ function review(answers) {
   });
 }
 
+function applySnapshot(next, expected) {
+  if (generation !== expected || next.id !== run?.id) return false;
+  const sequence = snapshot => snapshot.events?.at(-1)?.sequence ?? 0;
+  if (sequence(next) < sequence(run) || (!isActive(run) && isActive(next))) return false;
+  run = next;
+  if (!isActive(run)) rememberActive(null);
+  notice();
+  render();
+  return true;
+}
+
+async function answer(runId, questionId, text) {
+  if (busy || run?.id !== runId || !pendingQuestions(run).some(question => question.id === questionId)) {
+    throw new Error('This question is no longer available.');
+  }
+  if (run.example) {
+    if (!replyToReplay) throw new Error('Start a new replay to answer the simulated question.');
+    replyToReplay(questionId, text);
+    announce('Simulated answer sent.');
+    return;
+  }
+  const expected = generation;
+  try {
+    const next = await api.answer(runId, questionId, text);
+    if (applySnapshot(next, expected)) announce('Answer sent.');
+  } catch (error) {
+    if (generation === expected) {
+      const next = await api.run(runId).catch(() => null);
+      if (next && applySnapshot(next, expected) && !pendingQuestions(next).some(question => question.id === questionId)) {
+        announce('This question has closed.');
+        return;
+      }
+    }
+    throw error;
+  }
+}
+
 // Only the currently displayed run can update the view. Leaving a live run never cancels it.
 function scheduleRefresh() {
   if (!live || run?.example || !isActive(run)) return;
@@ -176,10 +227,7 @@ function scheduleRefresh() {
     try {
       const next = await api.run(id);
       if (generation !== expected) return;
-      run = next;
-      if (!isActive(run)) rememberActive(null);
-      notice();
-      render();
+      applySnapshot(next, expected);
     } catch {
       if (generation !== expected) return;
       notice('Connection interrupted. Retrying the status check. The server may still be running this benchmark.');
@@ -208,12 +256,27 @@ function selectedSettings() {
 function replay() {
   clearResults();
   const record = exampleRun(scenario, selected, {
-    id: `sample-${Date.now()}`, createdAt: new Date().toISOString(), anchorUtc, settings: selectedSettings(),
+    id: `sample-${Date.now()}`, createdAt: new Date().toISOString(), anchorUtc,
+    settings: selectedSettings(), questionMode: questionMode(),
   });
+  playReplay(record, playbackSpeed);
+  openRunPath();
+  render();
+}
+
+function playReplay(initial, speed) {
+  let record = initial;
   const started = performance.now();
-  const elapsed = () => Math.floor((performance.now() - started) * playbackSpeed);
+  const initialElapsed = Math.max(0, Date.now() - Date.parse(record.createdAt)) * speed;
+  const elapsed = () => Math.floor(initialElapsed + (performance.now() - started) * speed);
   const expected = generation;
   let timer;
+  function rememberReplay(active) {
+    try {
+      if (active) sessionStorage.setItem(replayKey, JSON.stringify({ record, speed }));
+      else sessionStorage.removeItem(replayKey);
+    } catch { /* Replay can run without session storage. */ }
+  }
   function showFrame(cancel = false) {
     if (generation !== expected) return;
     const offset = elapsed();
@@ -221,18 +284,28 @@ function replay() {
     render();
     if (!isActive(run)) {
       stopPlayback = undefined;
+      replyToReplay = undefined;
+      rememberReplay(false);
       try { saveExample(run); }
       catch { notice('The sample is visible, but this browser could not save it in history.'); }
       return;
     }
-    const next = record.events[run.events.length];
-    const gap = Date.parse(next.occurredAt) - Date.parse(record.createdAt) - offset;
-    timer = setTimeout(showFrame, Math.ceil(gap / playbackSpeed));
+    const startedAt = Date.parse(record.createdAt);
+    const waiting = run.pendingQuestions?.[0];
+    const next = record.events.find(event => Date.parse(event.occurredAt) > startedAt + offset
+      && event.laneId !== waiting?.laneId);
+    const gap = next ? (Date.parse(next.occurredAt) - startedAt - offset) / speed : Infinity;
+    timer = setTimeout(showFrame, Math.min(1000, Math.ceil(gap)));
   }
+  replyToReplay = (id, text) => {
+    record = answerExample(record, id, text, elapsed());
+    rememberReplay(true);
+    clearTimeout(timer);
+    showFrame();
+  };
   stopPlayback = () => { clearTimeout(timer); showFrame(true); };
+  rememberReplay(true);
   showFrame();
-  openRunPath();
-  render();
 }
 
 async function submitRun(cancel = false) {
@@ -243,10 +316,10 @@ async function submitRun(cancel = false) {
 
   generation++;
   clearTimeout(refreshTimer);
-  const input = requestBody(scenario, anchorUtc, selected, prompt.value, selectedSettings());
+  const input = requestBody(scenario, anchorUtc, selected, prompt.value, selectedSettings(), questionMode());
   busy = true;
   notice();
-  updateControls();
+  render();
   try {
     run = cancelling ? await api.cancel(run.id) : await api.create(input);
     rememberActive(isActive(run) ? run.id : null);
@@ -287,6 +360,7 @@ byId('criteria').onclick = () => {
 };
 byId('newRun').onclick = () => {
   settings = {};
+  autoAnswer.checked = true;
   selected = selected.filter(id => models.some(model => model.id === id));
   if (!selected.length) selected = models.slice(0, 1).map(model => model.id);
   chooseScenario(scenario.id);
@@ -347,11 +421,24 @@ async function restoreRoute() {
   }
   try {
     const localId = history.state?.runId;
+    if (isExampleRoute() && localId && run?.id !== localId) {
+      let replayState;
+      try { replayState = JSON.parse(sessionStorage.getItem(replayKey)); }
+      catch { /* Saved examples remain available when session storage is disabled. */ }
+      if (replayState?.record?.example && replayState.record.id === localId
+        && Number.isFinite(replayState.speed) && replayState.speed > 0) {
+        generation++;
+        clearTimeout(refreshTimer);
+        setScreen(true);
+        playReplay(replayState.record, replayState.speed);
+        return;
+      }
+    }
     const saved = isExampleRoute()
       ? (run?.example && run.id === localId ? run : null)
         ?? localRuns.get(localId) ?? exampleHistory().find(item => item.id === (localId ?? 'sample-preview'))
         ?? exampleRun(materializeScenario(defaultId, sampleAnchor), ['opus', 'astra', 'helium'],
-          { id: 'sample-preview', createdAt: sampleAnchor, anchorUtc: sampleAnchor })
+          { id: 'sample-preview', createdAt: sampleAnchor, anchorUtc: sampleAnchor, questionMode: 'auto' })
       : run?.id === id ? run : await api.run(id);
     if (expected !== routeGeneration) return;
     if (saved === run) { setScreen(true); render(); }

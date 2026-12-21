@@ -1,8 +1,12 @@
 import {
-  answerBlocks, checkSummary, duration, firstPassClean, formatNumber, isActive, laneScore, money,
+  checkSummary, duration, firstPassClean, formatNumber, isActive, laneScore, money,
   rankedLanes, resourceRows, runTotals, sumIfKnown, timeline,
 } from './runs.js';
 import { providerLogo } from './logos.js';
+import { questionContext, timingText } from './questions.js';
+import { renderRichAnswer as renderAnswer } from './rich-output.js';
+
+export { renderAnswer };
 
 export function element(tag, className, ...children) {
   const node = document.createElement(tag);
@@ -60,9 +64,20 @@ function metric(symbol, value, legend) {
   return cell;
 }
 
-function buildActivity(activity) {
+function buildActivity(activity, run, editor, answer, busy) {
   const thread = element('div', 'chat-activity');
   for (const item of activity) {
+    if (item.type.startsWith('question.')) {
+      const title = run.example ? `Simulated · ${item.title}` : item.title;
+      const context = item.type === 'question.asked'
+        ? questionContext({ ...item, blocking: item.question?.blocking }) : '';
+      thread.append(element('div', 'chat-question',
+        element('strong', '', icon(item.icon), title),
+        context && element('p', 'subtle', context),
+        item.text && element('p', 'event-text', item.text),
+        item.question && editor.form(item.question, (id, text) => answer(run.id, id, text), busy)));
+      continue;
+    }
     if (!item.text && !item.image) continue;
     if (item.type === 'output.delta') {
       thread.append(renderAnswer(item.text));
@@ -72,7 +87,8 @@ function buildActivity(activity) {
     entry.dataset.entry = String(item.sequence ?? item.type);
     entry.dataset.type = item.type;
     entry.open = item.icon === 'error' || Boolean(item.image);
-    if (item.text) entry.append(element('p', 'event-text', item.text));
+    if (item.text) entry.append(item.type === 'agent.completed'
+      ? renderAnswer(item.text) : element('p', 'event-text', item.text));
     if (item.image) {
       const image = element('img', 'attachment');
       image.src = item.image;
@@ -82,37 +98,6 @@ function buildActivity(activity) {
     thread.append(entry);
   }
   return thread;
-}
-
-function appendProse(node, text) {
-  for (const line of text.split(/(\r\n?|\n)/)) {
-    const heading = /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
-    const row = heading ? element('strong', 'answer-title') : node;
-    const content = heading ? heading[1] : line;
-    let start = 0;
-    for (const { 0: token, 1: code, 2: bold, index } of content.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*/g)) {
-      row.append(content.slice(start, index), code ? element('code', '', code) : element('strong', '', bold));
-      start = index + token.length;
-    }
-    row.append(content.slice(start));
-    if (heading) node.append(row);
-  }
-}
-
-export function renderAnswer(text) {
-  const answer = element('div', 'answer');
-  // Model output is untrusted. Every token enters the DOM as text.
-  for (const block of answerBlocks(text)) {
-    if (block.kind === 'code') {
-      const label = block.language ? element('div', 'code-language', block.language) : null;
-      answer.append(element('div', 'answer-code', label, element('pre', '', element('code', '', block.text))));
-    } else {
-      const prose = element('div', 'answer-prose');
-      appendProse(prose, block.text);
-      answer.append(prose);
-    }
-  }
-  return answer;
 }
 
 function copyResponse(text, answer, announce) {
@@ -200,14 +185,14 @@ function evidenceFor(run, lane, reviews) {
   return details;
 }
 
-function buildLane(run, lane, model, announce) {
+function buildLane(run, lane, model, announce, editor, answer, busy) {
   const heading = element('h3', '', modelName(model));
   const article = element('article', 'lane');
   article.dataset.lane = lane.modelId;
   article.setAttribute('aria-label', model.label ?? model.id);
   article.append(element('header', 'lane-header', heading, stateLabel(lane.status)));
   const activity = timeline(run, lane);
-  const body = element('div', 'transcript', buildActivity(activity));
+  const body = element('div', 'transcript', buildActivity(activity, run, editor, answer, busy));
   if (run.id) {
     body.tabIndex = 0;
     body.setAttribute('role', 'region');
@@ -222,19 +207,22 @@ function buildLane(run, lane, model, announce) {
 
   } else if (lane.status === 'completed') {
     body.append(element('p', 'subtle', 'No text returned.'));
-  } else if (lane.status === 'running' && !hasStream) {
+  } else if (lane.status === 'running' && !hasStream && !activity.some(item => item.question)) {
     body.append(element('p', 'pending', 'Waiting for output…'));
   }
   const { inputTokens, outputTokens, costUsd, latencyMs } = lane.metrics || {};
   const tokens = formatNumber(sumIfKnown([inputTokens, outputTokens]));
   const footer = element('div', 'lane-footer');
+  const laneElapsed = lane.elapsedMs ?? ((Date.parse(lane.finishedAt) || Date.now()) - Date.parse(lane.startedAt));
+  const timing = timingText({ ...lane, elapsedMs: laneElapsed });
   if (lane.evaluation) {
     footer.append(evidenceFor(run, lane, (run.reviews || []).filter(item => item.modelId === lane.modelId)));
   }
   footer.append(element('div', 'metrics',
     metric('usage', `${tokens} tokens`, 'Input and output'),
     metric('cost', money(costUsd), 'Estimated cost'),
-    metric('clock', duration(latencyMs), 'Latency')));
+    metric('clock', duration(latencyMs), 'Latency'),
+    timing && element('span', 'metric subtle', timing)));
   const { models = [], failedStep } = lane.metrics || {};
   if (models.length > 1 || failedStep) {
     const steps = disclosure('branch', 'Route steps');
@@ -344,22 +332,25 @@ function benchmark(run, modelFor, review, lanes) {
   return content;
 }
 
-export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review, announce }) {
+export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review, announce, editor, answer, busy }) {
   const snapshot = run || { lanes: selected.map(modelId => ({ modelId, status: 'ready' })) };
   const sameRun = run && lanes.dataset.run === run.id;
+  const questionFocus = sameRun ? editor.capture(lanes) : null;
+  editor.sync(run);
   const previous = new Map([...lanes.children].map(node => [node.dataset.lane, node]));
   const fragment = document.createDocumentFragment();
   const scrollPositions = [];
   let focus;
   for (const lane of snapshot.lanes) {
     const model = modelFor(lane.modelId);
-    const node = buildLane(snapshot, lane, model, announce);
+    const node = buildLane(snapshot, lane, model, announce, editor, answer, busy);
     const old = previous.get(lane.modelId);
     if (sameRun && old) {
       const previousTranscript = old.querySelector('.transcript');
       const transcript = node.querySelector('.transcript');
       scrollPositions.push([transcript, previousTranscript.scrollTop]);
       if (previousTranscript === document.activeElement) focus = transcript;
+      if (questionFocus && old.contains(document.activeElement)) focus = transcript;
       if (old.querySelector('.copy-response') === document.activeElement) {
         focus = node.querySelector('.copy-response') ?? transcript;
       }
@@ -386,6 +377,7 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   if (sameRun) lanes.scrollLeft = left;
   for (const [transcript, top] of scrollPositions) transcript.scrollTop = top;
   focus?.focus({ preventScroll: true });
+  editor.restore(lanes, questionFocus);
   benchmarkPanel.hidden = !run || isActive(run);
   if (benchmarkPanel.hidden) benchmarkPanel.replaceChildren();
   else benchmarkPanel.replaceChildren(benchmark(run, modelFor, review, lanes));
