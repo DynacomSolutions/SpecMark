@@ -1,9 +1,9 @@
 import {
   checkSummary, duration, firstPassClean, formatNumber, isActive, laneScore, money,
-  rankedLanes, resourceRows, runTotals, sumIfKnown, timeline,
+  costText, rankedLanes, resourceRows, runTotals, sumIfKnown, timeline,
 } from './runs.js';
 import { providerLogo } from './logos.js';
-import { questionContext, timingText } from './questions.js';
+import { questionContext, timingText, workStatus } from './questions.js';
 import { renderRichAnswer as renderAnswer } from './rich-output.js';
 
 export { renderAnswer };
@@ -66,9 +66,12 @@ function metric(symbol, value, legend) {
 
 function buildActivity(activity, run, editor, answer, busy) {
   const thread = element('div', 'chat-activity');
-  for (const item of activity) {
+  const routine = item => item.type.startsWith('tool.') || item.type === 'reasoning.summary'
+    || item.type.startsWith('lane.') || item.type === 'agent.started';
+  for (let index = 0; index < activity.length; index += 1) {
+    const item = activity[index];
     if (item.type.startsWith('question.')) {
-      const title = run.example ? `Simulated · ${item.title}` : item.title;
+      const title = item.title;
       const context = item.type === 'question.asked'
         ? questionContext({ ...item, blocking: item.question?.blocking }) : '';
       thread.append(element('div', 'chat-question',
@@ -76,6 +79,22 @@ function buildActivity(activity, run, editor, answer, busy) {
         context && element('p', 'subtle', context),
         item.text && element('p', 'event-text', item.text),
         item.question && editor.form(item.question, (id, text) => answer(run.id, id, text), busy)));
+      continue;
+    }
+    if (routine(item)) {
+      const group = [item];
+      while (index + 1 < activity.length && routine(activity[index + 1])) group.push(activity[++index]);
+      const details = disclosure('activity', 'Activity', element('span', 'subtle', `${group.length} updates`));
+      details.dataset.entry = `activity-${group[0].sequence ?? index}`;
+      details.dataset.type = 'activity';
+      for (const entry of group) {
+        const row = element('div', 'activity-row', element('strong', '', `${entry.title}`),
+          entry.text && element('p', 'event-text', entry.text));
+        row.dataset.type = entry.type;
+        details.append(row);
+      }
+      details.open = group.some(entry => entry.type.endsWith('.failed'));
+      thread.append(details);
       continue;
     }
     if (!item.text && !item.image) continue;
@@ -193,6 +212,8 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   article.append(element('header', 'lane-header', heading, stateLabel(lane.status)));
   const activity = timeline(run, lane);
   const body = element('div', 'transcript', buildActivity(activity, run, editor, answer, busy));
+  const progress = workStatus(run);
+  if (progress) body.prepend(element('p', 'transcript-status subtle', progress));
   if (run.id) {
     body.tabIndex = 0;
     body.setAttribute('role', 'region');
@@ -210,7 +231,7 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   } else if (lane.status === 'running' && !hasStream && !activity.some(item => item.question)) {
     body.append(element('p', 'pending', 'Waiting for output…'));
   }
-  const { inputTokens, outputTokens, costUsd, latencyMs } = lane.metrics || {};
+  const { inputTokens, outputTokens, latencyMs } = lane.metrics || {};
   const tokens = formatNumber(sumIfKnown([inputTokens, outputTokens]));
   const footer = element('div', 'lane-footer');
   const laneElapsed = lane.elapsedMs ?? ((Date.parse(lane.finishedAt) || Date.now()) - Date.parse(lane.startedAt));
@@ -220,10 +241,25 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   }
   footer.append(element('div', 'metrics',
     metric('usage', `${tokens} tokens`, 'Input and output'),
-    metric('cost', money(costUsd), 'Estimated cost'),
+    metric('cost', costText(lane.metrics), lane.metrics?.costBasis === 'tariff_estimate'
+      ? 'Estimated model cost from tariff' : 'Model cost'),
     metric('clock', duration(latencyMs), 'Latency'),
     timing && element('span', 'metric subtle', timing)));
   const { models = [], failedStep } = lane.metrics || {};
+  const directEffort = lane.metrics?.appliedEffort ?? lane.metrics?.effectiveSettings?.effort;
+  const responseModel = lane.metrics?.responseModel;
+  const failureKind = lane.metrics?.failureKind ?? lane.metrics?.failedStep?.failureKind;
+  const retryable = lane.metrics?.retryable ?? lane.metrics?.failedStep?.retryable;
+  if (responseModel || directEffort || lane.metrics?.costBasis || failureKind || typeof retryable === 'boolean') {
+    const details = disclosure('model', 'Call details');
+    details.dataset.entry = 'call-details';
+    details.append(element('p', 'subtle', [responseModel && `Response model ${responseModel}`,
+      directEffort && `Applied effort ${directEffort}`,
+      lane.metrics?.costBasis && `Cost basis ${lane.metrics.costBasis}`,
+      failureKind && `Failure ${failureKind}`,
+      typeof retryable === 'boolean' && (retryable ? 'Retryable' : 'Not retryable')].filter(Boolean).join(' · ')));
+    footer.append(details);
+  }
   if (models.length > 1 || failedStep) {
     const steps = disclosure('branch', 'Route steps');
     steps.dataset.entry = 'steps';
@@ -246,6 +282,11 @@ function stepEffect(step, failed = false) {
       Number.isFinite(step.inputTokens) && `${formatNumber(step.inputTokens)} input tokens`,
       Number.isFinite(step.outputTokens) && `${formatNumber(step.outputTokens)} output tokens`,
       Number.isFinite(spent) && `${money(spent)}${step.costUsd == null ? ' known spend' : ''}`,
+      step.costBasis && `Cost basis ${step.costBasis}`,
+      step.responseModel && `Response model ${step.responseModel}`,
+      step.appliedEffort && `Applied effort ${step.appliedEffort}`,
+      step.failureKind && `Failure ${step.failureKind}`,
+      typeof step.retryable === 'boolean' && (step.retryable ? 'Retryable' : 'Not retryable'),
       Number.isFinite(step.latencyMs) && duration(step.latencyMs),
       typeof settings.effort === 'string' && `Effort ${settings.effort}`,
       Number.isFinite(settings.maxTokens) && `Output limit ${formatNumber(settings.maxTokens)}`,
@@ -277,10 +318,12 @@ function resourcePanel(resources) {
 }
 
 function benchmark(run, modelFor, review, lanes) {
-  const { wall, tokens, cost, knownCostUsd, partialSpend, costPerCleanPass, firstPassCleanCount, firstPassUnknownCount } = runTotals(run);
+  const { wall, tokens, costUsd, knownCostUsd, costBasis, partialSpend, costPerCleanPass, firstPassCleanCount, firstPassUnknownCount } = runTotals(run);
   const title = element('h2', '', icon('chart'), 'Benchmark');
   const totals = element('div', 'metrics', metric('clock', wall, 'Wall time'),
-    metric('usage', `${tokens} tokens`, 'Total tokens'), metric('cost', partialSpend ? `${money(knownCostUsd)} known` : cost, 'Estimated model cost'),
+    metric('usage', `${tokens} tokens`, 'Total tokens'), metric('cost', partialSpend
+      ? costText({ knownCostUsd, costBasis }) : costText({ costUsd, costBasis }),
+      partialSpend ? 'Known spend subtotal' : costBasis === 'tariff_estimate' ? 'Estimated model cost from tariff' : 'Model cost'),
     metric('check', `${firstPassCleanCount} clean`, 'First pass clean answers'),
     Number.isFinite(costPerCleanPass) ? metric('cost', money(costPerCleanPass), 'Cost per clean first pass') : null);
   if (firstPassUnknownCount) totals.append(element('small', 'subtle', `${firstPassUnknownCount} first-pass result${firstPassUnknownCount === 1 ? '' : 's'} unknown`));

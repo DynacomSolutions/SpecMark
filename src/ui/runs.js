@@ -19,6 +19,17 @@ export function money(usd) {
   return usd.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
 }
 
+export function costText(metrics = {}) {
+  const cost = metricNumber(metrics, 'costUsd');
+  const known = metricNumber(metrics, 'knownCostUsd');
+  const basis = metrics.costBasis === 'gateway_reported' ? 'reported'
+    : metrics.costBasis === 'tariff_estimate' ? 'tariff estimate'
+      : metrics.costBasis === 'mixed' ? 'mixed basis' : '';
+  if (cost !== null) return `${money(cost)}${basis ? ` · ${basis}` : ''}`;
+  if (known !== null) return `Known spend subtotal ${money(known)}${basis ? ` · ${basis}` : ''}`;
+  return 'Unknown';
+}
+
 export function sumIfKnown(items) {
   return items.length && items.every(Number.isFinite) ? items.reduce((a, b) => a + b, 0) : null;
 }
@@ -78,6 +89,8 @@ export function runTotals(run) {
     return sumIfKnown(costs);
   }).filter(Number.isFinite);
   const knownCostUsd = sumIfKnown(knownCosts);
+  const bases = metrics.map(usage => usage?.costBasis).filter(Boolean);
+  const costBasis = bases.length ? [...new Set(bases)].join(', ') : null;
   const firstPasses = run.lanes.map(lane => firstPassClean(run, lane));
   const firstPassCleanCount = firstPasses.filter(clean => clean === true).length;
   return {
@@ -86,6 +99,7 @@ export function runTotals(run) {
     cost: money(costUsd),
     costUsd,
     knownCostUsd,
+    costBasis,
     partialSpend: costUsd === null && knownCostUsd !== null,
     firstPassCleanCount,
     firstPassUnknownCount: firstPasses.filter(clean => clean === null).length,
