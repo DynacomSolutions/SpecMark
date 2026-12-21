@@ -2,9 +2,10 @@ import { scenarios, materializeScenario } from './scenarios.js';
 import { apiClient, isActive, requestBody } from './ui/runs.js';
 import { browseHistory, chooseModels, changeSettings, recordReview } from './ui/dialogs.js';
 import { examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
-import { element, icon, showRun, stateLabel } from './ui/view.js';
+import { element, icon, modelMark, showRun, stateLabel } from './ui/view.js';
 
-const api = apiClient();
+// Keep API requests rooted at /api when the app opens from /runs/<id>.
+const api = apiClient((path, options) => fetch(new URL(path, location.origin), options));
 const byId = id => document.getElementById(id);
 const prompt = byId('prompt');
 const scenarioPicker = byId('scenario');
@@ -15,6 +16,9 @@ const sampleAnchor = '2026-12-22T23:30:00.000Z';
 const defaultId = scenarios.find(s => s.id === 'BM-04')?.id ?? scenarios[0].id;
 const modelFor = id => run?.models?.find(model => model.id === id)
   ?? models.find(model => model.id === id) ?? { id, label: id };
+const setupModel = id => models.find(model => model.id === id) ?? { id };
+const isExampleRoute = () => location.pathname === '/runs/example';
+const routeId = () => location.pathname.match(/^\/runs\/([^/]+)$/)?.[1];
 const announce = text => { byId('announcement').textContent = text; };
 
 let live = false;
@@ -29,6 +33,24 @@ let playbackSpeed = 1;
 let stopPlayback;
 let refreshTimer;
 let generation = 0;
+let routeGeneration = 0;
+let ready = false;
+const localRuns = new Map();
+
+function setScreen(showRun) {
+  byId('setupScreen').hidden = showRun;
+  byId('runScreen').hidden = !showRun;
+  byId('topbar').hidden = showRun;
+  if (showRun) byId('runPromptDetails').open = false;
+}
+
+function openRunPath() {
+  const path = run.example ? '/runs/example' : `/runs/${encodeURIComponent(run.id)}`;
+  if (location.pathname !== path || history.state?.runId !== run.id) {
+    history.pushState({ runId: run.id, fromSetup: !routeId() || history.state?.fromSetup === true }, '', path);
+  }
+  setScreen(true);
+}
 
 function notice(text = '') {
   byId('notice').hidden = !text;
@@ -46,17 +68,24 @@ function rememberActive(id) {
 
 function updateControls() {
   const active = isActive(run);
-  const locked = busy || active;
-  const edited = run ? run.customPrompt : prompt.value !== scenario.prompt;
-  const recorded = run?.scenario ?? scenario;
-  const archived = String(recorded.version) !== String(scenario.version) || recorded.id !== scenario.id;
+  const viewing = !byId('runScreen').hidden;
+  const locked = busy || (active && !live);
+  const edited = prompt.value !== scenario.prompt;
   const unavailable = selected.some(id => !models.some(model => model.id === id));
   const count = selected.length;
-  const modelLabel = count === 1 ? (modelFor(selected[0]).label ?? selected[0]) : `${count} models`;
+  const modelLabel = count === 1 ? (setupModel(selected[0]).label ?? selected[0]) : `${count} models`;
   byId('models').replaceChildren(icon('layers'), element('span', '', modelLabel), icon('chevron'));
-  byId('models').title = selected.map(id => modelFor(id).label ?? id).join(', ');
-  byId('revision').textContent = `${recorded.id} · v${recorded.version}`;
-  byId('checks').textContent = `${recorded.criteria.length} checks`;
+  byId('selectedModels').replaceChildren(...selected.map(id => {
+    const model = setupModel(id);
+    return element('span', 'model-name', modelMark(model), model.label ?? id);
+  }));
+  byId('resumeRun').hidden = !run || viewing;
+  byId('runCancel').hidden = !active;
+  byId('runCancel').disabled = busy;
+  byId('runCancel').replaceChildren(icon('stop'), run?.example ? 'Stop replay' : 'Cancel run');
+  byId('models').title = selected.map(id => setupModel(id).label ?? id).join(', ');
+  byId('revision').textContent = `${scenario.id} · v${scenario.version}`;
+  byId('checks').textContent = `${scenario.criteria.length} checks`;
   byId('custom').hidden = !edited;
   byId('custom').textContent = live ? 'Edited · Manual scoring' : 'Restore the sample to replay';
   byId('restore').hidden = !edited || locked;
@@ -65,20 +94,19 @@ function updateControls() {
   byId('criteria').disabled = false;
   prompt.disabled = false;
   prompt.readOnly = locked;
-  const ready = prompt.value.trim() && count && !archived && !unavailable && (live || !edited);
-  runButton.disabled = busy || (!active && !ready);
-  const label = active ? (live ? 'Cancel run' : 'Stop replay') : (live ? 'Run benchmark' : 'Replay example');
-  runButton.title = active ? label : `${label} (Ctrl or Command + Enter)`;
-  runButton.replaceChildren(icon(active ? 'stop' : 'run'), label);
+  const ready = prompt.value.trim() && count && !unavailable && (live || !edited);
+  runButton.disabled = busy || !ready || active;
+  const label = live ? 'Start benchmark' : 'Start replay';
+  runButton.title = `${label} (Ctrl or Command + Enter)`;
+  runButton.replaceChildren(icon('run'), label);
   if (busy) byId('status').textContent = active ? 'Cancelling…' : 'Starting…';
   else if (run) byId('status').replaceChildren(stateLabel(run.status));
   else byId('status').textContent = 'Ready';
-  if (archived) notice('This run uses an archived scenario. Select New run to use the current version.');
-  else if (unavailable) notice('A model from this run is unavailable. Choose a registered model to run again.');
+  if (unavailable) notice('A model from this run is unavailable. Choose a registered model to run again.');
 }
 
 function buildChecklist() {
-  const pinned = run?.scenario ?? scenario;
+  const pinned = scenario;
   const rows = element('ul', 'checks');
   for (const check of pinned.criteria) {
     rows.append(element('li', '', icon('task'), element('strong', '', check.id), element('span', '', check.label)));
@@ -95,6 +123,11 @@ function updateNavigation() {
 
 function render() {
   updateControls();
+  byId('runPrompt').textContent = run?.prompt ?? prompt.value;
+  byId('runSummary').textContent = run?.scenario.title ?? scenario.title;
+  byId('mode').replaceChildren(icon(run?.example || !live ? 'flask' : 'activity'),
+    run?.example || !live ? 'Simulated replay' : 'Live');
+  if (run?.example && !isActive(run)) localRuns.set(run.id, run);
   showRun({ run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'), review, announce });
   updateNavigation();
 }
@@ -107,10 +140,10 @@ function clearResults() {
   rememberActive(null);
   lanes.scrollLeft = 0;
   notice();
+  setScreen(false);
 }
 
 function chooseScenario(id) {
-  clearResults();
   anchorUtc = live ? new Date().toISOString() : sampleAnchor;
   scenario = materializeScenario(id, anchorUtc);
   scenarioPicker.value = id;
@@ -120,12 +153,13 @@ function chooseScenario(id) {
   render();
 }
 
-function review(lane, model) {
+function review(answers) {
   const original = run;
-  recordReview(lane, model, !live, async input => {
-    const updated = live ? await api.review(original.id, input) : reviewExample(original, input);
-    if (!live) saveExample(updated);
-    if (run === original) {
+  recordReview(answers, original.scenario.criteria ?? [], async input => {
+    const current = run?.id === original.id ? run : original;
+    const updated = current.example ? reviewExample(current, input) : await api.review(current.id, input);
+    if (current.example) saveExample(updated);
+    if (run?.id === current.id) {
       run = updated;
       render();
       announce('Review saved.');
@@ -135,7 +169,7 @@ function review(lane, model) {
 
 // Only the currently displayed run can update the view. Leaving a live run never cancels it.
 function scheduleRefresh() {
-  if (!live || !isActive(run)) return;
+  if (!live || run?.example || !isActive(run)) return;
   const expected = generation;
   const id = run.id;
   refreshTimer = setTimeout(async () => {
@@ -154,35 +188,27 @@ function scheduleRefresh() {
   }, 1000);
 }
 
-function displaySaved(saved) {
-  clearResults();
+function displaySaved(saved, navigate = true) {
+  generation++;
+  clearTimeout(refreshTimer);
   run = saved;
-  const known = scenarios.some(item => item.id === saved.scenario.id);
-  anchorUtc = saved.anchorUtc ?? saved.createdAt;
-  scenario = materializeScenario(known ? saved.scenario.id : defaultId, anchorUtc);
-  for (const option of [...scenarioPicker.options]) {
-    if (option.disabled) option.remove();
-  }
-  if (!known) {
-    const archived = new Option(saved.scenario.title, saved.scenario.id);
-    archived.disabled = true;
-    scenarioPicker.add(archived);
-  }
-  scenarioPicker.value = saved.scenario.id;
-  selected = [...saved.modelIds];
-  settings = { ...saved.settings };
-  prompt.value = saved.prompt;
-  prompt.scrollTop = 0;
-  if (live && isActive(run)) rememberActive(run.id);
-  buildChecklist();
+  if (!saved.example && isActive(saved)) rememberActive(saved.id);
+  if (navigate) openRunPath();
+  else setScreen(true);
   render();
   scheduleRefresh();
+}
+
+function selectedSettings() {
+  const { byModel, ...shared } = settings;
+  const entries = Object.entries(byModel ?? {}).filter(([id]) => selected.includes(id));
+  return entries.length ? { ...shared, byModel: Object.fromEntries(entries) } : shared;
 }
 
 function replay() {
   clearResults();
   const record = exampleRun(scenario, selected, {
-    id: `sample-${Date.now()}`, createdAt: new Date().toISOString(), anchorUtc,
+    id: `sample-${Date.now()}`, createdAt: new Date().toISOString(), anchorUtc, settings: selectedSettings(),
   });
   const started = performance.now();
   const elapsed = () => Math.floor((performance.now() - started) * playbackSpeed);
@@ -205,27 +231,29 @@ function replay() {
   }
   stopPlayback = () => { clearTimeout(timer); showFrame(true); };
   showFrame();
+  openRunPath();
+  render();
 }
 
-async function submitRun() {
-  if (busy || runButton.disabled) return;
-  const cancelling = isActive(run);
-  if (!live) {
-    if (cancelling) stopPlayback();
-    else replay();
-    return;
-  }
+async function submitRun(cancel = false) {
+  if (busy || (cancel ? !isActive(run) : runButton.disabled)) return;
+  const cancelling = cancel;
+  if (cancel && run.example) { stopPlayback?.(); return; }
+  if (!live) { replay(); return; }
 
   generation++;
   clearTimeout(refreshTimer);
-  const input = requestBody(scenario, anchorUtc, selected, prompt.value, settings);
+  const input = requestBody(scenario, anchorUtc, selected, prompt.value, selectedSettings());
   busy = true;
   notice();
   updateControls();
   try {
     run = cancelling ? await api.cancel(run.id) : await api.create(input);
     rememberActive(isActive(run) ? run.id : null);
-    if (!cancelling) lanes.scrollLeft = 0;
+    if (!cancelling) {
+      lanes.scrollLeft = 0;
+      openRunPath();
+    }
   } catch (error) {
     const message = cancelling ? 'Could not confirm cancellation.' : 'Could not confirm the run. Check history before retrying.';
     notice(`${message} ${error.message}`);
@@ -241,13 +269,7 @@ byId('composer').addEventListener('submit', event => {
   submitRun();
 });
 scenarioPicker.addEventListener('change', () => chooseScenario(scenarioPicker.value));
-prompt.addEventListener('input', () => {
-  if (run) {
-    clearResults();
-    buildChecklist();
-    render();
-  } else updateControls();
-});
+prompt.addEventListener('input', updateControls);
 byId('restore').onclick = () => chooseScenario(scenario.id);
 byId('expand').onclick = () => {
   const expanded = prompt.classList.toggle('expanded');
@@ -273,22 +295,31 @@ byId('newRun').onclick = () => {
 byId('models').onclick = () => chooseModels(models, selected, ids => {
   if (JSON.stringify(ids) === JSON.stringify(selected)) return;
   selected = ids;
-  clearResults();
-  buildChecklist();
   render();
 });
-byId('settings').onclick = () => changeSettings(live, settings, playbackSpeed, selected.map(modelFor), (values, speed) => {
+byId('settings').onclick = () => changeSettings(live, settings, playbackSpeed, selected.map(setupModel), (values, speed) => {
   playbackSpeed = speed;
   if (JSON.stringify(values) === JSON.stringify(settings)) return;
   settings = values;
-  clearResults();
-  buildChecklist();
   render();
 });
 byId('history').onclick = () => browseHistory(live, live ? api.history : exampleHistory, async item => {
   const saved = live ? await api.run(item.id) : item;
   return () => displaySaved(saved);
 });
+byId('backToSetup').onclick = () => {
+  if (history.state?.fromSetup) history.back();
+  else {
+    routeGeneration++;
+    history.replaceState({}, '', '/');
+    setScreen(false);
+    updateControls();
+  }
+};
+byId('runCancel').onclick = () => submitRun(true);
+byId('resumeRun').onclick = () => { openRunPath(); render(); };
+window.addEventListener('popstate', () => { if (ready) restoreRoute(); });
+
 lanes.addEventListener('scroll', updateNavigation, { passive: true });
 window.addEventListener('resize', updateNavigation);
 for (const [name, direction] of [['previous', -1], ['next', 1]]) {
@@ -298,12 +329,39 @@ for (const [name, direction] of [['previous', -1], ['next', 1]]) {
   };
 }
 document.addEventListener('keydown', event => {
-  if (event.isComposing || event.repeat || byId('dialog').open) return;
+  if (event.isComposing || event.repeat || byId('dialog').open || byId('setupScreen').hidden) return;
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isActive(run)) {
     event.preventDefault();
     if (!runButton.disabled) byId('composer').requestSubmit();
   }
 });
+
+async function restoreRoute() {
+  const expected = ++routeGeneration;
+  const id = routeId();
+  notice();
+  if (!id) {
+    setScreen(false);
+    updateControls();
+    return;
+  }
+  try {
+    const localId = history.state?.runId;
+    const saved = isExampleRoute()
+      ? (run?.example && run.id === localId ? run : null)
+        ?? localRuns.get(localId) ?? exampleHistory().find(item => item.id === (localId ?? 'sample-preview'))
+        ?? exampleRun(materializeScenario(defaultId, sampleAnchor), ['opus', 'astra', 'helium'],
+          { id: 'sample-preview', createdAt: sampleAnchor, anchorUtc: sampleAnchor })
+      : run?.id === id ? run : await api.run(id);
+    if (expected !== routeGeneration) return;
+    if (saved === run) { setScreen(true); render(); }
+    else displaySaved(saved, false);
+  } catch {
+    if (expected !== routeGeneration) return;
+    setScreen(false);
+    notice('Could not open this saved run. Check run history.');
+  }
+}
 
 async function start() {
   for (const item of scenarios) scenarioPicker.add(new Option(item.title, item.id));
@@ -313,27 +371,21 @@ async function start() {
   live = Boolean(config?.configured && config.models?.length);
   models = live ? config.models : examples;
   selected = live ? [models[0].id] : ['opus', 'astra', 'helium'];
-  byId('mode').replaceChildren(icon(live ? 'activity' : 'flask'),
-    live ? 'Live gateway' : 'Simulated data · No model calls');
-  if (!live) {
-    const demo = materializeScenario(defaultId, sampleAnchor);
-    displaySaved(exampleRun(demo, selected, { id: 'sample-preview', createdAt: sampleAnchor, anchorUtc: sampleAnchor }));
-    return;
-  }
-
-  let active;
-  try { active = sessionStorage.getItem(activeKey); } catch { /* Private sessions can disable storage. */ }
-  if (active) {
-    try {
-      displaySaved(await api.run(active));
-      return;
-    } catch {
-      chooseScenario(defaultId);
-      notice('Could not reopen the active run. Check history to see its current status.');
-      return;
+  chooseScenario(defaultId);
+  ready = true;
+  if (routeId()) await restoreRoute();
+  else if (live) {
+    let active;
+    try { active = sessionStorage.getItem(activeKey); } catch { /* Storage can be disabled. */ }
+    if (active) {
+      try {
+        run = await api.run(active);
+        if (!isActive(run)) rememberActive(null);
+        render();
+        scheduleRefresh();
+      } catch { notice('Could not reopen the active run. Check run history.'); }
     }
   }
-  chooseScenario(defaultId);
 }
 
 start().catch(() => notice('Could not load the benchmark workspace. Reload the page to reconnect.'));

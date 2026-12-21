@@ -1,5 +1,4 @@
-import { element, icon, action, modelMark, stateLabel } from './view.js';
-import { settingsFrom, laneScore, formatNumber } from './runs.js';
+import { element, icon, action, modelMark, renderAnswer, stateLabel } from './view.js';
 
 const dialog = document.getElementById('dialog');
 const form = document.getElementById('dialogForm');
@@ -13,7 +12,7 @@ function field(label, name, value, attributes = {}) {
   return element('label', 'field', label, input);
 }
 
-function open(symbol, title, controls, saveLabel, onSave) {
+function open(symbol, title, controls, saveLabel, onSave, afterSave) {
   document.getElementById('dialogTitle').replaceChildren(icon(symbol), title);
   const error = element('p', 'dialog-error');
   error.setAttribute('role', 'alert');
@@ -33,6 +32,7 @@ function open(symbol, title, controls, saveLabel, onSave) {
     try {
       await onSave(new FormData(form));
       dialog.close();
+      afterSave?.();
     } catch (reason) {
       error.textContent = reason.message;
     } finally {
@@ -92,52 +92,109 @@ export function chooseModels(models, selected, apply) {
 }
 
 export function changeSettings(live, settings, speed, models, apply) {
-  if (!live) {
-    const controls = [
-      element('p', 'subtle', 'Replay uses sample transcripts and timings. It does not send prompts to a model.'),
-      field('Playback speed (×)', 'speed', speed, { type: 'number', step: 'any', required: true }),
-    ];
-    open('manage', 'Playback settings', controls, 'Apply', data => {
-      const factor = Number(data.get('speed'));
-      if (!Number.isFinite(factor) || factor <= 0) throw new Error('Enter a positive playback speed.');
-      apply({}, factor);
-    });
-    return;
-  }
-
   const defaults = { placeholder: 'Provider default' };
-  const efforts = new Set(models.flatMap(model => model.efforts || []));
-  const effort = field('Reasoning effort', 'effort', settings.effort, defaults);
-  if (efforts.size) {
-    const choices = element('datalist');
-    choices.id = 'efforts';
-    for (const value of efforts) choices.append(new Option(value, value));
-    effort.querySelector('input').setAttribute('list', choices.id);
-    effort.append(choices);
-  }
-  const controls = [
-    element('p', 'subtle', 'Settings apply to every selected model. Leave a field blank to use its provider default.'),
-    effort,
-    field('Temperature', 'temperature', settings.temperature, { ...defaults, type: 'number', min: '0', step: 'any' }),
-    field('Maximum output tokens', 'maxTokens', settings.maxTokens, { ...defaults, type: 'number', min: '1', step: '1' }),
+  const byModel = settings.byModel ?? {};
+  const numericFields = [
+    ['Temperature', 'temperature', '0', 'any'],
+    ['Maximum output tokens', 'maxTokens', '1', '1'],
+    ['Route deadline (ms)', 'deadlineMs', '1', '1'],
+    ['Request timeout (ms)', 'timeoutMs', '1', '1'],
+    ['Route spend stop (USD)', 'maxCostUsd', '0', 'any'],
   ];
-  open('manage', 'Run settings', controls, 'Apply', data => apply(settingsFrom(data), speed));
+  const controls = live ? [] : [
+    element('p', 'subtle', 'Replay uses simulated answers and usage. Model settings are saved with the replay.'),
+    field('Playback speed (×)', 'speed', speed, { type: 'number', step: 'any', required: true }),
+  ];
+  for (const model of models) {
+    const values = { ...settings, ...byModel[model.id] };
+    const group = element('fieldset', 'model-settings', element('legend', '', modelMark(model), model.label ?? model.id));
+    for (const [label, name, min, step] of numericFields) {
+      group.append(field(label, `setting:${model.id}:${name}`, values[name], { ...defaults, type: 'number', min, step }));
+    }
+    if (model.efforts === undefined) {
+      group.append(field('Reasoning effort', `setting:${model.id}:effort`, values.effort, defaults));
+    } else if (model.efforts?.length) {
+      const effort = element('select');
+      effort.name = `setting:${model.id}:effort`;
+      effort.append(new Option('Provider default', ''), ...model.efforts.map(value => new Option(value, value)));
+      effort.value = model.efforts.includes(values.effort) ? values.effort : '';
+      group.append(element('label', 'field', 'Reasoning effort', effort));
+    }
+    group.append(element('p', 'subtle', 'The spend stop checks known cost between requests. A single request may exceed it.'));
+    controls.push(group);
+  }
+  open('manage', live ? 'Run settings' : 'Replay settings', controls, 'Apply', data => {
+    const factor = live ? speed : Number(data.get('speed'));
+    if (!Number.isFinite(factor) || factor <= 0) throw new Error('Enter a positive playback speed.');
+    const next = { byModel: { ...byModel } };
+    for (const model of models) {
+      const values = {};
+      for (const name of ['temperature', 'maxTokens', 'deadlineMs', 'timeoutMs', 'maxCostUsd', 'effort']) {
+        const value = String(data.get(`setting:${model.id}:${name}`) ?? '').trim();
+        if (value) values[name] = name === 'effort' ? value : Number(value);
+      }
+      if (Object.keys(values).length) next.byModel[model.id] = values;
+      else delete next.byModel[model.id];
+    }
+    apply(next, factor);
+  });
 }
 
-export function recordReview(lane, model, example, save) {
-  const controls = [
-    element('p', 'subtle', `Automatic score ${formatNumber(lane.evaluation?.score)} / 100. ` +
-      (example ? 'Sample reviews are stored in this browser.' : 'Your review is stored with this run.')),
-    field('Score out of 100', 'score', laneScore(lane), { type: 'number', min: '0', max: '100', step: 'any', required: true }),
-    field('Reviewer', 'reviewer', '', { required: true, autocomplete: 'off', placeholder: 'Name or alias' }),
-    field('Reason', 'reason', '', { required: true, multiline: true, rows: 3, placeholder: 'Explain your score against the criteria' }),
-  ];
-  open('edit', `Score ${model.label ?? model.id}`, controls, 'Save review', async data => {
-    const reviewer = data.get('reviewer').trim();
-    const reason = data.get('reason').trim();
-    if (!reviewer || !reason) throw new Error('Enter a reviewer and a reason.');
-    await save({ modelId: lane.modelId, reviewer, reason, score: Number(data.get('score')) });
-  });
+export function recordReview(answers, criteria, save) {
+  const queue = [...answers];
+  for (let index = queue.length - 1; index > 0; index--) {
+    const next = Math.floor(Math.random() * (index + 1));
+    [queue[index], queue[next]] = [queue[next], queue[index]];
+  }
+  let reviewer = '';
+  const workspace = document.querySelector('main');
+  const announcement = document.getElementById('announcement');
+  const restoreWorkspace = () => {
+    if (dialog.open) return;
+    workspace.hidden = false;
+    dialog.removeEventListener('close', restoreWorkspace);
+    workspace.querySelector('.answer-review button')?.focus();
+    announcement.textContent = 'Blind review closed.';
+  };
+  dialog.addEventListener('close', restoreWorkspace);
+  workspace.hidden = true;
+
+  function showNext() {
+    const answer = queue.shift();
+    if (!answer) return;
+    const ratings = criteria.map(check => {
+      const input = element('select');
+      input.name = `rating:${check.id}`;
+      input.required = true;
+      input.append(new Option('Select a rating', ''), ...[1, 2, 3, 4, 5].map(value => new Option(String(value), value)));
+      return element('label', 'field rating-field', check.label ?? check.id, input);
+    });
+    const controls = [
+      renderAnswer(answer.output),
+      element('p', 'subtle', criteria.length ? 'Rate each criterion from 1 (unmet) to 5 (fully met).' : 'Rate the answer from 0 to 100.'),
+      ...(ratings.length ? ratings : [
+        field('Score out of 100', 'score', '', { type: 'number', min: '0', max: '100', step: 'any', required: true }),
+      ]),
+      field('Reviewer', 'reviewer', reviewer, { required: true, autocomplete: 'off', placeholder: 'Name or alias' }),
+      field('Reason', 'reason', '', { required: true, multiline: true, rows: 2 }),
+    ];
+    open('edit', 'Blind review', controls, queue.length ? 'Save and continue' : 'Save review', async data => {
+      reviewer = data.get('reviewer').trim();
+      const reason = data.get('reason').trim();
+      if (!reviewer || !reason) throw new Error('Enter a reviewer and a reason.');
+      const input = { modelId: answer.modelId, reviewer, reason };
+      if (criteria.length) {
+        input.ratings = Object.fromEntries(criteria.map(({ id }) => [id, Number(data.get(`rating:${id}`))]));
+        if (Object.values(input.ratings).some(value => !Number.isInteger(value) || value < 1 || value > 5)) {
+          throw new Error('Rate every criterion from 1 to 5.');
+        }
+        input.blind = true;
+      } else input.score = Number(data.get('score'));
+      await save(input);
+    }, showNext);
+  }
+
+  showNext();
 }
 
 export async function browseHistory(live, load, select) {
@@ -157,7 +214,7 @@ export async function browseHistory(live, load, select) {
       const item = element('button', 'history-row', icon('history'), titleBlock, stateLabel(run.status));
       item.type = 'button';
       item.onclick = async () => {
-        if (list.hasAttribute('inert')) return;
+        if (list.inert) return;
         list.inert = true;
         try {
           const show = await select(run);

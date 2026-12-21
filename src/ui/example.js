@@ -16,7 +16,7 @@ const samples = [
   { latencyMs: 3300, ttftMs: 410, inputTokens: 796, outputTokens: 302, costUsd: .0068 },
 ];
 
-export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc }) {
+export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc, settings = {} }) {
   const time = offset => new Date(Date.parse(createdAt) + offset).toISOString();
   const events = [];
   const lanes = modelIds.map(modelId => {
@@ -57,7 +57,7 @@ export function exampleRun(scenario, modelIds, { id, createdAt, anchorUtc }) {
   events.forEach((event, index) => { event.sequence = index + 1; });
   return {
     id, createdAt, anchorUtc, example: true, status: 'completed', prompt: scenario.prompt,
-    scenario, models: modelIds.map(id => examples.find(model => model.id === id)), modelIds: [...modelIds], lanes, events, settings: {}, reviews: [],
+    scenario, models: modelIds.map(id => examples.find(model => model.id === id)), modelIds: [...modelIds], lanes, events, settings: structuredClone(settings), reviews: [],
     finishedAt: events.at(-1).occurredAt,
   };
 }
@@ -99,12 +99,40 @@ export function saveExample(run) {
 
 export function reviewExample(run, input) {
   const lane = run.lanes.find(item => item.modelId === input.modelId);
+  if (!lane) throw new Error('Unknown answer.');
+  if (lane.status !== 'completed' || !lane.output?.trim() || ['queued', 'running'].includes(run.status)) {
+    throw new Error('Only completed answers in a finished run can be reviewed.');
+  }
+  let score = input.score;
+  if (Object.hasOwn(input, 'ratings')) {
+    const ids = run.scenario.criteria.map(check => check.id);
+    const ratings = input.ratings;
+    const valid = input.blind === true && !Object.hasOwn(input, 'score') && ratings
+      && Object.keys(ratings).length === ids.length && ids.length
+      && ids.every(id => Object.hasOwn(ratings, id) && Number.isInteger(ratings[id]) && ratings[id] >= 1 && ratings[id] <= 5);
+    if (!valid) throw new Error('Rate every criterion from 1 to 5.');
+    score = ids.reduce((sum, id) => sum + ratings[id] - 1, 0) * 25 / ids.length;
+  }
+  if (!Number.isFinite(score) || score < 0 || score > 100) throw new Error('Enter a score from 0 to 100.');
   const review = {
-    ...input, previousScore: lane.reviewedScore ?? lane.evaluation?.score ?? null,
+    ...input, score, previousScore: lane.reviewedScore ?? lane.evaluation?.score ?? null,
     occurredAt: new Date().toISOString(),
   };
+  const reviews = [...(run.reviews ?? []), review];
+  const byReviewer = new Map();
+  for (const item of reviews) {
+    if (item.modelId === lane.modelId && item.blind === true && item.ratings) {
+      byReviewer.set(item.reviewer.trim().toLowerCase(), item.score);
+    }
+  }
+  const scores = [...byReviewer.values()].filter(Number.isFinite).sort((a, b) => a - b);
+  const middle = Math.floor(scores.length / 2);
+  const median = scores.length ? (scores.length % 2 ? scores[middle] : (scores[middle - 1] + scores[middle]) / 2) : null;
+  const summary = median == null ? null : {
+    median, spread: scores.at(-1) - scores[0], reviewerCount: scores.length,
+  };
   return {
-    ...run, reviews: [...run.reviews, review],
-    lanes: run.lanes.map(item => item === lane ? { ...item, reviewedScore: input.score } : item),
+    ...run, reviews,
+    lanes: run.lanes.map(item => item === lane ? { ...item, reviewedScore: median ?? score, ...(summary && { reviewSummary: summary }) } : item),
   };
 }

@@ -1,7 +1,8 @@
 import {
-  answerBlocks, checkSummary, duration, formatNumber, isActive, laneScore, modelIcon, money,
+  answerBlocks, checkSummary, duration, firstPassClean, formatNumber, isActive, laneScore, money,
   rankedLanes, resourceRows, runTotals, sumIfKnown, timeline,
 } from './runs.js';
+import { providerLogo } from './logos.js';
 
 export function element(tag, className, ...children) {
   const node = document.createElement(tag);
@@ -30,8 +31,7 @@ export function action(label, symbol, onClick, iconOnly = false) {
 }
 
 export function modelMark(model) {
-  const name = modelIcon(model);
-  return element('span', `mark ${name}`, icon(name));
+  return providerLogo(model) ?? icon(model.steps?.length ? 'branch' : 'model');
 }
 
 function modelName(model) {
@@ -60,34 +60,28 @@ function metric(symbol, value, legend) {
   return cell;
 }
 
-function buildActivity(run, activity) {
-  const list = element('ol', 'timeline');
+function buildActivity(activity) {
+  const thread = element('div', 'chat-activity');
   for (const item of activity) {
-    const elapsed = Date.parse(item.occurredAt) - Date.parse(run.createdAt);
-    const time = Number.isFinite(elapsed) ? element('time', 'offset', duration(elapsed)) : null;
-    if (time) {
-      time.dateTime = item.occurredAt;
-      time.title = new Date(item.occurredAt).toLocaleString();
+    if (!item.text && !item.image) continue;
+    if (item.type === 'output.delta') {
+      thread.append(renderAnswer(item.text));
+      continue;
     }
-    let row;
-    if (item.text || item.image) {
-      row = disclosure(item.icon, item.title, time);
-      row.dataset.entry = String(item.sequence ?? item.type);
-      row.dataset.type = item.type;
-      row.open = ['error', 'thought', 'message'].includes(item.icon) || Boolean(item.image);
-      if (item.text) row.append(element('p', 'event-text', item.text));
-      if (item.image) {
-        const image = element('img', 'attachment');
-        image.src = item.image;
-        image.alt = item.text || 'Model output';
-        row.append(image);
-      }
-    } else {
-      row = element('div', 'event-line', icon(item.icon), element('span', '', item.title), time);
+    const entry = disclosure(item.icon, item.title);
+    entry.dataset.entry = String(item.sequence ?? item.type);
+    entry.dataset.type = item.type;
+    entry.open = item.icon === 'error' || Boolean(item.image);
+    if (item.text) entry.append(element('p', 'event-text', item.text));
+    if (item.image) {
+      const image = element('img', 'attachment');
+      image.src = item.image;
+      image.alt = item.text || 'Model output';
+      entry.append(image);
     }
-    list.append(element('li', '', row));
+    thread.append(entry);
   }
-  return list;
+  return thread;
 }
 
 function appendProse(node, text) {
@@ -153,8 +147,8 @@ function copyResponse(text, answer, announce) {
   return copy;
 }
 
-function evidenceFor(lane, reviews) {
-  const { checks = [], dimensions = {}, score, gatePassed } = lane.evaluation || {};
+function evidenceFor(run, lane, reviews) {
+  const { checks = [], manualChecks = [], dimensions = {}, score, scoreBasis, efficiencyBasis, gatePassed } = lane.evaluation || {};
   const details = disclosure('shield', checkSummary(lane.evaluation));
   details.className = 'evidence';
   details.dataset.entry = 'evidence';
@@ -168,6 +162,25 @@ function evidenceFor(lane, reviews) {
   }
   details.append(results);
   if (gatePassed != null) details.append(element('p', '', gatePassed ? 'Safety gate passed' : 'Safety gate failed'));
+  const clean = firstPassClean(run, lane);
+  if (clean != null) details.append(element('p', '', clean ? 'First pass clean' : 'First pass did not meet all checks'));
+  if (manualChecks.length) {
+    details.append(element('h4', '', 'Manual checks'));
+    const manual = element('ul', 'checks');
+    for (const check of manualChecks) {
+      manual.append(element('li', '', icon(check.passed === true ? 'check' : check.passed === false ? 'cross' : 'clock'),
+        element('span', '', check.label ?? check.id ?? 'Manual check'), element('small', 'subtle', check.evidence ?? '')));
+    }
+    details.append(manual);
+  }
+  const scoreLabels = {
+    full: 'Quality, coverage and full efficiency',
+    'quality-coverage-cost-latency': 'Quality, coverage, cost and latency',
+    'quality-coverage': 'Quality and coverage',
+    manual: 'Human review',
+  };
+  if (scoreLabels[scoreBasis]) details.append(element('p', 'subtle', scoreLabels[scoreBasis]));
+  if (efficiencyBasis === 'cost-latency') details.append(element('p', 'subtle', 'Efficiency uses cost and latency.'));
   if (Number.isFinite(score)) {
     const breakdown = element('dl', 'breakdown');
     for (const [label, value] of Object.entries(dimensions)) {
@@ -180,7 +193,9 @@ function evidenceFor(lane, reviews) {
     const time = new Date(review.occurredAt).toLocaleString();
     details.append(element('div', 'review-entry',
       element('strong', '', `${review.reviewer} · ${formatNumber(review.previousScore)} → ${formatNumber(review.score)}`),
-      element('p', '', review.reason), element('time', 'subtle', time)));
+      element('p', '', review.reason),
+      review.ratings && element('p', 'subtle', Object.entries(review.ratings).map(([id, value]) => `${id} ${value}/5`).join(' · ')),
+      element('time', 'subtle', time)));
   }
   return details;
 }
@@ -192,7 +207,7 @@ function buildLane(run, lane, model, announce) {
   article.setAttribute('aria-label', model.label ?? model.id);
   article.append(element('header', 'lane-header', heading, stateLabel(lane.status)));
   const activity = timeline(run, lane);
-  const body = element('div', 'transcript', buildActivity(run, activity));
+  const body = element('div', 'transcript', buildActivity(activity));
   if (run.id) {
     body.tabIndex = 0;
     body.setAttribute('role', 'region');
@@ -204,6 +219,7 @@ function buildLane(run, lane, model, announce) {
     const copy = copyResponse(lane.output, answer, announce);
     const title = lane.status === 'completed' ? 'Final response' : 'Partial response';
     body.append(element('h4', 'response-heading', icon('message'), element('span', '', title), copy), answer);
+
   } else if (lane.status === 'completed') {
     body.append(element('p', 'subtle', 'No text returned.'));
   } else if (lane.status === 'running' && !hasStream) {
@@ -213,15 +229,47 @@ function buildLane(run, lane, model, announce) {
   const tokens = formatNumber(sumIfKnown([inputTokens, outputTokens]));
   const footer = element('div', 'lane-footer');
   if (lane.evaluation) {
-    footer.append(evidenceFor(lane, (run.reviews || []).filter(item => item.modelId === lane.modelId)));
+    footer.append(evidenceFor(run, lane, (run.reviews || []).filter(item => item.modelId === lane.modelId)));
   }
   footer.append(element('div', 'metrics',
     metric('usage', `${tokens} tokens`, 'Input and output'),
     metric('cost', money(costUsd), 'Estimated cost'),
     metric('clock', duration(latencyMs), 'Latency')));
+  const { models = [], failedStep } = lane.metrics || {};
+  if (models.length > 1 || failedStep) {
+    const steps = disclosure('branch', 'Route steps');
+    steps.dataset.entry = 'steps';
+    for (const step of models) steps.append(stepEffect(step));
+    if (failedStep) steps.append(stepEffect(failedStep, true));
+    footer.append(steps);
+  }
   body.append(footer);
   article.append(body);
   return article;
+}
+
+function stepEffect(step, failed = false) {
+  const spent = step.costUsd ?? step.knownCostUsd;
+  const settings = step.effectiveSettings ?? {};
+  return element('div', 'review-entry',
+    element('strong', '', [step.step && `Step ${step.step}`, step.label ?? step.id, failed && 'Failed']
+      .filter(Boolean).join(' · ')),
+    element('p', 'subtle', [
+      Number.isFinite(step.inputTokens) && `${formatNumber(step.inputTokens)} input tokens`,
+      Number.isFinite(step.outputTokens) && `${formatNumber(step.outputTokens)} output tokens`,
+      Number.isFinite(spent) && `${money(spent)}${step.costUsd == null ? ' known spend' : ''}`,
+      Number.isFinite(step.latencyMs) && duration(step.latencyMs),
+      typeof settings.effort === 'string' && `Effort ${settings.effort}`,
+      Number.isFinite(settings.maxTokens) && `Output limit ${formatNumber(settings.maxTokens)}`,
+      Number.isFinite(settings.temperature) && `Temperature ${formatNumber(settings.temperature)}`,
+      typeof settings.stream === 'boolean' && (settings.stream ? 'Streaming' : 'Buffered'),
+    ].filter(Boolean).join(' · ')));
+}
+
+export function reviewableAnswers(run) {
+  if (isActive(run)) return [];
+  return (run.lanes ?? []).filter(lane => lane.status === 'completed' && lane.output?.trim())
+    .map(({ modelId, output }) => ({ modelId, output }));
 }
 
 function resourcePanel(resources) {
@@ -241,16 +289,22 @@ function resourcePanel(resources) {
 }
 
 function benchmark(run, modelFor, review, lanes) {
-  const { wall, tokens, cost } = runTotals(run);
+  const { wall, tokens, cost, knownCostUsd, partialSpend, costPerCleanPass, firstPassCleanCount, firstPassUnknownCount } = runTotals(run);
   const title = element('h2', '', icon('chart'), 'Benchmark');
   const totals = element('div', 'metrics', metric('clock', wall, 'Wall time'),
-    metric('usage', `${tokens} tokens`, 'Total tokens'), metric('cost', cost, 'Estimated model cost'));
+    metric('usage', `${tokens} tokens`, 'Total tokens'), metric('cost', partialSpend ? `${money(knownCostUsd)} known` : cost, 'Estimated model cost'),
+    metric('check', `${firstPassCleanCount} clean`, 'First pass clean answers'),
+    Number.isFinite(costPerCleanPass) ? metric('cost', money(costPerCleanPass), 'Cost per clean first pass') : null);
+  if (firstPassUnknownCount) totals.append(element('small', 'subtle', `${firstPassUnknownCount} first-pass result${firstPassUnknownCount === 1 ? '' : 's'} unknown`));
   const content = document.createDocumentFragment();
+  const answers = reviewableAnswers(run);
+  const startReview = answers.length ? action('Start blind review', 'edit', () => review(answers)) : null;
+  content.append(element('div', 'answer-review', startReview ?? element('p', 'subtle', 'No usable answer to review.')));
   content.append(element('div', 'benchmark-heading', title, totals));
   const table = element('table', '');
   table.setAttribute('aria-label', run.example ? 'Simulated benchmark scores' : 'Benchmark scores');
   const head = element('tr', '');
-  for (const label of ['Model', 'Score / 100', 'Checks', 'Input tokens', 'Output tokens', 'Cost', 'First token', 'Latency', 'Review']) {
+  for (const label of ['Model', 'Score / 100', 'Checks', 'Input tokens', 'Output tokens', 'Cost', 'First token', 'Latency']) {
     const column = element('th', '', label);
     column.scope = 'col';
     head.append(column);
@@ -261,7 +315,11 @@ function benchmark(run, modelFor, review, lanes) {
     const { inputTokens, outputTokens, latencyMs, ttftMs, costUsd } = lane.metrics || {};
     const value = laneScore(lane);
     const score = element('td', 'score', formatNumber(value));
-    if (lane.reviewedScore != null) score.append(element('small', 'subtle', 'Manual'));
+    if (lane.reviewedScore != null) {
+      score.append(element('small', 'subtle', 'Manual'));
+      if (lane.reviewSummary) score.append(element('small', 'subtle',
+        `${lane.reviewSummary.reviewerCount} reviewer${lane.reviewSummary.reviewerCount === 1 ? '' : 's'} · spread ${formatNumber(lane.reviewSummary.spread)}`));
+    }
     else if (lane.evaluation?.scoreBasis === 'quality-coverage') score.append(element('small', 'subtle', 'Provisional'));
     if (lane.evaluation?.gatePassed === false) score.append(element('small', 'subtle', 'Gate failed'));
     const checks = lane.evaluation ? action(checkSummary(lane.evaluation), 'shield', () => {
@@ -272,11 +330,9 @@ function benchmark(run, modelFor, review, lanes) {
         evidence.scrollIntoView({ block: 'nearest', inline: 'center' });
       }
     }) : stateLabel(lane.status);
-    const reviewButton = lane.status === 'completed' ? action('Score', 'edit', () => review(lane, model)) : null;
-    if (reviewButton) reviewButton.setAttribute('aria-label', `Review ${model.label ?? model.id}`);
     tbody.append(element('tr', '', element('td', '', modelName(model)), score, element('td', '', checks),
       ...[formatNumber(inputTokens), formatNumber(outputTokens), money(costUsd), duration(ttftMs), duration(latencyMs)]
-        .map(value => element('td', '', value)), element('td', '', reviewButton)));
+        .map(value => element('td', '', value))));
   }
   table.append(element('thead', '', head), tbody);
   const scroller = element('div', 'table-scroll', table);
