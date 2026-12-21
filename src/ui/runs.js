@@ -1,0 +1,199 @@
+// View data is always derived from one server snapshot, including its recorded criteria.
+export const isActive = run => ['queued', 'running'].includes(run?.status);
+export const laneScore = lane => lane.reviewedScore ?? lane.evaluation?.score ?? null;
+export const formatNumber = value => Number.isFinite(value)
+  ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—';
+
+export function duration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${formatNumber(ms)} ms`;
+  if (ms < 60_000) return `${formatNumber(ms / 1000)} s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.floor(ms / 1000) % 60}s`;
+}
+
+export function money(usd) {
+  if (!Number.isFinite(usd)) return '—';
+  if (usd > 0 && usd < .000001) return '<$0.000001';
+  return usd.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+}
+
+export function sumIfKnown(items) {
+  return items.length && items.every(Number.isFinite) ? items.reduce((a, b) => a + b, 0) : null;
+}
+
+export function rankedLanes(run) {
+  return [...run.lanes].sort((a, b) => (laneScore(b) ?? -1) - (laneScore(a) ?? -1));
+}
+
+export function checkSummary(evaluation) {
+  const checks = evaluation?.checks ?? [];
+  if (!checks.length) return '—';
+  const reviewed = checks.filter(check => typeof check.passed === 'boolean');
+  if (!reviewed.length) return 'Manual review';
+  const passed = reviewed.filter(check => check.passed).length;
+  const pending = checks.length - reviewed.length;
+  return `${passed}/${reviewed.length} passed` + (pending ? ` · ${pending} pending` : '');
+}
+
+export function runTotals(run) {
+  const metrics = run.lanes.map(lane => lane.metrics || {});
+  const elapsed = Date.parse(run.finishedAt) - Date.parse(run.createdAt);
+  return {
+    wall: duration(Number.isFinite(elapsed) ? elapsed : run.resources?.durationMs),
+    tokens: formatNumber(sumIfKnown(metrics.flatMap(m => [m.inputTokens, m.outputTokens]))),
+    cost: money(sumIfKnown(metrics.map(m => m.costUsd))),
+  };
+}
+
+export function settingsFrom(fields) {
+  const settings = {};
+  for (const name of ['temperature', 'maxTokens', 'effort']) {
+    const value = String(fields.get(name) ?? '').trim();
+    if (value) settings[name] = name === 'effort' ? value : Number(value);
+  }
+  return settings;
+}
+
+export function requestBody(scenario, anchorUtc, modelIds, prompt, settings) {
+  return {
+    scenarioId: scenario.id, scenarioVersion: scenario.version, anchorUtc,
+    modelIds: [...modelIds], prompt, settings: { ...settings },
+  };
+}
+
+export function modelIcon(model) {
+  if (model.steps?.length) return 'branch';
+  const name = [model.provider, model.id, model.label].join(' ').toLowerCase();
+  if (/anthropic|claude|opus|sonnet/.test(name)) return 'anthropic';
+  if (/openai|gpt|astra/.test(name)) return 'openai';
+  if (/google|gemini|helium|neon/.test(name)) return 'google';
+  return 'model';
+}
+
+const eventKinds = {
+  'lane.queued': ['clock', 'Queued'],
+  'lane.started': ['run', 'Started'],
+  'lane.retried': ['reset', 'Retry'],
+  'lane.retrying': ['reset', 'Retry'],
+  'lane.failed': ['error', 'Request failed'],
+  'lane.cancelled': ['stop', 'Cancelled'],
+  'agent.started': ['agent', 'Agent started'],
+  'agent.completed': ['branch', 'Agent response'],
+  'agent.failed': ['error', 'Agent failed'],
+  'plan.created': ['task', 'Plan'],
+  'reasoning.summary': ['thought', 'Reasoning summary'],
+  'tool.called': ['tool', 'Tool call'],
+  'tool.completed': ['event', 'Tool result'],
+  'tool.failed': ['error', 'Tool failed'],
+  'output.delta': ['message', 'Response'],
+  'output.image': ['image', 'Image'],
+};
+
+// Keep the transcript chronological, with a single block for adjacent streaming fragments.
+// Only provider summaries are displayed. Unknown event payloads never enter the DOM.
+export function timeline(run, lane) {
+  const items = [];
+  const events = (run.events ?? []).filter(event => event.laneId === lane.modelId)
+    .sort((a, b) => a.sequence - b.sequence);
+  const latestAgent = events.findLast(event => event.type === 'agent.completed');
+  const finalAgent = lane.status === 'completed' && latestAgent?.output === lane.output ? latestAgent : null;
+  const snapshots = new Set();
+  let stepHasOutput = lane.status === 'completed' && Boolean(lane.output);
+  for (const event of [...events].reverse()) {
+    if (event.type === 'agent.completed') stepHasOutput = Boolean(event.output);
+    if (event.type === 'output.delta' && stepHasOutput) snapshots.add(event);
+    if (event.type === 'agent.started') stepHasOutput = false;
+  }
+  for (const event of events) {
+    if (!Object.hasOwn(eventKinds, event.type)) continue;
+    const { type, sequence, occurredAt } = event;
+    if (type === 'lane.queued' && lane.status !== 'queued') continue;
+    if (event === finalAgent || snapshots.has(event)) continue;
+    const [icon, name] = eventKinds[type];
+    const label = type.startsWith('agent.') ? event.label ?? event.modelId
+      : type.startsWith('tool.') ? event.tool : '';
+    const title = label ? `${name} · ${label}` : name;
+    const text = event.text ?? event.output ?? event.toolCallId ?? '';
+    const previous = items.at(-1);
+    if (['output.delta', 'reasoning.summary'].includes(type) && previous?.type === type
+      && previous.modelId === event.modelId) {
+      previous.text += text;
+      continue;
+    }
+    items.push({ sequence, occurredAt, icon, title, text, type, modelId: event.modelId,
+      image: type === 'output.image' ? safeImage(event.url) : null });
+  }
+  if (lane.error && !items.some(item => item.type === 'lane.failed')) {
+    items.push({ type: 'lane.failed', icon: 'error', title: 'Request failed', text: lane.error });
+  }
+  return items;
+}
+
+// Never load a model-generated URL. Only accept an inline raster or a stored run attachment.
+export function safeImage(value) {
+  if (typeof value !== 'string') return null;
+  if (/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/]+={0,2}$/i.test(value)) return value;
+  return /^\/api\/runs\/[\w-]+\/attachments\/[\w-]+(?:\.(?:png|jpg|webp))?$/.test(value) ? value : null;
+}
+
+function byteSize(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  const index = bytes > 0 ? Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
+  return `${formatNumber(bytes / 1024 ** index)} ${units[index]}`;
+}
+
+const counters = {
+  cpuTime: 'CPU time', ioRead: 'Disk read', ioWrite: 'Disk written',
+  networkRx: 'Network received', networkTx: 'Network sent',
+  pressureCpuSome: 'CPU stalls', pressureMemorySome: 'Memory stalls', pressureIoSome: 'I/O stalls',
+};
+
+export function resourceRows(resources) {
+  const samples = resources.samples ?? [];
+  const start = samples[0];
+  const finish = samples.at(-1);
+  const rows = [];
+  for (const [key, label] of Object.entries(counters)) {
+    const before = start?.[key];
+    const after = finish?.[key];
+    const valid = samples.length > 1 && Number.isFinite(before?.value) && Number.isFinite(after?.value)
+      && before.unit === after.unit && before.provenance === after.provenance && after.value >= before.value;
+    const value = valid ? after.value - before.value : null;
+    rows.push([label, value === null ? '—' : after.unit === 'bytes' ? byteSize(value)
+      : after.unit === 'µs' ? duration(value / 1000) : `${formatNumber(value)} ${after.unit}`, after?.provenance]);
+  }
+  for (const [key, label] of [['memory', 'Final memory'], ['peakMemory', 'Environment peak memory']]) {
+    const counter = finish?.[key];
+    rows.push([label, Number.isFinite(counter?.value) ? byteSize(counter.value) : '—', counter?.provenance]);
+  }
+  rows.push(['Stored data', Number.isFinite(resources.storageBytes) ? byteSize(resources.storageBytes) : '—']);
+  rows.push(['Storage cost', money(resources.storageCostUsd?.value), resources.storageCostUsd?.provenance]);
+  return rows;
+}
+
+export function apiClient(fetchRequest = fetch) {
+  async function request(path, body) {
+    const options = { cache: 'no-store', mode: 'same-origin', redirect: 'error' };
+    if (body !== undefined) {
+      options.method = 'POST';
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetchRequest(`./api/${path}`, options);
+    const data = await response.json().catch(() => null);
+    if (!response.ok || data === null) {
+      const details = typeof data?.error === 'string' ? data.error : `Server returned ${response.status}.`;
+      throw new Error(details);
+    }
+    return data;
+  }
+  const path = id => `runs/${encodeURIComponent(id)}`;
+  return {
+    config: () => request('config'),
+    history: () => request('runs'),
+    run: id => request(path(id)),
+    create: input => request('runs', input),
+    cancel: id => request(`${path(id)}/cancel`, {}),
+    review: (id, input) => request(`${path(id)}/reviews`, input),
+  };
+}

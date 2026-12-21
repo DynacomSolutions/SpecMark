@@ -1,73 +1,339 @@
-const criteria = ['Names at least three viable options', 'States concrete trade-offs', 'Addresses every supplied risk', 'Recommendation is traceable to criteria'];
-const weights = { decision: 45, coverage: 35, efficiency: 20 };
-const laneData = {
-  opus: { name: 'Claude Opus 5.5', provider: 'Anthropic · frontier', avatar: 'O', tone: 'opus', subtask: 'Generate three options and make a recommendation grounded in the brief.', tools: ['prompt.parse', 'criteria.check'], reasoning: 'Mapping the brief to the four acceptance checks before comparing options.', output: 'Three options are viable. Option B is the strongest fit because it reduces delivery risk while preserving the core outcome.', tokens: 2840, cost: 0.085, time: 18.4, criteria: [true, true, true, true] },
-  astra: { name: 'GPT-6 Astra', provider: 'OpenAI · frontier', avatar: 'A', tone: 'astra', subtask: 'Stress-test the options and expose hidden assumptions or risks.', tools: ['prompt.parse', 'risk.scan'], reasoning: 'Testing each proposal against failure modes and the stated constraint set.', output: 'Option B has the best risk-adjusted profile. Add an explicit rollback path before implementation.', tokens: 2310, cost: 0.061, time: 15.8, criteria: [true, true, true, true] },
-  helium: { name: 'Gemini Helium', provider: 'Google · large', avatar: 'H', tone: 'helium', subtask: 'Create a concise decision matrix with evidence for each criterion.', tools: ['prompt.parse', 'matrix.build'], reasoning: 'Building a criterion-by-option matrix to keep the recommendation traceable.', output: 'The matrix favours Option B on feasibility and Option C on flexibility. B wins on total weighted score.', tokens: 1980, cost: 0.031, time: 12.2, criteria: [true, true, false, true] },
-  neon: { name: 'Gemini Neon', provider: 'Google · frontier', avatar: 'N', tone: 'neon', subtask: 'Produce an independent answer and flag ambiguity in the brief.', tools: ['prompt.parse', 'ambiguity.scan'], reasoning: 'Looking for underspecified terms that could change the recommendation.', output: 'The brief leaves the success metric open. Under the stated constraints, Option B remains the safest recommendation.', tokens: 2570, cost: 0.072, time: 17.1, criteria: [true, false, true, true] },
-};
-const laneGrid = document.querySelector('#laneGrid');
-const recommendation = document.querySelector('#recommendation');
-const initialRecommendation = recommendation.innerHTML;
-const icon = name => `<svg class="event-icon" aria-hidden="true"><use href="#icon-${name}"></use></svg>`;
-const selectedModels = () => [...document.querySelectorAll('[data-model]')].filter(input => input.checked).map(input => input.dataset.model);
-const fmtCost = value => `$${value.toFixed(3)}`;
-function laneTemplate(id, state = 'queued') {
-  const lane = laneData[id];
-  const stateLabel = state === 'complete' ? 'Returned' : state === 'running' ? 'Running' : state === 'error' ? 'Retrying' : 'Queued';
-  const stateIcon = { queued: 'clock', running: 'run', error: 'reset', complete: 'event' }[state];
-  const toolRows = lane.tools.map((tool, index) => {
-    const active = state === 'running' && index === 0;
-    const status = state === 'complete' ? 'done' : active ? 'active' : 'queued';
-    const symbol = state === 'complete' ? 'event' : active ? 'run' : 'clock';
-    return `<li class="tool-event ${status === 'queued' ? 'muted' : ''}">
-      ${icon(symbol)}<span>${tool}</span><span class="lane-state-time">${status}</span>
-    </li>`;
-  }).join('');
-  const output = state === 'complete' ? lane.output : state === 'error' ? 'A transient provider response was retried. No answer was discarded.' : state === 'running' ? lane.reasoning : 'Waiting for a concurrency slot…';
-  const criteriaRows = criteria.map((label, index) => {
-    const result = state !== 'complete' ? 'pending' : lane.criteria[index] ? 'pass' : 'fail';
-    const symbol = { pending: 'clock', pass: 'check', fail: 'cross' }[result];
-    return `<div class="criteria-pill ${result}">
-      ${icon(symbol)}<span><span class="sr-only">${result}: </span>${label}</span>
-    </div>`;
-  }).join('');
-  return `<article class="lane-card ${state}" data-lane="${id}">
-    <div class="lane-top">
-      <div class="lane-agent">
-        <span class="model-avatar ${lane.tone}" aria-hidden="true">${lane.avatar}</span>
-        <div><strong>${lane.name}</strong><small>${lane.provider}</small></div>
-        <span class="lane-state">${icon(stateIcon)}${stateLabel}</span>
-      </div>
-    </div>
-    <div class="lane-body">
-      <div class="lane-subtask">${icon('task')}<span>${lane.subtask}</span></div>
-      <div class="lane-section-label">${icon('tool')}Activity</div>
-      <ol class="tool-events">${toolRows}</ol>
-      <div class="lane-section-label">${icon('thought')}Reasoning summary</div>
-      <div class="reasoning">${state === 'queued' ? 'Will appear when this lane starts.' : lane.reasoning}</div>
-      <div class="lane-section-label">${icon('message')}Final output</div>
-      <div class="lane-output ${state !== 'complete' ? 'placeholder' : ''}">${output}</div>
-    </div>
-    <div class="lane-metrics">
-      <span><b>${state === 'complete' ? lane.tokens.toLocaleString() : '—'}</b><small>tokens</small></span>
-      <span><b>${state === 'complete' ? fmtCost(lane.cost) : '—'}</b><small>est. cost</small></span>
-      <span><b>${state === 'complete' ? `${lane.time}s` : '—'}</b><small>latency</small></span>
-    </div>
-    <div class="lane-criteria">${criteriaRows}</div>
-  </article>`;
-}
-function renderLanes(states = {}) { const ids = selectedModels(); laneGrid.innerHTML = ids.length ? ids.map(id => laneTemplate(id, states[id] || 'queued')).join('') : `<div class="empty-lanes">Select at least one model lane to run a benchmark.</div>`; document.querySelector('#selectedCount').textContent = ids.length; }
-renderLanes();
+import { scenarios, materializeScenario } from './scenarios.js';
+import { apiClient, isActive, requestBody } from './ui/runs.js';
+import { browseHistory, chooseModels, changeSettings, recordReview } from './ui/dialogs.js';
+import { examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
+import { element, icon, showRun, stateLabel } from './ui/view.js';
 
-document.querySelectorAll('[data-model]').forEach(input => input.addEventListener('change', () => { input.closest('.model-select').classList.toggle('selected', input.checked); renderLanes(); }));
-document.querySelectorAll('.tag').forEach(tag => tag.addEventListener('click', () => { if (!tag.classList.contains('add-tag')) tag.classList.toggle('active'); }));
-let runTimer; let startedAt; const pendingTimers = new Set();
-const queueTimer = callback => { const timer = setTimeout(() => { pendingTimers.delete(timer); callback(); }, 750); pendingTimers.add(timer); };
-const clearPendingTimers = () => { pendingTimers.forEach(timer => clearTimeout(timer)); pendingTimers.clear(); };
-function setScores() { const ids = selectedModels(); const lanes = ids.map(id => { const data = laneData[id]; const passed = data.criteria.filter(Boolean).length; const decision = (data.criteria[0] && data.criteria[1]) ? weights.decision : data.criteria[0] ? Math.round(weights.decision / 2) : 0; const coverage = Math.round((passed / data.criteria.length) * weights.coverage); const efficiency = Math.max(0, Math.round(weights.efficiency * (1 - data.time / 30))); return { ...data, id, score: decision + coverage + efficiency }; }); if (!lanes.length) return; const avg = Math.round(lanes.reduce((sum, lane) => sum + lane.score, 0) / lanes.length); const leader = [...lanes].sort((a, b) => b.score - a.score || a.time - b.time)[0]; document.querySelector('#overallScore').textContent = avg; document.querySelector('#scoreState').textContent = 'Scored'; document.querySelector('#scoreState').classList.add('done'); document.querySelector('#comparisonRows').innerHTML = lanes.map(lane => `<tr><td class="model-name">${lane.name}</td><td>${lane.score}</td><td>${lane.tokens.toLocaleString()}</td><td>${fmtCost(lane.cost)}</td><td>${lane.time}s</td></tr>`).join(''); const others = lanes.filter(lane => lane.id !== leader.id); const margin = others.length ? leader.score - Math.max(...others.map(lane => lane.score)) : 0; const tied = others.some(lane => lane.score === leader.score); const leadText = tied ? 'shares the top score' : others.length ? `leads this run by ${margin} points` : 'is the only selected lane'; recommendation.innerHTML = `<span class="recommendation-icon">${icon('event')}</span><div><strong>${leader.name} ${leadText}.</strong><p>Scores use the documented 45% decision quality, 35% criteria coverage, and 20% efficiency weights.</p></div>`; }
-function finishRun() { clearInterval(runTimer); document.querySelectorAll('[data-model]').forEach(input => { input.disabled = false; }); const ids = selectedModels(); const totalTokens = ids.reduce((sum, id) => sum + laneData[id].tokens, 0); const totalCost = ids.reduce((sum, id) => sum + laneData[id].cost, 0); const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1); document.querySelector('#wallTime').textContent = `00:${String(Math.max(1, Math.round(elapsed))).padStart(2, '0')}`; document.querySelector('#totalTokens').textContent = totalTokens.toLocaleString(); document.querySelector('#totalCost').textContent = `$${totalCost.toFixed(3)}`; document.querySelector('#runState').textContent = 'Run complete'; document.querySelector('#runButtonLabel').textContent = 'Run again'; setScores(); }
-function startRun() { const ids = selectedModels(); if (!ids.length) return; clearPendingTimers(); startedAt = Date.now(); let step = 0; document.querySelector('#runState').textContent = 'Running benchmark'; document.querySelector('#runButtonLabel').textContent = 'Running…'; document.querySelector('#runButton').disabled = true; document.querySelectorAll('[data-model]').forEach(input => { input.disabled = true; }); document.querySelector('#scoreState').textContent = 'Scoring after run'; document.querySelector('#scoreState').classList.remove('done'); renderLanes(Object.fromEntries(ids.map(id => [id, 'queued']))); const states = {}; runTimer = setInterval(() => { if (step < ids.length) { const currentId = ids[step]; states[currentId] = currentId === 'neon' ? 'error' : 'running'; renderLanes(states); queueTimer(() => { states[currentId] = 'complete'; renderLanes(states); }); step += 1; } else { clearInterval(runTimer); queueTimer(() => { document.querySelector('#runButton').disabled = false; finishRun(); }); } }, 900); }
-document.querySelector('#runButton').addEventListener('click', startRun); document.querySelector('#resetRun').addEventListener('click', () => { clearInterval(runTimer); clearPendingTimers(); document.querySelector('#runButton').disabled = false; document.querySelectorAll('[data-model]').forEach(input => { input.disabled = false; }); document.querySelector('#runButtonLabel').textContent = 'Run benchmark'; document.querySelector('#runState').textContent = 'Ready to run'; document.querySelector('#wallTime').textContent = '00:00'; document.querySelector('#totalTokens').textContent = '0'; document.querySelector('#totalCost').textContent = '$0.00'; document.querySelector('#overallScore').textContent = '—'; document.querySelector('#comparisonRows').innerHTML = '<tr><td colspan="5">Run the benchmark to compare selected models.</td></tr>'; document.querySelector('#scoreState').textContent = 'Awaiting run'; document.querySelector('#scoreState').classList.remove('done'); recommendation.innerHTML = initialRecommendation; renderLanes(); });
-document.querySelector('#saveScenario').addEventListener('click', () => { const label = document.querySelector('#saveScenarioLabel'); label.textContent = 'Scenario saved'; queueTimer(() => { label.textContent = 'Save scenario'; }); });
-document.addEventListener('keydown', event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); if (!document.querySelector('#runButton').disabled) startRun(); } });
+const api = apiClient();
+const byId = id => document.getElementById(id);
+const prompt = byId('prompt');
+const scenarioPicker = byId('scenario');
+const lanes = byId('lanes');
+const runButton = byId('runButton');
+const activeKey = 'specmark.active-run';
+const sampleAnchor = '2026-12-22T23:30:00.000Z';
+const defaultId = scenarios.find(s => s.id === 'BM-04')?.id ?? scenarios[0].id;
+const modelFor = id => run?.models?.find(model => model.id === id)
+  ?? models.find(model => model.id === id) ?? { id, label: id };
+const announce = text => { byId('announcement').textContent = text; };
+
+let live = false;
+let models = [];
+let selected = [];
+let scenario;
+let settings = {};
+let anchorUtc;
+let run;
+let busy = false;
+let playbackSpeed = 1;
+let stopPlayback;
+let refreshTimer;
+let generation = 0;
+
+function notice(text = '') {
+  byId('notice').hidden = !text;
+  byId('notice').textContent = text;
+}
+
+function rememberActive(id) {
+  try {
+    if (id) sessionStorage.setItem(activeKey, id);
+    else sessionStorage.removeItem(activeKey);
+  } catch {
+    // History on the server remains available when session storage is disabled.
+  }
+}
+
+function updateControls() {
+  const active = isActive(run);
+  const locked = busy || active;
+  const edited = run ? run.customPrompt : prompt.value !== scenario.prompt;
+  const recorded = run?.scenario ?? scenario;
+  const archived = String(recorded.version) !== String(scenario.version) || recorded.id !== scenario.id;
+  const unavailable = selected.some(id => !models.some(model => model.id === id));
+  const count = selected.length;
+  const modelLabel = count === 1 ? (modelFor(selected[0]).label ?? selected[0]) : `${count} models`;
+  byId('models').replaceChildren(icon('layers'), element('span', '', modelLabel), icon('chevron'));
+  byId('models').title = selected.map(id => modelFor(id).label ?? id).join(', ');
+  byId('revision').textContent = `${recorded.id} · v${recorded.version}`;
+  byId('checks').textContent = `${recorded.criteria.length} checks`;
+  byId('custom').hidden = !edited;
+  byId('custom').textContent = live ? 'Edited · Manual scoring' : 'Restore the sample to replay';
+  byId('restore').hidden = !edited || locked;
+  for (const id of ['models', 'settings', 'scenario']) byId(id).disabled = locked;
+  for (const id of ['newRun', 'history']) byId(id).disabled = busy || (active && !live);
+  byId('criteria').disabled = false;
+  prompt.disabled = false;
+  prompt.readOnly = locked;
+  const ready = prompt.value.trim() && count && !archived && !unavailable && (live || !edited);
+  runButton.disabled = busy || (!active && !ready);
+  const label = active ? (live ? 'Cancel run' : 'Stop replay') : (live ? 'Run benchmark' : 'Replay example');
+  runButton.title = active ? label : `${label} (Ctrl or Command + Enter)`;
+  runButton.replaceChildren(icon(active ? 'stop' : 'run'), label);
+  if (busy) byId('status').textContent = active ? 'Cancelling…' : 'Starting…';
+  else if (run) byId('status').replaceChildren(stateLabel(run.status));
+  else byId('status').textContent = 'Ready';
+  if (archived) notice('This run uses an archived scenario. Select New run to use the current version.');
+  else if (unavailable) notice('A model from this run is unavailable. Choose a registered model to run again.');
+}
+
+function buildChecklist() {
+  const pinned = run?.scenario ?? scenario;
+  const rows = element('ul', 'checks');
+  for (const check of pinned.criteria) {
+    rows.append(element('li', '', icon('task'), element('strong', '', check.id), element('span', '', check.label)));
+  }
+  byId('checklist').replaceChildren(element('h2', '', icon('shield'), 'Acceptance criteria'), rows);
+}
+
+function updateNavigation() {
+  const overflow = lanes.scrollWidth - lanes.clientWidth;
+  byId('navigation').hidden = overflow <= 1;
+  byId('previous').disabled = lanes.scrollLeft <= 1;
+  byId('next').disabled = lanes.scrollLeft >= overflow - 1;
+}
+
+function render() {
+  updateControls();
+  showRun({ run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'), review, announce });
+  updateNavigation();
+}
+
+function clearResults() {
+  generation++;
+  clearTimeout(refreshTimer);
+  stopPlayback = undefined;
+  run = null;
+  rememberActive(null);
+  lanes.scrollLeft = 0;
+  notice();
+}
+
+function chooseScenario(id) {
+  clearResults();
+  anchorUtc = live ? new Date().toISOString() : sampleAnchor;
+  scenario = materializeScenario(id, anchorUtc);
+  scenarioPicker.value = id;
+  prompt.value = scenario.prompt;
+  prompt.scrollTop = 0;
+  buildChecklist();
+  render();
+}
+
+function review(lane, model) {
+  const original = run;
+  recordReview(lane, model, !live, async input => {
+    const updated = live ? await api.review(original.id, input) : reviewExample(original, input);
+    if (!live) saveExample(updated);
+    if (run === original) {
+      run = updated;
+      render();
+      announce('Review saved.');
+    }
+  });
+}
+
+// Only the currently displayed run can update the view. Leaving a live run never cancels it.
+function scheduleRefresh() {
+  if (!live || !isActive(run)) return;
+  const expected = generation;
+  const id = run.id;
+  refreshTimer = setTimeout(async () => {
+    try {
+      const next = await api.run(id);
+      if (generation !== expected) return;
+      run = next;
+      if (!isActive(run)) rememberActive(null);
+      notice();
+      render();
+    } catch {
+      if (generation !== expected) return;
+      notice('Connection interrupted. Retrying the status check. The server may still be running this benchmark.');
+    }
+    scheduleRefresh();
+  }, 1000);
+}
+
+function displaySaved(saved) {
+  clearResults();
+  run = saved;
+  const known = scenarios.some(item => item.id === saved.scenario.id);
+  anchorUtc = saved.anchorUtc ?? saved.createdAt;
+  scenario = materializeScenario(known ? saved.scenario.id : defaultId, anchorUtc);
+  for (const option of [...scenarioPicker.options]) {
+    if (option.disabled) option.remove();
+  }
+  if (!known) {
+    const archived = new Option(saved.scenario.title, saved.scenario.id);
+    archived.disabled = true;
+    scenarioPicker.add(archived);
+  }
+  scenarioPicker.value = saved.scenario.id;
+  selected = [...saved.modelIds];
+  settings = { ...saved.settings };
+  prompt.value = saved.prompt;
+  prompt.scrollTop = 0;
+  if (live && isActive(run)) rememberActive(run.id);
+  buildChecklist();
+  render();
+  scheduleRefresh();
+}
+
+function replay() {
+  clearResults();
+  const record = exampleRun(scenario, selected, {
+    id: `sample-${Date.now()}`, createdAt: new Date().toISOString(), anchorUtc,
+  });
+  const started = performance.now();
+  const elapsed = () => Math.floor((performance.now() - started) * playbackSpeed);
+  const expected = generation;
+  let timer;
+  function showFrame(cancel = false) {
+    if (generation !== expected) return;
+    const offset = elapsed();
+    run = replayFrame(record, offset, cancel);
+    render();
+    if (!isActive(run)) {
+      stopPlayback = undefined;
+      try { saveExample(run); }
+      catch { notice('The sample is visible, but this browser could not save it in history.'); }
+      return;
+    }
+    const next = record.events[run.events.length];
+    const gap = Date.parse(next.occurredAt) - Date.parse(record.createdAt) - offset;
+    timer = setTimeout(showFrame, Math.ceil(gap / playbackSpeed));
+  }
+  stopPlayback = () => { clearTimeout(timer); showFrame(true); };
+  showFrame();
+}
+
+async function submitRun() {
+  if (busy || runButton.disabled) return;
+  const cancelling = isActive(run);
+  if (!live) {
+    if (cancelling) stopPlayback();
+    else replay();
+    return;
+  }
+
+  generation++;
+  clearTimeout(refreshTimer);
+  const input = requestBody(scenario, anchorUtc, selected, prompt.value, settings);
+  busy = true;
+  notice();
+  updateControls();
+  try {
+    run = cancelling ? await api.cancel(run.id) : await api.create(input);
+    rememberActive(isActive(run) ? run.id : null);
+    if (!cancelling) lanes.scrollLeft = 0;
+  } catch (error) {
+    const message = cancelling ? 'Could not confirm cancellation.' : 'Could not confirm the run. Check history before retrying.';
+    notice(`${message} ${error.message}`);
+  } finally {
+    busy = false;
+    render();
+    scheduleRefresh();
+  }
+}
+
+byId('composer').addEventListener('submit', event => {
+  event.preventDefault();
+  submitRun();
+});
+scenarioPicker.addEventListener('change', () => chooseScenario(scenarioPicker.value));
+prompt.addEventListener('input', () => {
+  if (run) {
+    clearResults();
+    buildChecklist();
+    render();
+  } else updateControls();
+});
+byId('restore').onclick = () => chooseScenario(scenario.id);
+byId('expand').onclick = () => {
+  const expanded = prompt.classList.toggle('expanded');
+  const label = expanded ? 'Collapse prompt' : 'Expand prompt';
+  const button = byId('expand');
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-expanded', String(expanded));
+  button.replaceChildren(icon(expanded ? 'collapse' : 'expand'));
+};
+byId('criteria').onclick = () => {
+  const list = byId('checklist');
+  list.hidden = !list.hidden;
+  byId('criteria').setAttribute('aria-expanded', String(!list.hidden));
+};
+byId('newRun').onclick = () => {
+  settings = {};
+  selected = selected.filter(id => models.some(model => model.id === id));
+  if (!selected.length) selected = models.slice(0, 1).map(model => model.id);
+  chooseScenario(scenario.id);
+  prompt.focus();
+};
+byId('models').onclick = () => chooseModels(models, selected, ids => {
+  if (JSON.stringify(ids) === JSON.stringify(selected)) return;
+  selected = ids;
+  clearResults();
+  buildChecklist();
+  render();
+});
+byId('settings').onclick = () => changeSettings(live, settings, playbackSpeed, selected.map(modelFor), (values, speed) => {
+  playbackSpeed = speed;
+  if (JSON.stringify(values) === JSON.stringify(settings)) return;
+  settings = values;
+  clearResults();
+  buildChecklist();
+  render();
+});
+byId('history').onclick = () => browseHistory(live, live ? api.history : exampleHistory, async item => {
+  const saved = live ? await api.run(item.id) : item;
+  return () => displaySaved(saved);
+});
+lanes.addEventListener('scroll', updateNavigation, { passive: true });
+window.addEventListener('resize', updateNavigation);
+for (const [name, direction] of [['previous', -1], ['next', 1]]) {
+  byId(name).onclick = () => {
+    const width = lanes.firstElementChild?.getBoundingClientRect().width ?? lanes.clientWidth;
+    lanes.scrollBy({ left: direction * width, behavior: 'instant' });
+  };
+}
+document.addEventListener('keydown', event => {
+  if (event.isComposing || event.repeat || byId('dialog').open) return;
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isActive(run)) {
+    event.preventDefault();
+    if (!runButton.disabled) byId('composer').requestSubmit();
+  }
+});
+
+async function start() {
+  for (const item of scenarios) scenarioPicker.add(new Option(item.title, item.id));
+  let config;
+  try { config = await api.config(); }
+  catch { /* A static copy supports local replay without an API. */ }
+  live = Boolean(config?.configured && config.models?.length);
+  models = live ? config.models : examples;
+  selected = live ? [models[0].id] : ['opus', 'astra', 'helium'];
+  byId('mode').replaceChildren(icon(live ? 'activity' : 'flask'),
+    live ? 'Live gateway' : 'Simulated data · No model calls');
+  if (!live) {
+    const demo = materializeScenario(defaultId, sampleAnchor);
+    displaySaved(exampleRun(demo, selected, { id: 'sample-preview', createdAt: sampleAnchor, anchorUtc: sampleAnchor }));
+    return;
+  }
+
+  let active;
+  try { active = sessionStorage.getItem(activeKey); } catch { /* Private sessions can disable storage. */ }
+  if (active) {
+    try {
+      displaySaved(await api.run(active));
+      return;
+    } catch {
+      chooseScenario(defaultId);
+      notice('Could not reopen the active run. Check history to see its current status.');
+      return;
+    }
+  }
+  chooseScenario(defaultId);
+}
+
+start().catch(() => notice('Could not load the benchmark workspace. Reload the page to reconnect.'));
