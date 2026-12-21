@@ -28,6 +28,11 @@ env:
 jobs:
   image:
     name: Build, scan and publish
+    if: >-
+      github.repository == 'DynacomSolutions/SpecMark' &&
+      github.event.repository.private == true &&
+      github.event.repository.fork == false &&
+      github.ref == 'refs/heads/main'
     runs-on: ${{ vars.PRIVATE_RUNNER_LABEL }}
     timeout-minutes: 30
     steps:
@@ -55,6 +60,12 @@ jobs:
             exit 1
           }
 
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.24.0
+          cache: npm
+
       - name: Run application checks
         timeout-minutes: 10
         run: |
@@ -63,8 +74,8 @@ jobs:
 
       - name: Configure private registry credentials
         env:
-          REGISTRY_USER: ${{ secrets.PRIVATE_REGISTRY_USER }}
-          REGISTRY_PASSWORD: ${{ secrets.PRIVATE_REGISTRY_PASSWORD }}
+          REGISTRY_USER: ${{ secrets.REGISTRY_PUSH_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PUSH_PASSWORD }}
           PRIVATE_REGISTRY_HOST: ${{ vars.PRIVATE_REGISTRY_HOST }}
         run: |
           set -euo pipefail
@@ -93,6 +104,7 @@ jobs:
         timeout-minutes: 15
         env:
           BUILDKIT_PROGRESS: plain
+          PRIVATE_REGISTRY_HOST: ${{ vars.PRIVATE_REGISTRY_HOST }}
         run: |
           set -euo pipefail
           : "${CI_BUILDKIT_ADDR:?Runwarden must provide CI_BUILDKIT_ADDR}"
@@ -101,13 +113,14 @@ jobs:
             echo 'Runwarden image runner must provide buildctl' >&2
             exit 1
           }
+          buildctl --version
           case "$CI_BUILDKIT_ADDR" in
             tcp://*:*) ;;
             *) echo "Unsupported BuildKit endpoint: $CI_BUILDKIT_ADDR" >&2; exit 1 ;;
           esac
           ref="${GITHUB_REF_NAME//[^A-Za-z0-9_.-]/-}"
           cache_base="${CI_REGISTRY_CACHE}/buildcache/${IMAGE_REPOSITORY}"
-          image="${CI_REGISTRY_CACHE}/${IMAGE_REPOSITORY}:sha-${GITHUB_SHA}"
+          image="${PRIVATE_REGISTRY_HOST}/${IMAGE_REPOSITORY}:sha-${GITHUB_SHA}"
           metadata="${RUNNER_TEMP}/specmark-image-metadata.json"
           tls_args=()
           if [ -n "${CI_BUILDKIT_TLS_DIR:-}" ]; then
@@ -152,8 +165,8 @@ jobs:
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         env:
           TRIVY_INSECURE: "true"
-          TRIVY_USERNAME: ${{ secrets.PRIVATE_REGISTRY_USER }}
-          TRIVY_PASSWORD: ${{ secrets.PRIVATE_REGISTRY_PASSWORD }}
+          TRIVY_USERNAME: ${{ secrets.REGISTRY_PUSH_USER }}
+          TRIVY_PASSWORD: ${{ secrets.REGISTRY_PUSH_PASSWORD }}
         with:
           image-ref: ${{ vars.PRIVATE_REGISTRY_HOST }}/${{ env.IMAGE_REPOSITORY }}@${{ env.SPECMARK_IMAGE_DIGEST }}
           severity: HIGH,CRITICAL
@@ -166,6 +179,15 @@ jobs:
         run: |
           {
             echo "### Private image"
-            echo "- Pull reference: `${{ vars.PRIVATE_REGISTRY_HOST }}/${IMAGE_REPOSITORY}@${IMAGE_DIGEST}`"
-            echo "- Source commit: `${GITHUB_SHA}`"
+            echo "- Image digest: ${IMAGE_DIGEST}"
+            echo "- Source commit: ${GITHUB_SHA}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove registry credentials
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKER_CONFIG:-}" ]; then
+            rm -f "$DOCKER_CONFIG/config.json"
+            rmdir "$DOCKER_CONFIG" 2>/dev/null || true
+          fi
