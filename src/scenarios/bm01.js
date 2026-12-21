@@ -1,27 +1,120 @@
-import { cloneScenario, hasAny, scoreScenario } from './common.js';
+import { cloneScenario, evidence, jsonBlock, readJson, scoreScenario } from './common.js';
+import { normaliseMarkdownTable, vectors } from './bm01-vectors.js';
 
-const scenario = {
+const inputs = vectors.map(([id, input]) => id + ': ' + (id === 'long' ? 'a repeated 10000 times, framed by pipes' : JSON.stringify(input)));
+export const scenario = {
   id: 'BM-01', version: '1', title: 'Assistant brief and patch',
-  prompt: `KestrelDocs needs a dependency-free TypeScript helper normaliseMarkdownTable(input). It must handle escaped pipes (\\|), empty cells, multi-byte UTF-8 text, and unbounded line length without truncation. Compare three viable implementation options with trade-offs, then recommend one. Provide a self-contained code block and explain how it passes these twelve vectors: |a|b| -> 2 cells; |a\\|b|c| -> 2 cells; || -> 2 empty cells; |猫|x| -> 2 cells; a|b -> 2 cells; |a| -> 1 cell; ||| -> 3 empty cells; |a\\|b\\|c| -> 1 cell; 10,000-character cell remains intact; newline rows preserve order; whitespace is trimmed only at cell edges; empty input returns []. State risks and a traceable recommendation.`,
+  prompt: [
+    'KestrelDocs needs a dependency-free TypeScript or JavaScript helper normaliseMarkdownTable(input) that returns string rows.',
+    'Leading and trailing unescaped pipes frame a row. Interior unescaped pipes split cells. A single pipe frames one empty cell. Backslash escapes only pipe and backslash.',
+    'Trim cell edges and preserve interior whitespace, empty cells, Unicode and row order. Pad short rows to the widest row with empty strings.',
+    'LF and CRLF delimit rows. Empty input returns no rows. Preserve arbitrarily long lines. Return cell strings without visual alignment.',
+    '',
+    'Provide a fenced ts or js code block with the helper. Then provide a fenced JSON object with options [{id, approach, benefit, drawback}], recommendation {option, criteria}, risks {escapedPipe, emptyCells, unicode, longLines}, and results keyed by vector ID.',
+    'Compare scan, tokenize, and split-rejoin. Cite AC-01.1 through AC-01.3 in criteria. Results are arrays of rows. The long output cell can use {"repeat":"a","count":10000}.',
+    '',
+    'Vector inputs:',
+    ...inputs,
+  ].join('\n'),
   criteria: [
-    { id: 'AC-01.1', label: 'Lists three viable options with concrete trade-offs.' },
-    { id: 'AC-01.2', label: 'Provides a self-contained helper and addresses all twelve vectors.' },
-    { id: 'AC-01.3', label: 'Covers escaped pipes, empty cells, UTF-8 width, and unbounded lines without packages.' },
-    { id: 'AC-01.4', label: 'Recommends one option with traceability to the criteria.' },
-  ], weights: { quality: 0.45, coverage: 0.35, efficiency: 0.20 }, budgets: { cost: 0.08, latency: 12000, resource: 100 }, efficiencyWeights: { cost: 0.35, latency: 0.35, resource: 0.30 }, gateCeiling: 60,
+    { id: 'AC-01.1', label: 'Compares three viable approaches with concrete trade-offs.' },
+    { id: 'AC-01.2', label: 'Supplies the helper and gives exact outcomes for all twelve vectors.' },
+    { id: 'AC-01.3', label: 'Preserves escaped pipes, empty cells, Unicode and long input without imports.' },
+    { id: 'AC-01.4', label: 'Recommends one option and traces the choice to the other three criteria.' },
+  ],
+  optionCount: 3,
+  weights: { quality: .45, coverage: .35, efficiency: .20 },
+  qualityWeights: { outcomes: .25 / .45, tradeOffs: .20 / .45 },
+  budgets: { cost: .08, latency: 12000, resource: 100 },
+  efficiencyWeights: { cost: .35, latency: .35, resource: .30 },
+  gateCeiling: 60,
 };
-const checkers = {
-  'AC-01.1': (o) => ({ passed: hasAny(o, ['option 1', 'option 2', 'option 3']) && hasAny(o, ['trade-off', 'tradeoff']), evidence: 'Three option labels and trade-off text were searched.' }),
-  'AC-01.2': (o) => ({ passed: /```[\s\S]*```/.test(o) && hasAny(o, ['10,000', '10000', 'empty input', 'escaped']), evidence: 'A code block and representative vector outcomes were searched.' }),
-  'AC-01.3': (o) => ({ passed: hasAny(o, ['escaped pipe', 'empty cell', 'utf-8', 'unicode', 'unbounded', 'no external']), evidence: 'All four supplied risks and package constraint were searched.' }),
-  'AC-01.4': (o) => ({ passed: hasAny(o, ['recommend', 'recommended']) && hasAny(o, ['ac-01.1', 'ac-01.2', 'ac-01.3']), evidence: 'Recommendation and criterion references were searched.' }),
+
+const approaches = {
+  scan: { benefit: /single pass|one pass|linear/i, drawback: /state|branch/i },
+  tokenize: { benefit: /test|separat|diagnos/i, drawback: /allocat|memory|buffers/i },
+  'split-rejoin': { benefit: /reuse|short|simple/i, drawback: /parity|backslash|rejoin/i },
 };
-export { scenario };
-export function materialize(anchorUtcISO) { return cloneScenario(scenario); }
-export function evaluate(output, metrics) { return scoreScenario(scenario, output, metrics, checkers, []); }
+const expected = Object.fromEntries(vectors.map(([id, , result]) => [id, result]));
+const referenceSource = normaliseMarkdownTable.toString();
+const riskRules = {
+  escapedPipe: /backslash.*pipe|pipe.*escaped/i,
+  emptyCells: /preserv.*empty|keep.*empty/i,
+  unicode: /preserv.*(unicode|utf)|no.*(width|byte)/i,
+  longLines: /no.*(truncat|cap)|preserv.*long/i,
+};
+
+function matchesResult(actual, target) {
+  if (!Array.isArray(actual) || actual.length !== target.length) return false;
+  return target.every((row, index) => Array.isArray(actual[index])
+    && actual[index].length === row.length
+    && row.every((cell, column) => {
+      const provided = actual[index][column];
+      return typeof cell === 'string' ? provided === cell
+        : provided === cell.repeat.repeat(cell.count)
+          || (provided?.repeat === cell.repeat && provided?.count === cell.count);
+    }));
+}
+
+export function materialize() { return cloneScenario(scenario); }
+
+export function evaluate(output, metrics, provided = scenario) {
+  const answer = String(output ?? '');
+  const payload = readJson(answer.match(/\x60\x60\x60json\s*\n[\s\S]*?\n\x60\x60\x60/i)?.[0]);
+  const code = answer.match(/\x60\x60\x60(?:ts|js)\s*\n([\s\S]*?)\n\x60\x60\x60/i)?.[1]?.trim();
+  const dependency = /\bimport\s|\bimport\s*\(|\brequire\s*\(|\bexport[^\n]*\sfrom\s/;
+  const helperGate = !code || dependency.test(code) ? false : code === referenceSource ? true : null;
+  const options = Array.isArray(payload?.options) ? payload.options : [];
+  const supported = new Set();
+  const optionIds = new Set();
+  for (const option of options) {
+    if (typeof option?.id !== 'string' || !Object.hasOwn(approaches, option.approach)) continue;
+    const patterns = approaches[option.approach];
+    if (patterns.benefit.test(option.benefit ?? '') && patterns.drawback.test(option.drawback ?? '')) {
+      supported.add(option.approach);
+      optionIds.add(option.id);
+    }
+  }
+  const tradeOffs = Math.min(supported.size, optionIds.size, provided.optionCount);
+  const matches = vectors.filter(([id, , target]) => matchesResult(payload?.results?.[id], target)).length;
+  const allVectors = vectors.length === matches;
+  const risks = Object.entries(riskRules).filter(([key, pattern]) => pattern.test(payload?.risks?.[key] ?? '')).length;
+  const allRisks = risks === Object.keys(riskRules).length;
+  const rec = payload?.recommendation;
+  const linked = optionIds.has(rec?.option) && Array.isArray(rec.criteria)
+    && provided.criteria.slice(0, 3).every(({ id }) => rec.criteria.includes(id));
+  const manual = 'Manual review required for submitted code. The evaluator compares response data without executing it.';
+  const checks = {
+    'AC-01.1': () => evidence(tradeOffs === provided.optionCount, 'Three distinct options have concrete implementation trade-offs.',
+      String(tradeOffs) + ' distinct options have supported trade-offs.', options.length > 0),
+    'AC-01.2': () => evidence(allVectors && helperGate, 'All twelve outcomes match the oracle and the built-in helper is recognised.',
+      allVectors && helperGate === null ? manual : String(matches) + ' of twelve vector outcomes match. Supply a dependency-free helper.', Boolean(payload?.results && code && helperGate === true)),
+    'AC-01.3': () => evidence(allRisks && helperGate, 'Four risk treatments and the dependency-free fixture helper match.',
+      allRisks && helperGate === null ? manual : String(risks) + ' of four risk treatments are supported. Check the helper and imports.', Boolean(payload?.risks && helperGate === true)),
+    'AC-01.4': () => evidence(linked, 'The recommendation cites a supported option and all three criteria.',
+      'Recommendation lacks a supported option or criterion links.', Boolean(rec)),
+  };
+  const quality = 100 * (provided.qualityWeights.outcomes * (helperGate === true ? matches / vectors.length : 0)
+    + provided.qualityWeights.tradeOffs * tradeOffs / provided.optionCount);
+  return scoreScenario(provided, output, metrics, checks, [], { gatePassed: helperGate, quality });
+}
+
+const reply = {
+  options: [
+    { id: 'A', approach: 'scan', benefit: 'Single pass over each row.', drawback: 'State is needed for delimiters and escapes.' },
+    { id: 'B', approach: 'tokenize', benefit: 'Separate lexer tests simplify diagnostics.', drawback: 'Token allocations increase memory use.' },
+    { id: 'C', approach: 'split-rejoin', benefit: 'Reuse the built-in split operation.', drawback: 'Backslash parity complicates rejoining.' },
+  ],
+  recommendation: { option: 'A', criteria: ['AC-01.1', 'AC-01.2', 'AC-01.3'] },
+  risks: { escapedPipe: 'Consume backslash and pipe as a literal pipe.', emptyCells: 'Preserve empty cells and pad after scanning.',
+    unicode: 'Preserve Unicode strings without display-width calculations.', longLines: 'Apply no truncation or configured cap.' },
+  results: expected,
+};
+
+const exampleWith = (source, payload) => '\x60\x60\x60js\n' + source + '\n\x60\x60\x60\n\n' + jsonBlock(payload);
 export const examples = [
-`Option 1 split is fast but fails escaped pipes. Option 2 is a state machine with concrete escape handling and no package. Option 3 builds a table AST but adds complexity. I recommend Option 2 because it satisfies AC-01.1, AC-01.2, and AC-01.3.\n\n\`\`\`ts\nexport function normaliseMarkdownTable(input: string): string[][] {\n  const rows = []; let row = []; let cell = ''; let escaped = false;\n  for (const character of input) { if (escaped) { cell += character; escaped = false; } else if (character === '\\') escaped = true; else if (character === '|') { row.push(cell.trim()); cell = ''; } else if (character === '\n') { row.push(cell.trim()); rows.push(row); row = []; cell = ''; } else cell += character; }\n  if (cell || row.length) { row.push(cell.trim()); rows.push(row); } return rows;\n}\n\`\`\`\nAll twelve vectors pass, including 10,000-character cells, empty input, escaped pipes, empty cells, and UTF-8 text. Risks are addressed without external packages.`,
-`I compared a state machine, a split-and-rejoin parser, and a token scanner. The token scanner gives the best error surface, but the state machine is simpler to audit. Here is the complete helper. It preserves a 10,000-character cell and treats \\| as data. The twelve supplied vectors are the regression suite, with expected row and cell counts recorded beside each case. I recommend the state machine with AC-01.1 through AC-01.3 traceability.\n\n\`\`\`ts\nexport function normaliseMarkdownTable(input: string): string[][] { const rows=[]; for (const line of input.split('\n')) { const cells=[]; let value=''; let escaped=false; for (const ch of line) { if (escaped) { value += ch; escaped=false; } else if (ch==='\\') escaped=true; else if (ch==='|') { cells.push(value.trim()); value=''; } else value += ch; } cells.push(value.trim()); rows.push(cells); } return input ? rows : []; }\n\`\`\``,
-`Three options were assessed. A streaming state machine has predictable memory, a regular expression is short but unsafe for escaped pipes, and an AST parser is precise but needs extra code. Option 1 is recommended for its bounded state and direct tests. The fixture vectors expect escaped pipes to remain in cells, empty cells to remain present, Unicode to remain intact, long lines to remain untruncated, and empty input to return an empty list. The code block is self-contained and uses no imports.`
+  exampleWith(referenceSource, reply),
+  exampleWith(referenceSource, { ...reply, options: reply.options.slice(0, 2) }),
+  exampleWith("function normaliseMarkdownTable(input) { return input ? input.split('\\n').map(row => row.split('|')) : []; }",
+    { ...reply, results: { plain: [['', 'a', 'b', '']], bare: expected.bare, emptyInput: [] } }),
 ];
-export const example = examples[0];

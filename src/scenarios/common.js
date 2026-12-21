@@ -27,7 +27,7 @@ export function efficiencyScore(config, metrics, qualityGateFactor) {
     if (actual === null || !(budget > 0) || !(weight > 0)) continue;
     ratios.push({ ratio: Math.min(2, actual / budget), weight });
   }
-  if (!ratios.length) return null;
+  if (!ratios.length || ratios.length !== names.filter(([, , weight]) => weight > 0).length) return null;
   const weightTotal = ratios.reduce((sum, item) => sum + item.weight, 0);
   const weightedRatio = ratios.reduce((sum, item) => sum + item.ratio * item.weight, 0) / weightTotal;
   return Math.max(0, Math.min(100, 100 * (1 - 0.5 * weightedRatio) * qualityGateFactor));
@@ -41,24 +41,49 @@ export function evaluateChecks(scenario, outputString, checkers) {
   });
 }
 
-export function scoreScenario(scenario, outputString, metrics, checkers, gateIds = []) {
-  const checks = evaluateChecks(scenario, outputString, checkers);
+export function scoreScenario(scenario, outputString, metrics, checkers, gateIds = [], assessment = {}) {
+  const results = evaluateChecks(scenario, outputString, checkers);
+  const checks = results.map(({ covered, ...check }) => check);
   const answered = checks.filter((check) => check.passed !== null);
   const passed = checks.filter((check) => check.passed === true).length;
-  const covered = checks.filter((check) => check.covered === true).length;
-  const coverage = checks.length ? (covered / checks.length) * 100 : null;
-  const quality = answered.length ? (passed / answered.length) * 100 : null;
+  const covered = results.filter((check) => check.covered === true).length;
+  const coverage = checks.length && (answered.length || covered) ? (covered / checks.length) * 100 : null;
+  const quality = assessment.quality ?? (answered.length ? (passed / checks.length) * 100 : null);
   const gateChecks = gateIds.map((id) => checks.find((check) => check.id === id));
-  const gatePassed = gateChecks.length ? (gateChecks.every((check) => check?.passed === true) ? true : gateChecks.some((check) => check?.passed === false) ? false : null) : null;
-  const qualityGateFactor = coverage === null ? 0 : Math.max(0, Math.min(1, coverage / 100));
-  const efficiency = efficiencyScore(scenario, metrics, qualityGateFactor);
+  const gatePassed = Object.hasOwn(assessment, 'gatePassed') ? assessment.gatePassed : gateChecks.length ? (gateChecks.every((check) => check?.passed === true) ? true : gateChecks.some((check) => check?.passed === false) ? false : null) : null;
+  const minimumCoverage = scenario.minimumEfficiencyCoverage ?? 100;
+  const qualityGateFactor = quality === null || coverage === null ? 0
+    : quality === 0 ? 0 : Math.min(1, minimumCoverage > 0 ? coverage / minimumCoverage : 1);
+  const efficiency = quality === null ? null : efficiencyScore(scenario, metrics, qualityGateFactor);
   const dimensions = { quality, coverage, efficiency };
   const weighted = [
     [quality, scenario.weights.quality],
     [coverage, scenario.weights.coverage],
     [efficiency, scenario.weights.efficiency],
   ].filter(([value]) => value !== null);
-  let score = weighted.length ? weighted.reduce((sum, [value, weight]) => sum + value * weight, 0) / weighted.reduce((sum, [, weight]) => sum + weight, 0) : null;
+  let score = quality !== null && weighted.length ? weighted.reduce((sum, [value, weight]) => sum + value * weight, 0) / weighted.reduce((sum, [, weight]) => sum + weight, 0) : null;
   if (score !== null && gatePassed === false) score = Math.min(score, scenario.gateCeiling);
-  return { score: score === null ? null : Number(score.toFixed(2)), checks, dimensions, gatePassed };
+  // Provisional results omit the efficiency weight. Compare gated lanes by
+  // gatePassed before comparing scores, and compare like score bases.
+  const scoreBasis = score === null ? 'manual' : efficiency === null ? 'quality-coverage' : 'full';
+  return { score: score === null ? null : Number(score.toFixed(2)), scoreBasis, checks, dimensions, gatePassed };
+}
+
+export function readJson(output) {
+  const text = String(output ?? '').trim();
+  const payload = /^\x60\x60\x60json\s*\n([\s\S]*?)\n\x60\x60\x60$/i.exec(text)?.[1] ?? text;
+  try {
+    const value = JSON.parse(payload);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function evidence(passed, success, failure, covered = passed === true) {
+  return { passed, covered, evidence: passed === true ? success : failure };
+}
+
+export function jsonBlock(value) {
+  return '\x60\x60\x60json\n' + JSON.stringify(value, null, 2) + '\n\x60\x60\x60';
 }
