@@ -1,0 +1,393 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { get as httpGet } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createApplication } from '../server/index.js';
+import { createGateway } from '../server/gateway.js';
+import { createStore } from '../server/store.js';
+import { materializeScenario, exampleOutput } from '../src/scenarios.js';
+
+const models = [
+  { id: 'first', label: 'First', provider: 'test', metadata: { private: 'internal-only' } },
+  { id: 'second', label: 'Second', provider: 'test' },
+  { id: 'route', label: 'Draft and review', provider: 'test', steps: ['first', 'second'] },
+];
+const settings = { temperature: 0, effort: 'medium', maxTokens: 1024 };
+const request = { scenarioId: 'BM-01', modelIds: ['first'], settings };
+const metrics = { inputTokens: 12, outputTokens: 5, latencyMs: 900, ttftMs: 100, costUsd: 0.0001, resourceUnits: 18 };
+const success = async () => ({ output: exampleOutput('BM-01'), metrics });
+
+async function sample({ onSample }) {
+  await onSample({ phase: 'start' });
+  return {
+    async stop({ storageBytes }) {
+      await onSample({ phase: 'stop' });
+      return { durationMs: 350, storageBytes };
+    },
+  };
+}
+
+// Use the production SQLite store and real HTTP parsing. Completion follows
+// the last saved transition, without polling or depending on elapsed time.
+async function fixture(t, options = {}) {
+  const dir = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'specmark-api-'));
+  const env = { HOST: '127.0.0.1', PORT: '0', SPECMARK_DB_PATH: join(dir, 'state.db'), ...options.env };
+  const store = await createStore({ ...env, NODE_ENV: 'test' });
+  const completions = new Map();
+  const saved = store.save;
+  store.save = async run => {
+    await saved(run);
+    if (!['queued', 'running'].includes(run.status)) completion(run.id).resolve();
+  };
+  function completion(id) {
+    if (!completions.has(id)) completions.set(id, Promise.withResolvers());
+    return completions.get(id);
+  }
+  const app = await createApplication({
+    env, store, startTelemetry: options.startTelemetry ?? sample,
+    gateway: options.gateway ?? { models, configured: true, run: options.run ?? success },
+  });
+  t.after(async () => {
+    options.cleanup?.();
+    await app.close();
+    await rm(dir, { recursive: true });
+  });
+  const { port } = await app.listen();
+  const base = 'http://127.0.0.1:' + port;
+  const get = path => fetch(base + path);
+  const post = (path, data, headers = {}) => fetch(base + path, {
+    method: 'POST', headers: { Origin: env.SPECMARK_ORIGIN ?? base, 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(data),
+  });
+  async function start(data = request) {
+    const response = await post('/api/runs', data);
+    assert.equal(response.status, 202);
+    const run = await response.json();
+    assert.equal(run.status, 'queued');
+    return run;
+  }
+  const read = async id => (await get('/api/runs/' + id)).json();
+  async function finish(id) {
+    await completion(id).promise;
+    return read(id);
+  }
+  return { app, base, env, get, post, start, finish, read };
+}
+
+test('parallel lanes stream independent output and survive a failed neighbour', async t => {
+  const release = Promise.withResolvers();
+  const allStarted = Promise.withResolvers();
+  const calls = [];
+  const api = await fixture(t, {
+    cleanup: release.resolve,
+    async run({ modelId, prompt, settings, onEvent }) {
+      await onEvent({ type: 'output.delta', text: modelId + ' partial\n' });
+      calls.push({ modelId, prompt, settings });
+      if (calls.length === 2) allStarted.resolve();
+      await release.promise;
+      if (modelId === 'first') throw new Error('internal-only upstream failure');
+      await onEvent({ type: 'reasoning.summary', text: 'Compared the options.' });
+      return success();
+    },
+  });
+  const queued = await api.start({ ...request, modelIds: ['first', 'second'] });
+  await allStarted.promise;
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(call => call.settings), [settings, settings]);
+  assert.ok(calls.every(call => call.prompt === queued.prompt));
+  const active = await api.read(queued.id);
+  assert.equal(active.status, 'running');
+  assert.deepEqual(active.lanes.map(lane => lane.output), ['first partial\n', 'second partial\n']);
+  assert.ok(active.lanes.every(lane => lane.status === 'running'));
+  assert.match(await (await api.get('/metrics')).text(), /specmark_active_runs 1/);
+  release.resolve();
+  const done = await api.finish(queued.id);
+  assert.equal(done.status, 'partial');
+  assert.equal(done.lanes[0].status, 'failed');
+  assert.equal(done.lanes[0].output, 'first partial\n');
+  assert.equal(done.lanes[0].evaluation, null);
+  assert.equal(done.lanes[1].status, 'completed');
+  assert.deepEqual(done.lanes[1].metrics, metrics);
+  assert.equal(typeof done.lanes[1].evaluation.score, 'number');
+  assert.equal(done.lanes[1].evaluation.scoreBasis, 'full');
+  assert.equal(done.events.filter(event => event.type === 'criterion.checked').length, done.scenario.criteria.length);
+  assert.equal(done.events.at(-1).type, 'run.partial');
+  assert.ok(done.resources.storageBytes > 0);
+  assert.deepEqual(done.events.filter(event => event.type === 'resource.sample').map(event => event.sample.phase), ['start', 'stop']);
+  done.events.forEach((event, index) => {
+    assert.equal(event.sequence, index + 1);
+    assert.equal(event.runId, done.id);
+    assert.ok(Number.isFinite(Date.parse(event.occurredAt)));
+  });
+  assert.doesNotMatch(JSON.stringify(done), /internal-only/);
+  const summaries = await (await api.get('/api/runs')).json();
+  assert.equal(summaries[0].id, done.id);
+  assert.equal(summaries[0].prompt, undefined);
+  const report = await (await api.get('/metrics')).text();
+  assert.match(report, /specmark_lanes_total\{outcome="failed"\} 1/);
+  assert.doesNotMatch(report, /\bfirst\b|\bsecond\b|BM-01|partial output/);
+  assert.ok(!report.includes(done.id));
+});
+
+test('cancel aborts only the active run, retains partial output and is idempotent', async t => {
+  const started = Promise.withResolvers();
+  const api = await fixture(t, {
+    async run({ signal, onEvent, modelId }) {
+      if (modelId === 'second') return success();
+      await onEvent({ type: 'output.delta', text: 'Unfinished' });
+      started.resolve();
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  const first = await api.start();
+  await started.promise;
+  const second = await api.start({ ...request, modelIds: ['second'] });
+  assert.equal((await api.finish(second.id)).status, 'completed');
+  const path = '/api/runs/' + first.id + '/cancel';
+  const response = await api.post(path, {});
+  assert.equal(response.status, 200);
+  const cancelled = await response.json();
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.lanes[0].output, 'Unfinished');
+  assert.equal(cancelled.lanes[0].status, 'cancelled');
+  assert.equal(cancelled.lanes[0].evaluation, null);
+  assert.equal(cancelled.events.at(-1).type, 'run.cancelled');
+  assert.deepEqual(await (await api.post(path, {})).json(), cancelled);
+  assert.equal((await api.read(second.id)).status, 'completed');
+});
+
+test('custom prompts require human scores and retain the history after restart', async t => {
+  const api = await fixture(t);
+  const queued = await api.start({ ...request, prompt: 'Compare two unnamed alternatives.' });
+  const done = await api.finish(queued.id);
+  const lane = done.lanes[0];
+  assert.equal(done.customPrompt, true);
+  assert.equal(lane.evaluation.score, null);
+  assert.ok(lane.evaluation.checks.every(check => check.passed === null));
+  const path = '/api/runs/' + done.id + '/reviews';
+  const review = { modelId: 'first', reviewer: 'Reviewer A', reason: 'Both alternatives identified.', score: 88 };
+  assert.equal((await api.post(path, { ...review, score: 101 })).status, 400);
+  assert.equal((await api.post(path, { ...review, reason: ' ' })).status, 400);
+  assert.equal((await api.post(path, { ...review, modelId: 'second' })).status, 400);
+  assert.equal((await api.post(path, review)).status, 200);
+  const updated = await (await api.post(path, { ...review, score: 0, reason: 'Evidence missing.' })).json();
+  assert.deepEqual(updated.reviews.map(r => [r.previousScore, r.score]), [[null, 88], [88, 0]]);
+  assert.equal(updated.lanes[0].evaluation.score, null);
+  assert.equal(updated.lanes[0].reviewedScore, 0);
+  await api.app.close();
+  const reopened = await createApplication({ env: api.env, gateway: { models, configured: false } });
+  try {
+    assert.deepEqual(await reopened.runner.get(done.id), updated);
+  } finally {
+    await reopened.close();
+  }
+});
+
+test('the actual gateway adapter records routed steps while scoring only the final answer', async t => {
+  const calls = [];
+  const gateway = createGateway({
+    SPECMARK_MODELS: JSON.stringify(models), SPECMARK_GATEWAY_URL: 'https://gateway.example/v1',
+    SPECMARK_GATEWAY_KEY: 'offline-test-value',
+  }, async (_, { body }) => {
+    const { model, messages } = JSON.parse(body);
+    calls.push(messages[0].content);
+    const chunk = { choices: [{ delta: { content: model } }], usage: { prompt_tokens: 8, completion_tokens: 2 } };
+    return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  });
+  const api = await fixture(t, { gateway });
+  const scenarioId = 'BM-06';
+  const anchorUtc = '2026-12-22T23:30:00Z';
+  const scenario = materializeScenario(scenarioId, anchorUtc);
+  const queued = await api.start({
+    scenarioId, anchorUtc, modelIds: ['route'], scenarioVersion: scenario.version, prompt: scenario.prompt,
+  });
+  const done = await api.finish(queued.id);
+  assert.equal(done.customPrompt, false);
+  assert.equal(done.anchorUtc, anchorUtc);
+  assert.equal(done.lanes[0].output, 'second');
+  assert.equal(done.lanes[0].metrics.inputTokens, 16);
+  assert.equal(done.lanes[0].evaluation.scoreBasis, 'quality-coverage');
+  assert.deepEqual(done.events.filter(event => event.type === 'output.delta').map(e => [e.laneId, e.modelId]), [
+    ['route', 'first'], ['route', 'second'],
+  ]);
+  assert.equal(calls[0], scenario.prompt);
+  assert.ok(calls[1].includes('first'));
+  assert.ok(!JSON.stringify(done).includes('offline-test-value'));
+});
+
+test('only public browser files and model metadata are served', async t => {
+  const api = await fixture(t);
+  const config = await (await api.get('/api/config')).json();
+  assert.equal(config.configured, true);
+  assert.deepEqual(config.models[0], { id: 'first', label: 'First', provider: 'test' });
+  assert.deepEqual(config.models[2].steps, ['first', 'second']);
+  for (const path of ['/', '/index.html', '/favicon.svg', '/src/app.js', '/src/scenarios.js', '/src/styles.css']) {
+    const response = await api.get(path);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(response.headers.get('content-security-policy'), /default-src 'self'/);
+  }
+  for (const path of ['/server/index.js', '/.git/config', '/.env', '/package.json', '/test/api.test.js',
+    '/src/scenarios/%2e%2e%2f%2e%2e%2fserver%2findex.js', '/src/ui/data.json', '/api/runs/bad']) {
+    assert.equal((await api.get(path)).status, 404, path);
+  }
+  assert.equal((await api.get('/healthz')).status, 200);
+  assert.equal((await api.get('/readyz')).status, 200);
+});
+
+test('unconfigured gateways reject live work without creating fallback records', async t => {
+  const api = await fixture(t, { gateway: createGateway({}) });
+  assert.equal((await api.get('/healthz')).status, 200);
+  assert.equal((await api.get('/readyz')).status, 503);
+  assert.deepEqual(await (await api.get('/api/config')).json(), { configured: false, models: [] });
+  assert.equal((await api.post('/api/runs', request)).status, 503);
+  assert.deepEqual(await (await api.get('/api/runs')).json(), []);
+});
+
+test('production warms the client modules and serves the API only on its configured host', async t => {
+  const api = await fixture(t, { env: { NODE_ENV: 'production', SPECMARK_ORIGIN: 'https://bench.example' } });
+  for (const path of ['/', '/src/app.js', '/src/ui/runs.js', '/src/scenarios/bm06.js', '/docs/api.md']) {
+    assert.equal((await api.get(path)).status, 200, path);
+  }
+  const ready = await api.get('/readyz');
+  assert.equal(ready.status, 200);
+  assert.equal(ready.headers.get('cache-control'), 'no-store');
+  assert.equal((await api.get('/api/config')).status, 403);
+  const [trusted] = await once(httpGet(api.base + '/api/config', { headers: { Host: 'bench.example' } }), 'response');
+  assert.equal(trusted.statusCode, 200);
+  const chunks = [];
+  for await (const chunk of trusted) chunks.push(chunk);
+  assert.equal(JSON.parse(Buffer.concat(chunks)).configured, true);
+  api.app.runner.beginDrain();
+  assert.deepEqual(await (await api.get('/readyz')).json(), { ready: false });
+});
+
+test('credential fragments are redacted before output and reasoning enter the journal', async t => {
+  const released = Promise.withResolvers();
+  const streamed = Promise.withResolvers();
+  const fakeKey = 'offline-test-shared-value';
+  const output = 'Useful line\nauthorization="private-first\nprivate-last"\n' + fakeKey;
+  const api = await fixture(t, {
+    env: { SPECMARK_GATEWAY_KEY: fakeKey }, cleanup: released.resolve,
+    async run({ onEvent }) {
+      await onEvent({ type: 'output.delta', text: 'Useful line\n' });
+      await onEvent({ type: 'output.delta', text: 'authoriz' });
+      await onEvent({ type: 'output.delta', text: 'ation="private-first\n' });
+      await onEvent({ type: 'reasoning.summary', text: 'Bearer\n' });
+      await onEvent({ type: 'reasoning.summary', text: 'synthetic-reasoning-value' });
+      streamed.resolve();
+      await released.promise;
+      await onEvent({ type: 'output.delta', text: 'private-last"\noffline-test-' });
+      await onEvent({ type: 'output.delta', text: 'shared-value' });
+      await onEvent({ type: 'agent.completed', output });
+      return { output, metrics };
+    },
+  });
+  const queued = await api.start();
+  await streamed.promise;
+  const active = await api.read(queued.id);
+  assert.equal(active.lanes[0].output, 'Useful line\n');
+  assert.doesNotMatch(JSON.stringify(active), /private-first|synthetic-reasoning-value/);
+  released.resolve();
+  const done = await api.finish(queued.id);
+  assert.equal(done.lanes[0].status, 'completed');
+  assert.match(done.lanes[0].output, /Useful line/);
+  assert.doesNotMatch(JSON.stringify(done), /private-first|private-last|synthetic-reasoning-value|offline-test-shared-value/);
+});
+
+test('same-origin and request format checks also protect cancellation and reviews', async t => {
+  const api = await fixture(t, { env: { SPECMARK_ORIGIN: 'https://bench.example', SPECMARK_MAX_REQUEST_BYTES: '256' } });
+  const path = '/api/runs';
+  for (const route of [path, path + '/ab/cancel', path + '/ab/reviews']) {
+    assert.equal((await api.post(route, request, { Origin: 'https://other.example' })).status, 403);
+    assert.equal((await api.post(route, request, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+    assert.equal((await api.post(route, request, { 'Content-Type': 'text/plain' })).status, 415);
+    const absent = await fetch(api.base + route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    assert.equal(absent.status, 403);
+  }
+  assert.equal((await api.post(path, { ...request, prompt: 'x'.repeat(257) })).status, 413);
+  const malformed = await fetch(api.base + path, {
+    method: 'POST', headers: { Origin: 'https://bench.example', 'Content-Type': 'application/json' }, body: '{',
+  });
+  assert.equal(malformed.status, 400);
+  const accepted = await api.start();
+  assert.equal((await api.finish(accepted.id)).status, 'completed');
+});
+
+test('invalid inputs are rejected before the first gateway request', async t => {
+  let calls = 0;
+  const api = await fixture(t, { run: async () => { calls++; return success(); } });
+  for (const bad of [
+    { modelIds: [] }, { modelIds: ['first', 'first'] }, { modelIds: ['unregistered'] }, { settings: null },
+    { settings: { temperature: -1 } }, { settings: { maxTokens: 2.5 } }, { settings: { effort: ' ' } },
+    { settings: { apiKey: 'example' } }, { scenarioId: 'unregistered' }, { anchorUtc: 'yesterday' },
+    { anchorUtc: '2026-02-30T13:15:00Z' }, { prompt: '' }, { prompt: 'Authorization: Bearer redaction-test' },
+  ]) assert.equal((await api.post('/api/runs', { ...request, ...bad })).status, 400, JSON.stringify(bad));
+  assert.equal((await api.post('/api/runs', { ...request, scenarioVersion: 'unknown' })).status, 409);
+  assert.equal(calls, 0);
+  assert.deepEqual(await (await api.get('/api/runs')).json(), []);
+});
+
+test('draining rejects new work while an accepted run finishes and remains durable', async t => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const api = await fixture(t, {
+    cleanup: release.resolve,
+    async run({ signal }) {
+      started.resolve();
+      await release.promise;
+      assert.equal(signal.aborted, false);
+      return success();
+    },
+  });
+  const run = await api.start();
+  await started.promise;
+  api.app.runner.beginDrain();
+  assert.equal((await api.get('/readyz')).status, 503);
+  assert.equal((await api.post('/api/runs', request)).status, 503);
+  const closing = api.app.close();
+  release.resolve();
+  await closing;
+  const store = await createStore(api.env);
+  try {
+    const saved = await store.get(run.id);
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.events.at(-1).type, 'run.completed');
+  } finally {
+    await store.close();
+  }
+});
+
+test('sampling failures do not discard useful answers or reveal exception text', async t => {
+  const api = await fixture(t, { startTelemetry: async () => { throw new Error('internal-only'); } });
+  const queued = await api.start();
+  const done = await api.finish(queued.id);
+  assert.equal(done.status, 'completed');
+  assert.ok(done.events.some(event => event.type === 'telemetry.failed'));
+  assert.doesNotMatch(JSON.stringify(done), /internal-only/);
+});
+
+test('the optional archive receives a finished run and drains before shutdown', async t => {
+  const objects = [];
+  const api = await fixture(t, {
+    env: {
+      SPECMARK_ARCHIVE_ENABLED: 'true', SPECMARK_ARCHIVE_BUCKET: 'test-archive',
+      SPECMARK_ARCHIVE_ENDPOINT: 'https://archive.example',
+      SPECMARK_ARCHIVE_ACCESS_KEY_ID: 'offline-test-id', SPECMARK_ARCHIVE_SECRET_ACCESS_KEY: 'offline-test-value',
+      ARCHIVE_TRANSPORT: { async putObject(object) { objects.push(object); } },
+    },
+  });
+  const queued = await api.start();
+  assert.equal((await api.finish(queued.id)).status, 'completed');
+  await api.app.close();
+  assert.deepEqual(objects.map(object => object.key), ['events.ndjson.gz', 'metadata.json', 'manifest.json']
+    .map(name => queued.id + '/' + name));
+  assert.equal(JSON.parse(objects[1].body).status, 'completed');
+});
