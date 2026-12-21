@@ -77,6 +77,8 @@ test('reports cgroup OOM, throttling, PSI some/full, and end-to-end deltas', asy
   const summary = await telemetry.stop();
   assert.equal(summary.samples.at(-1).oomKill.value, 2);
   assert.equal(summary.samples.at(-1).pressureCpuFull.value, 5);
+  assert.equal(summary.samples.at(-1).pressureCpuFull.provenance.includes('cgroup v2'), true);
   assert.equal(summary.counterDeltas.cpuTime.value, 10);
+  assert.equal(summary.counterDeltas.throttledTime.value, 5);
   assert.equal(summary.counterDeltas.oomKill.value, 1);
 });
