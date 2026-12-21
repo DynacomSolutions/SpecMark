@@ -1,60 +1,52 @@
 # Runtime configuration
 
-SpecMark reads environment variables when the server starts. Keep credentials in the server's secret manager. Never include them in browser code, image layers, build arguments or logs.
+The Node server reads environment variables at startup. Keep gateway keys and database credentials on the server. Never place them in browser code, build arguments, or logs.
 
 ## Local development
 
-Use Node.js 24 LTS with npm. From the repository root, run these commands in a clean shell without production credentials.
+Use Node.js 22.16 or newer and npm.
 
 ```sh
-npm ci --ignore-scripts
+npm ci
 npm run check
 npm start
 ```
 
-Open [the local workspace](http://127.0.0.1:4173). Without a gateway configuration, live runs are unavailable. The application can still serve the UI. The readiness probe returns HTTP 503 in this state.
+Open [http://127.0.0.1:4173](http://127.0.0.1:4173). Without a valid gateway configuration, the server still serves replay mode but live runs are disabled and `/readyz` returns `503`.
 
-Local development uses SQLite when `SPECMARK_DATABASE_URL` is absent. The default file is `$XDG_STATE_HOME/specmark/runs.sqlite`. If `XDG_STATE_HOME` is absent, the server uses `$HOME/.local/state` as the base directory.
+When `SPECMARK_DATABASE_URL` is absent, the server persists live runs in SQLite. The default file is `$XDG_STATE_HOME/specmark/runs.sqlite`, or `$HOME/.local/state/specmark/runs.sqlite` when `XDG_STATE_HOME` is absent. Set `SPECMARK_DB_PATH` to a private file outside the checkout. In production, set `SPECMARK_DATABASE_URL` to a PostgreSQL URL.
 
-Use `SPECMARK_DB_PATH` to choose a private file outside the checkout. Its parent directory must permit SQLite journal writes. Keep database files and exports out of version control.
-
-## Service settings
+## Server settings
 
 | Variable | Purpose |
 | --- | --- |
-| `HOST` | Bind address. The local default is `127.0.0.1`. The image uses `0.0.0.0` inside its private network. |
-| `PORT` | HTTP listener port. The default is `4173`. |
-| `NODE_ENV` | The image sets `production`. In this mode the service requires PostgreSQL. |
-| `SPECMARK_ORIGIN` | Exact browser origin, including scheme and any non-default port. Use HTTPS in production. Omit paths, credentials, query strings and fragments. Without this setting, the API accepts local hosts only. |
-| `SPECMARK_DATABASE_URL` | Private PostgreSQL connection URL. Use a dedicated role on the shared engine and verify the server certificate. |
-| `SPECMARK_MAX_REQUEST_BYTES` | Optional positive integer limit for JSON request bodies. Set it to match the ingress policy and available memory. The upper bound is Node's `buffer.constants.MAX_STRING_LENGTH`. |
-| `SPECMARK_GATEWAY_URL` | HTTPS base URL ending in `/v1`. The adapter appends `/chat/completions`. |
-| `SPECMARK_GATEWAY_KEY` | Dedicated bearer key for the permitted models. Supply the key without the bearer prefix. |
-| `SPECMARK_MODELS` | JSON array of permitted models and routes. The UI receives model identifiers, labels, providers, rates and route steps. |
-| `SPECMARK_SAMPLE_MS` | Optional positive sampling interval in milliseconds. Omit it for start and stop samples only. |
-| `SPECMARK_STORAGE_USD_GIB_HOUR` | Optional non-negative price in USD per GiB-hour. Leave it unset when the price is unknown. |
+| `HOST` | Bind address. Defaults to `127.0.0.1`. |
+| `PORT` | HTTP port. Defaults to `4173`. |
+| `NODE_ENV` | Set to `production` for a production process. Production requires PostgreSQL and an HTTPS origin. |
+| `SPECMARK_ORIGIN` | Exact browser origin, including scheme and port. It must not include a path, query, or fragment. |
+| `SPECMARK_DATABASE_URL` | PostgreSQL connection URL for live run persistence. |
+| `SPECMARK_DB_PATH` | Private SQLite file path for local persistence. |
+| `SPECMARK_GATEWAY_URL` | HTTPS gateway base URL ending in `/v1`. The server appends the provider endpoint. |
+| `SPECMARK_GATEWAY_KEY` | Server-only bearer key without the `Bearer` prefix. |
+| `SPECMARK_GATEWAY_PROJECT` | Optional gateway project path when the gateway requires one. |
+| `SPECMARK_MODELS` | JSON array of direct models and optional routes. |
+| `SPECMARK_MAX_REQUEST_BYTES` | Optional positive JSON request-body limit. |
+| `SPECMARK_SAMPLE_MS` | Optional positive resource sampling interval. |
+| `SPECMARK_STORAGE_USD_GIB_HOUR` | Optional non-negative storage price used for estimates. |
 
-Use a [private deployment](deployment.md) for live benchmarks. Origin checks limit browser requests. They do not authenticate users.
+Origin checks restrict browser requests to the configured origin or local hosts. They do not authenticate users. Put the service behind an access-controlled private network before live use.
 
-## Model selection and routing
+## Models and routes
 
-The following JSON shows the shape of `SPECMARK_MODELS`. Replace the illustrative direct model IDs with identifiers authorised by your gateway.
+A direct model needs an `id`, `label`, and `provider`. A route has `steps` containing direct model IDs. The following example uses synthetic placeholders.
 
-```json
-[
-  { "id": "writer", "label": "Writer", "provider": "Gateway" },
-  { "id": "reviewer", "label": "Reviewer", "provider": "Gateway" },
-  {
-    "id": "draft-review",
-    "label": "Draft and review",
-    "provider": "Route",
-    "steps": ["writer", "reviewer"]
-  }
-]
+```sh
+SPECMARK_GATEWAY_URL='https://gateway.example.invalid/v1' \
+SPECMARK_GATEWAY_KEY='synthetic-placeholder' \
+SPECMARK_MODELS='[{"id":"starter","label":"Starter","provider":"Example"},{"id":"review","label":"Review","provider":"Example"},{"id":"starter-review","label":"Starter then review","provider":"Route","steps":["starter","review"]}]' \
+npm start
 ```
 
-Use distinct IDs. Each step must reference a direct model in the same array. The writer receives the shared prompt. The reviewer receives that prompt and the draft. Selecting the two direct models separately runs them independently.
+Select `starter` for a single-model run or `starter-review` for a routed run. The route sends the shared prompt to the first step and gives the next step the draft. A route cannot reference another route.
 
-For estimated cost, add numeric `inputUsdPerMillion` and `outputUsdPerMillion` rates to each direct model. Use the prices for the exact model version. A gateway cost takes precedence over an estimate. Verify model access with an anonymised run before recording a baseline.
-
-See [resource metrics](resource-metrics.md) for sample sources and units. The counters describe the runner's environment. The storage estimate does not include database indexes, backups or replication.
+Add numeric `inputUsdPerMillion` and `outputUsdPerMillion` fields to direct models when you want estimated cost in the run record. Missing rates leave cost unknown. The application does not contact a provider during replay or local tests.
