@@ -11,6 +11,7 @@ const entries = [
 ];
 const files = new Set([...entries, '/docs/benchmark-plan.md', '/docs/benchmark-catalog.md', '/docs/api.md']);
 const clientModule = /^\/src\/(?:ui|scenarios)\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.js$/;
+const runPage = /^\/runs\/[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}$/;
 const mime = {
   html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', md: 'text/plain',
   webmanifest: 'application/manifest+json', png: 'image/png',
@@ -118,7 +119,47 @@ function prometheus({ activeRuns, runs, lanes }) {
   return lines.join('\n') + '\n';
 }
 
-export async function createHttpServer({ runner, env }) {
+function createRequestServer(route) {
+  const server = createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    const send = (status, data, type = 'application/json') => {
+      const body = type === 'application/json' ? JSON.stringify(data) : data;
+      const contentType = type === mime.png || type === mime.webmanifest ? type : type + '; charset=utf-8';
+      if (!server.listening) res.setHeader('Connection', 'close');
+      res.writeHead(status, { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(body) });
+      res.end(req.method === 'HEAD' ? undefined : body);
+    };
+
+    try {
+      const path = req.url.split('?')[0];
+      const read = req.method === 'GET' || req.method === 'HEAD';
+      await route(req, send, path, read);
+      if (!res.headersSent) throw new RequestError(404, 'Not found.');
+    } catch (error) {
+      req.resume();
+      if (res.destroyed || res.headersSent) return;
+      if (error instanceof RequestError) return send(error.status, { error: error.message });
+      send(500, { error: 'The service could not process this request.' });
+    }
+  });
+  return server;
+}
+
+function sendMetrics(runner, send) {
+  return send(200, prometheus(runner.metrics()), 'text/plain; version=0.0.4');
+}
+
+export function createMetricsServer({ runner }) {
+  return createRequestServer((_req, send, path, read) => {
+    if (read && path === '/metrics') sendMetrics(runner, send);
+  });
+}
+
+export async function createHttpServer({ runner, env, serveMetrics = true }) {
   const canonical = allowedOrigin(env);
   const production = env.NODE_ENV === 'production';
   if (production && !canonical?.startsWith('https://')) {
@@ -130,55 +171,33 @@ export async function createHttpServer({ runner, env }) {
     throw new Error('Invalid SPECMARK_MAX_REQUEST_BYTES.');
   }
 
-  return createServer(async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-    const send = (status, data, type = 'application/json') => {
-      const body = type === 'application/json' ? JSON.stringify(data) : data;
-      const contentType = type === mime.png || type === mime.webmanifest ? type : type + '; charset=utf-8';
-      res.writeHead(status, { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(body) });
-      res.end(req.method === 'HEAD' ? undefined : body);
-    };
-
-    try {
-      const path = req.url.split('?')[0];
-      const read = req.method === 'GET' || req.method === 'HEAD';
-      if (read && path === '/healthz') return send(200, { alive: true });
-      if (read && path === '/readyz') {
-        const ready = await isReady(runner);
-        return send(ready ? 200 : 503, { ready });
+  return createRequestServer(async (req, send, path, read) => {
+    if (read && path === '/healthz') return send(200, { alive: true });
+    if (read && path === '/readyz') {
+      const ready = await isReady(runner);
+      return send(ready ? 200 : 503, { ready });
+    }
+    if (serveMetrics && read && path === '/metrics') return sendMetrics(runner, send);
+    if (path.startsWith('/api/')) {
+      if (production && req.headers.host?.toLowerCase() !== new URL(canonical).host) {
+        throw new RequestError(403, 'Unexpected request host.');
       }
-      if (read && path === '/metrics') return send(200, prometheus(runner.metrics()), 'text/plain; version=0.0.4');
-
-      if (path.startsWith('/api/')) {
-        if (production && req.headers.host?.toLowerCase() !== new URL(canonical).host) {
-          throw new RequestError(403, 'Unexpected request host.');
-        }
-        checkOrigin(req, canonical);
-        if (read && path === '/api/config') return send(200, runner.config);
-        if (read && path === '/api/runs') return send(200, await runner.list());
-        const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews))?$/.exec(path);
-        if (read && match && !match[2]) return send(200, await runner.get(match[1]));
-        if (req.method === 'POST') {
-          const body = await jsonBody(req, maxBytes);
-          if (path === '/api/runs') return send(202, await runner.create(body));
-          if (match?.[2] === 'cancel') return send(200, await runner.cancel(match[1], body));
-          if (match?.[2] === 'reviews') return send(200, await runner.review(match[1], body));
-        }
-        if (match || path === '/api/config' || path === '/api/runs') throw new RequestError(405, 'Method not allowed.');
-      } else if (read) {
-        const file = warmed.get(path) ?? await asset(path);
-        if (file) return send(200, file.body, file.type);
+      checkOrigin(req, canonical);
+      if (read && path === '/api/config') return send(200, runner.config);
+      if (read && path === '/api/runs') return send(200, await runner.list());
+      const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews))?$/.exec(path);
+      if (read && match && !match[2]) return send(200, await runner.get(match[1]));
+      if (req.method === 'POST') {
+        const body = await jsonBody(req, maxBytes);
+        if (path === '/api/runs') return send(202, await runner.create(body));
+        if (match?.[2] === 'cancel') return send(200, await runner.cancel(match[1], body));
+        if (match?.[2] === 'reviews') return send(200, await runner.review(match[1], body));
       }
-      throw new RequestError(404, 'Not found.');
-    } catch (error) {
-      req.resume();
-      if (res.destroyed || res.headersSent) return;
-      if (error instanceof RequestError) return send(error.status, { error: error.message });
-      send(500, { error: 'The service could not process this request.' });
+      if (match || path === '/api/config' || path === '/api/runs') throw new RequestError(405, 'Method not allowed.');
+    } else if (read) {
+      const assetPath = path === '/runs/example' || runPage.test(path) ? '/' : path;
+      const file = warmed.get(assetPath) ?? await asset(assetPath);
+      if (file) return send(200, file.body, file.type);
     }
   });
 }
