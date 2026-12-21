@@ -1,41 +1,36 @@
 # SpecMark
 
-SpecMark is a public workspace for comparing model answers and orchestration recipes. It includes seven synthetic benchmark scenarios, deterministic checks, replay data, live gateway runs, run history, and human review.
+SpecMark compares model answers and ordered model routes on seven synthetic benchmarks. It supports local replay, live gateway runs, saved transcripts, deterministic checks and blind review.
 
 ## Run locally
 
-Requirements are Node.js 22.16 or newer and npm. Install the locked dependencies, then start the Node server.
+Use Node.js 22.16 or newer and npm.
 
 ```sh
 npm ci
 npm start
 ```
 
-Open <http://127.0.0.1:4173>. The default mode is a local replay. It uses fictional model names and synthetic metrics, calls no provider, and stores replay history in browser local storage. `npm test` runs local tests only. It does not make paid model requests.
+Open <http://127.0.0.1:4173>. Without a configured gateway, the app replays fictional answers and simulated metrics. Replay history and reviews stay in this browser.
 
-Run `npm run check` for syntax checks and the local test suite.
+Run `npm run check` for syntax checks and offline tests. Replay and tests contact no model provider.
 
-## Live gateway run
+## Use the workspace
 
-The browser never receives gateway credentials. Configure the Node server with a gateway URL, key, and at least one direct model. Use synthetic placeholders while testing configuration.
+1. In setup, choose a scenario and one or more models or routes. Use **Settings** to adjust each lane.
+2. For a live run, use the built-in prompt for automated scoring or edit the shared prompt for human scoring. **Restore** reinstates the built-in prompt.
+3. Leave **Answer automatically** selected to let models resolve ambiguities independently. Clear it to answer clarification questions from the transcript.
+4. Start the run. The run page shows status, timing and horizontally scrollable transcripts. Unaffected lanes continue while a lane waits for an answer.
+5. Compare final answers in the transcripts and scores in the table below. Open the details for check evidence and usage. Select **Start blind review** to rate completed answers.
 
-```sh
-SPECMARK_GATEWAY_URL='https://gateway.example.invalid/v1' \
-SPECMARK_GATEWAY_KEY='synthetic-placeholder' \
-SPECMARK_MODELS='[{"id":"starter","label":"Starter","provider":"Example"}]' \
-npm start
-```
+The run page renders Markdown, tables and code. **History** reopens saved runs. Live run history is stored on the server.
 
-The placeholder endpoint cannot complete a model request. Replace it and the key with values supplied by an authorised gateway. The server accepts a routed model when `SPECMARK_MODELS` includes a route with `steps` that reference direct model IDs.
+## Configure live runs
 
-Live runs use `POST /api/runs`, stream gateway output through the server, and save run events and results. Use the History view to reopen a saved run. The Review action stores a score, reviewer name or alias, and a reason. See [docs/configuration.md](docs/configuration.md) and [docs/api.md](docs/api.md) for configuration and endpoints.
+Configure a trusted HTTPS gateway and at least one direct model on the Node server. Keep all credentials server-side. Live runs can incur charges. The service has no application login. Restrict access to authorised operators. See [runtime configuration](docs/configuration.md), [private deployment](docs/deployment.md) and the [HTTP API](docs/api.md).
 
-## Scope and caveats
+See the [benchmark catalogue](docs/benchmark-catalog.md) for scenario versions and checks, and the [benchmark plan](docs/benchmark-plan.md) for comparison rules, evidence limits and planned work.
 
-The shipped UI supports seven versioned scenarios, replay and live runs, independent model lanes, configured routes, automated checks, provisional scores, manual scoring for edited prompts or unsupported evidence, persistence, and review records. It does not provide user authentication, provider billing, or a sandbox for arbitrary tool execution. Gateway access and deployment controls remain operator responsibilities.
+## Public data
 
-The benchmark contract is in [docs/benchmark-plan.md](docs/benchmark-plan.md). Scenario details, score weights, and shipped versus planned capabilities are in [docs/benchmark-catalog.md](docs/benchmark-catalog.md).
-
-## Public-data rule
-
-Use invented entities and synthetic prompts, fixtures, screenshots, and exports. Never commit keys, credentials, private URLs, customer content, private source code, or raw provider headers.
+Use invented entities and synthetic prompts, fixtures, screenshots and exports. Keep credentials, private URLs, personal data, customer content, private source code and raw provider headers out of the repository.

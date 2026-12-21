@@ -1,35 +1,35 @@
 # SpecMark benchmark plan
 
-SpecMark is a public, anonymised workspace for comparing model answers and orchestration recipes through a server-side model gateway.
+## Implemented workflow
 
-## Shipped baseline
+The setup page selects a versioned scenario, shared prompt, models and lane-specific settings. Selected lanes run concurrently. Each configured route runs its direct-model steps in order and passes the previous answer forward.
 
-The shipped application provides seven versioned scenarios, a shared prompt, selected independent model lanes, configured routes, replay and live events, automated acceptance checks, scorecards, run persistence, and human review. Replay is the default when no gateway is configured. Replay data is fictional and uses synthetic metrics.
+The run page shows chronological transcripts and final answers. Answers render Markdown, tables, JSON and code without interpreting raw HTML. Public summaries, tool notices, usage and criterion evidence appear in expandable details. Live history stores the run snapshot and ordered, redacted events. The snapshot records the scenario version, prompt and hash, UTC anchor, model metadata, settings and question mode.
 
-Each run pins a scenario version, UTC anchor, prompt hash, model IDs, settings, event sequence, lane outputs, metrics, criterion results, and review records. The server stores live runs in SQLite by default or PostgreSQL when `SPECMARK_DATABASE_URL` is set. Sample runs and sample reviews stay in browser local storage.
+Replay uses fictional answers and simulated metrics stored in the browser. Live mode sends requests through the server gateway and persists records in SQLite or PostgreSQL. Optional private archives capture terminal run data. See [runtime configuration](configuration.md) and [archives](archives.md).
 
-## Scenario catalogue
+## Clarifications and time
 
-The seven shipped scenarios are listed in [docs/benchmark-catalog.md](benchmark-catalog.md). They cover assistant work, seeded defect review, planning and estimation, rollout safety, parallel isolation, temporal anchoring, and resource-envelope reporting. Each scenario has four acceptance criteria and a deterministic evaluator. BM-07 evaluates supplied replay evidence and requires manual review for unsupported live claims.
+**Answer automatically** asks each model to make reasonable assumptions and proceed independently. If a model still uses the clarification protocol, the gateway asks it to resolve the question itself. Both modes instruct models to avoid approval requests, credentials and external actions.
 
-## Scoring
+With automatic answers off, the asking step waits for an operator reply while other lanes continue. The journal records the question, answer, route step, scope and which lanes can continue. It labels the first step as main and later steps as subagent. The runner reuses the first accepted answer for matching questions in the same run. Reloading the run restores pending questions while its original worker is active.
 
-Scenario weights are part of each scenario version. Most scenarios use quality, coverage, and efficiency dimensions. The evaluator reports `full` when all efficiency evidence is available, `quality-coverage` when cost or resource evidence is missing, and `manual` when automated evidence is unavailable or the prompt was edited. Gate failures apply the scenario gate ceiling. A human review can record a replacement score only with a reviewer and reason.
+Lane active time excludes that lane's human wait. Run active time excludes the union of intervals in which all remaining work is blocked by human questions. Wall time still includes waits. Model latency for automated scoring excludes human wait. Clarification requests count towards usage and spend. See the [HTTP API](api.md) and [gateway reference](gateway.md).
 
-The score is a benchmark aid. It is not a provider grade, a billing record, or a guarantee of production performance.
+## Comparison and review
 
-## Orchestration and routing
+Use the same scenario version, prompt, UTC anchor and question mode for comparisons. Record effective model settings and route steps. Use the built-in prompt for automated checks. Editing it leaves those checks and scores pending human review.
 
-Independent lanes receive the same prompt. A configured route passes a draft through its ordered direct-model steps. The shipped UI records route events and displays the resulting transcript. Broader lead-and-worker graphs, learned routing, sandboxed tool execution, and autonomous escalation remain planned work.
+Check gate results and first-pass status before comparing scores. Compare like score bases. The results table uses common quality and coverage within the same ranking tier when score bases differ. The [catalogue](benchmark-catalog.md) gives the check and scoring rules.
 
-## Privacy and security
+Blind review presents completed answers in random order with model metadata, scores and usage hidden. Answer text remains visible and can contain self-identification. Reviewers rate each criterion from 1 to 5, enter a name or alias and give a reason. The saved automatic result and gate evidence remain available.
 
-- Use fictional organisations, synthetic datasets, and anonymised prompts.
-- Keep keys, credentials, private URLs, customer data, private source code, and raw provider headers out of the repository and run exports.
-- Gateway calls and redaction run on the server. Browser code receives configured model metadata, not gateway keys.
-- Origin checks limit browser requests, but they do not authenticate users. Use a private network and an access-control layer for live deployments.
-- Do not treat replay metrics as provider measurements. Label replayed or unsupported evidence in reports.
+## Cost and telemetry
 
-## Planned work
+Reported charges take precedence over tariff estimates. Include known spend from failed or cancelled attempts when the gateway records it. If the total is incomplete, report the known subtotal and mark it partial. Cost per clean first pass divides complete spend by the number of confirmed clean answers. The table also reports unknown first-pass outcomes.
 
-Future work may add richer orchestration graphs, export formats, provider-specific billing reconciliation, authenticated users, and sandboxed runner workloads. These capabilities are not part of the shipped baseline.
+Gateway tokens, request latency and time to first token describe the model requests. Runner CPU, memory, I/O, pressure, network and storage samples describe the execution environment and can include unrelated activity. Use [resource metrics](resource-metrics.md) for their provenance. BM-07 scores interpretation of a supplied trace. Use independent evidence to review live resource claims.
+
+## Proposed work
+
+Research goals include general lead-and-worker graphs, learned routing and sandboxed runner workloads. The implemented route is an ordered model sequence. The application relies on an external access-control layer. Provider billing reconciliation and application accounts remain outside the current scope.
