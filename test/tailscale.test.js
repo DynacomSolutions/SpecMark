@@ -53,13 +53,14 @@ test('tailscale guard protects static and API routes but leaves probes and metri
     SPECMARK_TAILSCALE_SOCKET: socket,
     SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32',
     SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions',
+    SPECMARK_ORIGIN: 'https://bench.example',
   });
   const server = await app;
   const { port } = await server.listen();
   assert.equal((await call(port, '/healthz')).status, 200);
   assert.equal((await call(port, '/metrics')).status, 200);
   assert.equal((await call(port, '/')).status, 403);
-  const headers = { 'X-Forwarded-For': '100.64.0.5', Host: '127.0.0.1:' + port };
+  const headers = { 'X-Forwarded-For': '100.64.0.5', Host: 'bench.example' };
   assert.equal((await call(port, '/', { headers })).status, 200);
   assert.equal((await call(port, '/api/config', { headers })).status, 200);
 });
@@ -70,11 +71,12 @@ test('tailscale guard rejects missing or ambiguous proxy metadata', async t => {
     SPECMARK_TAILSCALE_SOCKET: socket,
     SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32',
     SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions',
+    SPECMARK_ORIGIN: 'https://bench.example',
   });
   const server = await app;
   const { port } = await server.listen();
   assert.equal((await call(port, '/')).status, 403);
-  assert.equal((await call(port, '/', { headers: { 'X-Forwarded-For': '100.64.0.5, 100.64.0.6' } })).status, 403);
+  assert.equal((await call(port, '/', { headers: { 'X-Forwarded-For': '100.64.0.5, 100.64.0.6', Host: 'bench.example' } })).status, 403);
 });
 
 test('partial tailscale settings fail closed at startup', async () => {
@@ -83,8 +85,8 @@ test('partial tailscale settings fail closed at startup', async () => {
 
 test('tagged and non-tailnet nodes are denied', async t => {
   const socket = await whoisSocket(t, { ...user, Node: { Name: 'laptop.dynacom.solutions', Tags: ['tag:ci'] } });
-  const app = await fixture(t, { SPECMARK_TAILSCALE_SOCKET: socket, SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32', SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions' });
+  const app = await fixture(t, { SPECMARK_TAILSCALE_SOCKET: socket, SPECMARK_TAILSCALE_TRUSTED_PROXIES: '127.0.0.1/32', SPECMARK_TAILSCALE_TAILNET: 'dynacom.solutions', SPECMARK_ORIGIN: 'https://bench.example' });
   const server = await app;
   const { port } = await server.listen();
-  assert.equal((await call(port, '/', { headers: { 'X-Forwarded-For': '100.64.0.5' } })).status, 403);
+  assert.equal((await call(port, '/', { headers: { 'X-Forwarded-For': '100.64.0.5', Host: 'bench.example' } })).status, 403);
 });
