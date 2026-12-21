@@ -232,6 +232,33 @@ test('rolls back a rejected append and rejects missing runs and duplicates', asy
   assert.equal((await store.get(run.id)).status, 'queued');
 });
 
+test('commits redacted initial events in order and continues their sequence from another store', async (t) => {
+  const files = await fixture(t);
+  const writer = await files.open();
+  const reader = await files.open();
+  const run = sampleRun();
+  const events = await writer.createWithEvents(run, [
+    { type: 'run.queued', sequence: 9, runId: 'other-run', occurredAt: 'spoofed' },
+    { type: 'lane.queued', laneId: 'model-a', headers: { password: 'fixture-value' } },
+    { type: 'lane.queued', laneId: 'model-b', text: 'password=fixture-value' },
+  ]);
+  assert.deepEqual(events.map(({ type, laneId, sequence }) => [type, laneId, sequence]), [
+    ['run.queued', undefined, 1], ['lane.queued', 'model-a', 2], ['lane.queued', 'model-b', 3],
+  ]);
+  for (const event of events) {
+    assert.equal(event.runId, run.id);
+    assert.equal(new Date(event.occurredAt).toISOString(), event.occurredAt);
+  }
+  assert.equal(events[1].headers, undefined);
+  assert.equal(events[2].text, 'password=[REDACTED]');
+  assert.deepEqual(await reader.get(run.id), { ...run, createdAt: '2026-12-22T05:00:00.000Z', events });
+  const started = await reader.transition(run.id, { type: 'run.started' }, event => ({
+    ...run, status: 'running', startedAt: event.occurredAt,
+  }));
+  assert.equal(started.sequence, 4);
+  assert.deepEqual((await writer.get(run.id)).events, [...events, started]);
+});
+
 test('rolls back an inserted transition and its sequence when the snapshot write fails', async (t) => {
   const files = await fixture(t);
   const store = await files.open();

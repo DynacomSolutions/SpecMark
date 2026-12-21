@@ -17,6 +17,58 @@ const productionStore = (url) => createStore({
 });
 const caError = { message: 'SPECMARK_DATABASE_URL must use verify-full TLS with a readable CA' };
 
+test('PostgreSQL creates the snapshot and all queue events on one transaction client', async (t) => {
+  const calls = [];
+  const payloads = [{ type: 'run.queued' }, { type: 'lane.queued', laneId: 'model-a' }].map(value => JSON.stringify(value));
+  const id = 'run-1';
+  const createdAt = '2026-12-22T05:00:00.000Z';
+  const state = JSON.stringify({ status: 'queued' });
+  const initial = JSON.stringify({ id, createdAt, status: 'queued' });
+  const failure = new Error('forced second queue insert failure');
+  let sequence;
+  let failWrite = true;
+  const client = {
+    async query(query, params) {
+      calls.push([query, params]);
+      if (query === queries.reserveSequence) return { rows: [{ last_sequence: String(++sequence) }] };
+      if (query === queries.insertEvent && sequence === 2 && failWrite) throw failure;
+      return { rowCount: 1 };
+    },
+    release() { calls.push(['release', undefined]); },
+  };
+  t.mock.method(pg.Pool.prototype, 'connect', async () => client);
+  t.mock.method(pg.Pool.prototype, 'query', () => assert.fail('Create must use the transaction client'));
+  t.mock.method(pg.Pool.prototype, 'end', async () => {});
+  const backend = await openPostgres('postgresql://fixture.invalid/specmark');
+  t.after(() => backend.close());
+
+  for (const outcome of ['ROLLBACK', 'COMMIT']) {
+    sequence = 0;
+    calls.length = 0;
+    const operation = backend.create(id, createdAt, initial, state, payloads);
+    let events;
+    if (failWrite) await assert.rejects(operation, error => error === failure);
+    else events = await operation;
+    const [, , firstOccurredAt] = calls[3][1];
+    const [, , secondOccurredAt] = calls[5][1];
+    assert.deepEqual(calls, [
+      ['BEGIN', undefined],
+      [queries.create, [id, createdAt, initial, state]],
+      [queries.reserveSequence, [id]],
+      [queries.insertEvent, [id, 1, firstOccurredAt, payloads[0]]],
+      [queries.reserveSequence, [id]],
+      [queries.insertEvent, [id, 2, secondOccurredAt, payloads[1]]],
+      [outcome, undefined],
+      ['release', undefined],
+    ]);
+    if (events) assert.deepEqual(events, [
+      { sequence: 1, occurred_at: firstOccurredAt, payload: payloads[0] },
+      { sequence: 2, occurred_at: secondOccurredAt, payload: payloads[1] },
+    ]);
+    failWrite = false;
+  }
+});
+
 test('PostgreSQL commits and rolls back transitions on the client that reserved and inserted the event', async (t) => {
   const calls = [];
   const payload = JSON.stringify({ type: 'run.completed' });

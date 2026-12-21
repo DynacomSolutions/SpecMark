@@ -4,6 +4,7 @@ import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApplication } from '../server/index.js';
@@ -61,7 +62,7 @@ async function fixture(t) {
         return res.text();
       }
       return {
-        runner, store, server, port, origin, write, scrape,
+        runner, store, server, port, origin, write, scrape, dbPath: env.SPECMARK_DB_PATH,
         policy: (admission, revision = 'r1') => write({ releaseId, revision, admission }),
         async get(path) {
           const res = await fetch(origin + path);
@@ -134,17 +135,22 @@ test('retirement waits across create and archive writes, with no new write after
   const releaseCreate = gate();
   const archiveStarted = gate();
   const releaseArchive = gate();
+  let gatewayRunId;
   const old = await worker('old', {
+    async run({ runId }) {
+      gatewayRunId = runId;
+      return output;
+    },
     async archiveRun() {
       archiveStarted.resolve();
       await releaseArchive.promise;
     },
   });
-  const create = old.store.create;
-  old.store.create = async input => {
+  const create = old.store.createWithEvents;
+  old.store.createWithEvents = async (run, events) => {
     createStarted.resolve();
     await releaseCreate.promise;
-    return create(input);
+    return create(run, events);
   };
   await old.policy('open');
   const accepted = old.runner.create(input);
@@ -155,8 +161,14 @@ test('retirement waits across create and archive writes, with no new write after
   await assert.rejects(old.runner.create(input), { status: 503 });
   assert.deepEqual(await old.store.list(), []);
   releaseCreate.resolve();
-  const { id } = await accepted;
+  const { id, events } = await accepted;
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+  assert.deepEqual(events.map(({ runId, sequence, type }) => [runId, sequence, type]), [
+    [id, 1, 'run.queued'],
+    [id, 2, 'lane.queued'],
+  ]);
   await archiveStarted.promise;
+  assert.equal(gatewayRunId, id);
   assert.equal((await old.store.get(id)).status, 'completed');
   assert.equal(retirement(old).ready, false);
   await assert.rejects(old.runner.retryArchive(id), { status: 503 });
@@ -164,6 +176,34 @@ test('retirement waits across create and archive writes, with no new write after
   await ready(old);
   assert.equal((await old.runner.get(id)).archive.status, 'published');
   assert.equal((await old.store.list()).length, 1);
+});
+
+test('a rejected initial queue write leaves no run for either worker and holds retirement', options, async t => {
+  const { worker } = await fixture(t);
+  let calls = 0;
+  const old = await worker('old', { async run() { calls++; return output; } });
+  const candidate = await worker('candidate');
+  await old.policy('open');
+  const db = new DatabaseSync(old.dbPath);
+  try {
+    db.exec(`
+      CREATE TRIGGER fail_queue BEFORE INSERT ON specmark_events
+      WHEN NEW.sequence = 2 AND EXISTS (
+        SELECT 1 FROM specmark_events WHERE run_id = NEW.run_id AND sequence = 1
+      )
+      BEGIN SELECT RAISE(ABORT, 'forced lane queue failure'); END;
+    `);
+    await assert.rejects(old.runner.create(input), /forced lane queue failure/);
+    assert.deepEqual(await old.store.list(), []);
+    assert.deepEqual(await candidate.store.list(), []);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM specmark_events').get().count, 0);
+    assert.equal(old.runner.metrics().activeRuns, 0);
+    assert.equal(calls, 0);
+    await old.policy('closed', 'r2');
+    assert.equal(retirement(old).ready, false);
+  } finally {
+    db.close();
+  }
 });
 
 test('a request still reading its body is fenced before any store admission', options, async t => {
@@ -201,11 +241,11 @@ test('emergency drain waits for pending admissions to enter the job set', option
       return output;
     },
   });
-  const create = old.store.create;
-  old.store.create = async input => {
+  const create = old.store.createWithEvents;
+  old.store.createWithEvents = async (run, events) => {
     createStarted.resolve();
     await releaseCreate.promise;
-    return create(input);
+    return create(run, events);
   };
   await old.policy('open');
   const accepted = old.runner.create(input);
@@ -229,9 +269,9 @@ for (const stage of ['create', 'terminal', 'archive']) {
     await old.policy('open');
     const ioFailure = new Error('Synthetic lost write acknowledgement.');
     if (stage === 'create') {
-      const create = old.store.create;
-      old.store.create = async run => {
-        await create(run);
+      const create = old.store.createWithEvents;
+      old.store.createWithEvents = async (run, events) => {
+        await create(run, events);
         throw ioFailure;
       };
       await assert.rejects(old.runner.create(input), ioFailure);
@@ -256,6 +296,10 @@ for (const stage of ['create', 'terminal', 'archive']) {
     }
     const [saved] = await old.store.list();
     assert.equal(saved.status, stage === 'create' ? 'queued' : 'completed');
+    if (stage === 'create') {
+      assert.deepEqual((await old.store.get(saved.id)).events.map(({ type }) => type),
+        ['run.queued', 'lane.queued']);
+    }
     await old.policy('closed', 'r2');
     assert.equal(retirement(old).ready, false);
   });

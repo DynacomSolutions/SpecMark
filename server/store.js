@@ -77,15 +77,24 @@ export async function createStore(env = process.env) {
     if (closing) throw new Error('Store is closed');
   }
 
+  async function createRun(run, events) {
+    assertOpen();
+    const { configuration, state } = runSnapshots(run);
+    const { id } = configuration;
+    const createdAt = new Date(run.createdAt ?? Date.now()).toISOString();
+    const safeState = redact(state);
+    const stored = JSON.stringify({ ...redact(configuration), ...safeState, createdAt });
+    const rows = await track(backend.create(id, createdAt, stored, JSON.stringify(safeState),
+      events.map(eventPayload)));
+    return { run: JSON.parse(stored), events: rows.map(row => readEvent(id, row)) };
+  }
+
   return {
     async create(run) {
-      assertOpen();
-      const { configuration, state } = runSnapshots(run);
-      const createdAt = new Date(run.createdAt ?? Date.now()).toISOString();
-      const safeState = redact(state);
-      const stored = JSON.stringify({ ...redact(configuration), ...safeState, createdAt });
-      await track(backend.create(run.id, createdAt, stored, JSON.stringify(safeState)));
-      return JSON.parse(stored);
+      return (await createRun(run, [])).run;
+    },
+    async createWithEvents(run, events) {
+      return (await createRun(run, events)).events;
     },
     async append(runId, event) {
       assertOpen();

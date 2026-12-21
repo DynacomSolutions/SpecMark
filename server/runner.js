@@ -632,7 +632,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       let result;
       try {
         result = await gateway.run({
-          modelId: laneId, prompt: run.prompt, settings: effectiveSettings(run.settings, laneId), signal,
+          runId: run.id, modelId: laneId, prompt: run.prompt, settings: effectiveSettings(run.settings, laneId), signal,
           async onEvent(event) {
             signal.throwIfAborted();
             if (event.type.startsWith('question.')) {
@@ -744,9 +744,20 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     pendingAdmissions.add(pending.promise);
     let accepted;
     try {
-      await store.create(snapshot);
-      const events = [await record(job, { type: 'run.queued' })];
-      for (const laneId of run.modelIds) events.push(await record(job, { type: 'lane.queued', laneId }));
+      const queue = [
+        { type: 'run.queued' },
+        ...run.modelIds.map(laneId => ({ type: 'lane.queued', laneId })),
+      ];
+      let events;
+      if (typeof store.createWithEvents === 'function') {
+        events = await store.createWithEvents(snapshot, queue.map(event => safe(event)));
+        for (const event of events) job.eventBytes += byteLength(event);
+      } else {
+        // Injected fixtures can use the original create and append interface.
+        await store.create(snapshot);
+        events = [];
+        for (const event of queue) events.push(await record(job, event));
+      }
       accepted = projectRun({ ...structuredClone(run), events }, Boolean(archiveRun), now());
       jobs.set(run.id, job);
     } catch (error) {

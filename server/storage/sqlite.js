@@ -57,13 +57,23 @@ export function openSQLite(env) {
     const sql = Object.fromEntries(Object.entries(queries).map(([name, query]) => [name, db.prepare(query)]));
     const bind = (...values) => Object.fromEntries(values.map((value, i) => [`$${i + 1}`, value]));
 
+    function insertEvent(id, payload) {
+      const event = prepareEvent(sql.reserveSequence.get(bind(id)), payload);
+      sql.insertEvent.run(bind(id, event.sequence, event.occurred_at, event.payload));
+      return event;
+    }
+
     return {
-      create: (id, createdAt, initialSnapshot, snapshot) => sql.create.run(bind(id, createdAt, initialSnapshot, snapshot)),
+      create(id, createdAt, initialSnapshot, snapshot, payloads) {
+        return transaction('BEGIN IMMEDIATE', () => {
+          sql.create.run(bind(id, createdAt, initialSnapshot, snapshot));
+          return payloads.map(payload => insertEvent(id, payload));
+        });
+      },
       save: (id, snapshot) => sql.save.run(bind(id, snapshot)).changes,
       append(id, payload, snapshotForEvent) {
         return transaction('BEGIN IMMEDIATE', () => {
-          const event = prepareEvent(sql.reserveSequence.get(bind(id)), payload);
-          sql.insertEvent.run(bind(id, event.sequence, event.occurred_at, event.payload));
+          const event = insertEvent(id, payload);
           if (snapshotForEvent && sql.save.run(bind(id, snapshotForEvent(event))).changes !== 1) {
             throw new Error('Run does not exist');
           }

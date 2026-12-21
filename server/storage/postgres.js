@@ -88,14 +88,26 @@ export async function openPostgres(connectionString, { production = false } = {}
     throw error;
   }
 
+  async function insertEvent(client, id, payload) {
+    const { rows: [row] } = await client.query(queries.reserveSequence, [id]);
+    const event = prepareEvent(row, payload);
+    await client.query(queries.insertEvent, [id, event.sequence, event.occurred_at, event.payload]);
+    return event;
+  }
+
   return {
-    create: (id, createdAt, initialSnapshot, snapshot) => pool.query(queries.create, [id, createdAt, initialSnapshot, snapshot]),
+    create(id, createdAt, initialSnapshot, snapshot, payloads) {
+      return transaction('BEGIN', async (client) => {
+        await client.query(queries.create, [id, createdAt, initialSnapshot, snapshot]);
+        const events = [];
+        for (const payload of payloads) events.push(await insertEvent(client, id, payload));
+        return events;
+      });
+    },
     save: async (id, snapshot) => (await pool.query(queries.save, [id, snapshot])).rowCount,
     append(id, payload, snapshotForEvent) {
       return transaction('BEGIN', async (client) => {
-        const { rows: [row] } = await client.query(queries.reserveSequence, [id]);
-        const event = prepareEvent(row, payload);
-        await client.query(queries.insertEvent, [id, event.sequence, event.occurred_at, event.payload]);
+        const event = await insertEvent(client, id, payload);
         if (snapshotForEvent) {
           const result = await client.query(queries.save, [id, snapshotForEvent(event)]);
           if (result.rowCount !== 1) throw new Error('Run does not exist');
