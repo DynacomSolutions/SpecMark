@@ -8,6 +8,8 @@ The run page shows chronological transcripts and final answers. Answers render M
 
 Replay uses fictional answers and simulated metrics stored in the browser. Live mode sends requests through the server gateway and persists records in SQLite or PostgreSQL. Optional private archives capture terminal run data. See [runtime configuration](configuration.md) and [archives](archives.md).
 
+For a short individual baseline, run BM-08 with one direct model and its built-in prompt. Inspect the Markdown decision and action table first, then compare the four checks with the brief. Review the rationale, actionability and any unsupported claims separately.
+
 ## Clarifications and time
 
 **Answer automatically** asks each model to make reasonable assumptions and proceed independently. If a model still uses the clarification protocol, the gateway asks it to resolve the question itself. Both modes instruct models to avoid approval requests, credentials and external actions.

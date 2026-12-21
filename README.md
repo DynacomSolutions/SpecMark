@@ -1,6 +1,6 @@
 # SpecMark
 
-SpecMark compares model answers and ordered model routes on seven synthetic benchmarks. It supports local replay, live gateway runs, saved transcripts, deterministic checks and blind review.
+SpecMark compares model answers and ordered model routes on eight synthetic benchmarks. It supports local replay, live gateway runs, saved transcripts, deterministic checks and blind review.
 
 ## Run locally
 
@@ -22,6 +22,8 @@ Run `npm run check` for syntax checks and offline tests. Replay and tests contac
 3. Leave **Answer automatically** selected to let models resolve ambiguities independently. Clear it to answer clarification questions from the transcript.
 4. Start the run. The run page shows status, timing and horizontally scrollable transcripts. Unaffected lanes continue while a lane waits for an answer.
 5. Compare final answers in the transcripts and scores in the table below. Open the details for check evidence and usage. Select **Start blind review** to rate completed answers.
+
+For a short first run, select **BM-08 Release handover brief** and one model. The answer includes a release decision and a Markdown handover table.
 
 The run page renders Markdown, tables and code. **History** reopens saved runs. Live run history is stored on the server.
 

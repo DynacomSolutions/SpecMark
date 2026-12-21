@@ -5,9 +5,10 @@ import * as bm04 from './scenarios/bm04.js';
 import * as bm05 from './scenarios/bm05.js';
 import * as bm06 from './scenarios/bm06.js';
 import * as bm07 from './scenarios/bm07.js';
+import * as bm08 from './scenarios/bm08.js';
 import { cloneScenario } from './scenarios/common.js';
 
-const modules = [bm01, bm02, bm03, bm04, bm05, bm06, bm07];
+const modules = [bm01, bm02, bm03, bm04, bm05, bm06, bm07, bm08];
 export const scenarios = modules.map(({ scenario }) => cloneScenario(scenario));
 const byId = new Map(modules.map((module) => [module.scenario.id, module]));
 

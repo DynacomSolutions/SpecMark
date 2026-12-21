@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scenarios, materializeScenario, evaluateScenario, exampleOutput } from '../src/scenarios.js';
 
-test('catalogue exposes versioned BM-01 to BM-07 with the required shape', () => {
-  assert.deepEqual(scenarios.map((scenario) => scenario.id), ['BM-01','BM-02','BM-03','BM-04','BM-05','BM-06','BM-07']);
+test('catalogue exposes versioned BM-01 to BM-08 with the required shape', () => {
+  assert.deepEqual(scenarios.map((scenario) => scenario.id), ['BM-01','BM-02','BM-03','BM-04','BM-05','BM-06','BM-07','BM-08']);
   for (const scenario of scenarios) {
     assert.equal(scenario.version, ['BM-01', 'BM-06', 'BM-07'].includes(scenario.id) ? '2' : '1');
     assert.ok(scenario.title && scenario.prompt);

@@ -1,6 +1,6 @@
 # SpecMark benchmark catalogue
 
-The seven benchmarks use synthetic tasks and fixtures. Keep prompts, exports and screenshots free of personal data, private URLs, credentials and customer material.
+The eight benchmarks use synthetic tasks and fixtures. Keep prompts, exports and screenshots free of personal data, private URLs, credentials and customer material.
 
 ## Scenarios
 
@@ -15,10 +15,13 @@ Each version defines four criteria, with weights for quality (Q), coverage (C) a
 | [BM-05 v1](../src/scenarios/bm05.js) | Parallel orchestration isolation | Checks a synthetic schedule for dependencies, overlap, worktree and file conflicts, retry, merge verification and scratch cleanup. | 45/30/25% | 60 |
 | [BM-06 v2](../src/scenarios/bm06.js) | Temporal anchoring and windows | Checks exact time differences, Bangkok and UK timestamps with GMT or BST, and the record IDs outside the supplied window. | 50/35/15% | 60 |
 | [BM-07 v2](../src/scenarios/bm07.js) | End-to-end resource envelope | Checks the supplied trace digest, provenance, OOM delta, memory, throttling, I/O, pressure, network, P95 latency and scratch cleanup. | 35/25/40% | 50 |
+| [BM-08 v1](../src/scenarios/bm08.js) | Release handover brief | Checks the HOLD decision, 18/24 and 75% QA results, action owners and UTC times, and the unconfirmed support status. | 45/35/20% | 50 |
 
 BM-01 compares reported vector results. A reviewer must verify the submitted helper and its runtime behaviour. Correct reported results and a code block leave the gate pending manual verification.
 
 BM-05 evaluates the proposed schedule against its fixture. BM-07 checks calculations against a pre-recorded synthetic trace, including when a live model answers. Live measurement claims require separate evidence and manual review.
+
+BM-08 checks labelled claims and the two action rows in a short Markdown brief. The decision and QA arithmetic form its gate. The playback examples show a correct handover, a wrong pass rate and conflicting advice with incorrect handover facts.
 
 ## Score bases
 
@@ -36,5 +39,7 @@ An incomplete spend subtotal cannot substitute for total cost. Runner samples ca
 ## Human review
 
 For a finished run, blind review shows completed answers in random order. A review score is `25 × (mean criterion rating − 1)`. Each criterion has equal weight. The result uses the median of the latest criterion review from each distinct reviewer name. It reports the reviewer count and score spread. The automatic score, checks and gate status remain in the record.
+
+For BM-08, review whether the rationale explains the hold, the handover supports action and the prose stays within the supplied facts. The automatic checks cover the specified evidence.
 
 See the [benchmark plan](benchmark-plan.md) for timing, comparison and telemetry boundaries.
