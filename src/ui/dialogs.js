@@ -1,4 +1,5 @@
 import { element, icon, action, modelMark, renderAnswer, stateLabel } from './view.js';
+import { effortChoices } from './setup.js';
 
 const dialog = document.getElementById('dialog');
 const form = document.getElementById('dialogForm');
@@ -44,54 +45,7 @@ function open(symbol, title, controls, saveLabel, onSave, afterSave) {
   return submit;
 }
 
-export function chooseModels(models, selected, apply) {
-  const filter = element('input');
-  filter.type = 'search';
-  filter.placeholder = 'Filter models and routes';
-  filter.setAttribute('aria-label', 'Filter models and routes');
-  const options = element('div', 'options');
-  const choices = models.map(model => {
-    const input = element('input');
-    Object.assign(input, { type: 'checkbox', name: 'model', value: model.id, checked: selected.includes(model.id) });
-    const subtitle = model.steps?.map(id => models.find(item => item.id === id)?.label || id).join(' → ')
-      || [model.provider, model.id].filter(Boolean).join(' · ');
-    const text = element('span', '', element('strong', '', model.label ?? model.id), element('small', '', subtitle));
-    const option = element('label', 'option', modelMark(model), text, input);
-    options.append(option);
-    return { input, option };
-  });
-  const empty = element('p', 'empty', 'No matching models.');
-  options.append(empty);
-  const all = action('Select all', 'layers', () => toggle(true));
-  const none = action('Clear', 'cross', () => toggle(false));
-  const search = element('label', 'search', icon('search'), filter);
-  const controls = [search, element('div', 'select-actions', all, none), options];
-  const submit = open('layers', 'Models and routes', controls, 'Apply', data => apply(data.getAll('model')));
-  function refresh() {
-    const count = choices.filter(({ input }) => input.checked).length;
-    submit.replaceChildren(icon('check'), `Use ${count} model${count === 1 ? '' : 's'}`);
-    submit.disabled = count === 0;
-    const visible = choices.filter(({ option }) => !option.hidden);
-    empty.hidden = visible.length > 0;
-    all.disabled = visible.every(({ input }) => input.checked);
-    none.disabled = visible.every(({ input }) => !input.checked);
-  }
-  function toggle(checked) {
-    for (const { input, option } of choices) if (!option.hidden) input.checked = checked;
-    refresh();
-  }
-  filter.oninput = () => {
-    for (const { option } of choices) {
-      option.hidden = !option.textContent.toLowerCase().includes(filter.value.trim().toLowerCase());
-    }
-    refresh();
-  };
-  options.onchange = refresh;
-  refresh();
-  filter.focus();
-}
-
-export function changeSettings(live, settings, speed, models, apply) {
+export function changeSettings(live, settings, speed, model, apply) {
   const defaults = { placeholder: 'Provider default' };
   const byModel = settings.byModel ?? {};
   const numericFields = [
@@ -101,42 +55,43 @@ export function changeSettings(live, settings, speed, models, apply) {
     ['Request timeout (ms)', 'timeoutMs', '1', '1'],
     ['Route spend stop (USD)', 'maxCostUsd', '0', 'any'],
   ];
-  const controls = live ? [] : [
-    element('p', 'subtle', 'Replay uses simulated answers and usage. Model settings are saved with the replay.'),
-    field('Playback speed (×)', 'speed', speed, { type: 'number', step: 'any', required: true }),
-  ];
-  for (const model of models) {
-    const values = { ...settings, ...byModel[model.id] };
-    const group = element('fieldset', 'model-settings', element('legend', '', modelMark(model), model.label ?? model.id));
-    for (const [label, name, min, step] of numericFields) {
-      group.append(field(label, `setting:${model.id}:${name}`, values[name], { ...defaults, type: 'number', min, step }));
-    }
-    if (model.efforts === undefined) {
-      group.append(field('Reasoning effort', `setting:${model.id}:effort`, values.effort, defaults));
-    } else if (model.efforts?.length) {
-      const effort = element('select');
-      effort.name = `setting:${model.id}:effort`;
-      effort.append(new Option('Provider default', ''), ...model.efforts.map(value => new Option(value, value)));
-      effort.value = model.efforts.includes(values.effort) ? values.effort : '';
-      group.append(element('label', 'field', 'Reasoning effort', effort));
-    }
-    group.append(element('p', 'subtle', 'The spend stop checks known cost between requests. A single request may exceed it.'));
-    controls.push(group);
+  if (!model) {
+    const controls = [field('Playback speed (×)', 'speed', speed, { type: 'number', step: 'any', required: true })];
+    open('manage', 'Replay settings', controls, 'Apply', data => {
+      const factor = Number(data.get('speed'));
+      if (!Number.isFinite(factor) || factor <= 0) throw new Error('Enter a positive playback speed.');
+      apply(settings, factor);
+    });
+    return;
   }
-  open('manage', live ? 'Run settings' : 'Replay settings', controls, 'Apply', data => {
-    const factor = live ? speed : Number(data.get('speed'));
-    if (!Number.isFinite(factor) || factor <= 0) throw new Error('Enter a positive playback speed.');
-    const next = { byModel: { ...byModel } };
-    for (const model of models) {
-      const values = {};
-      for (const name of ['temperature', 'maxTokens', 'deadlineMs', 'timeoutMs', 'maxCostUsd', 'effort']) {
-        const value = String(data.get(`setting:${model.id}:${name}`) ?? '').trim();
-        if (value) values[name] = name === 'effort' ? value : Number(value);
-      }
-      if (Object.keys(values).length) next.byModel[model.id] = values;
-      else delete next.byModel[model.id];
-    }
-    apply(next, factor);
+  const values = { ...settings, ...(Object.hasOwn(byModel, model.id) && byModel[model.id]) };
+  const efforts = effortChoices(model);
+  const controls = [];
+  if (!live) controls.push(element('p', 'subtle', 'Replay saves model settings with the simulated results.'));
+  const group = element('fieldset', 'model-settings', element('legend', '', modelMark(model), model.label ?? model.id));
+  for (const [label, name, min, step] of numericFields) {
+    group.append(field(label, name, values[name], { ...defaults, type: 'number', min, step }));
+  }
+  if (efforts.length) {
+    const effort = element('select');
+    effort.name = 'effort';
+    effort.append(new Option('Provider default', ''), ...efforts.map(value => new Option(value, value)));
+    effort.value = efforts.includes(values.effort) ? values.effort : '';
+    group.append(element('label', 'field', 'Reasoning effort', effort));
+  }
+  group.append(element('p', 'subtle', 'The spend stop checks known cost between requests. A single request may exceed it.'));
+  controls.push(group);
+  open('manage', 'Model settings', controls, 'Apply', data => {
+    const overrides = Object.fromEntries(numericFields.flatMap(([, name]) => {
+      const value = data.get(name);
+      return value ? [[name, Number(value)]] : [];
+    }));
+    const effort = data.get('effort');
+    if (efforts.includes(effort)) overrides.effort = effort;
+    const next = new Map(Object.entries(byModel));
+    if (Object.keys(overrides).length) next.set(model.id, overrides);
+    else next.delete(model.id);
+    apply({ ...settings, byModel: Object.fromEntries(next) }, speed);
   });
 }
 

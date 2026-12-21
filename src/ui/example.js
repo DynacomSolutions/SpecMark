@@ -2,13 +2,19 @@ import { evaluateScenario, exampleOutput } from '../scenarios.js';
 
 // Illustrative records for local playback. Nothing here is a provider measurement or price.
 export const examples = [
-  { id: 'opus', label: 'Claude Opus 5.5', provider: 'Anthropic' },
-  { id: 'astra', label: 'GPT-6 Astra', provider: 'OpenAI' },
-  { id: 'helium', label: 'Gemini Helium', provider: 'Google' },
-  { id: 'neon', label: 'Gemini Neon', provider: 'Google' },
-  { id: 'sonnet', label: 'Claude Sonnet 5.5', provider: 'Anthropic' },
+  { id: 'opus', label: 'Claude Opus 5.5', provider: 'Anthropic', efforts: ['low', 'medium', 'high', 'max'] },
+  { id: 'astra', label: 'GPT-6 Astra', provider: 'OpenAI', efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+  { id: 'helium', label: 'Gemini Helium', provider: 'Google', efforts: ['off', 'dynamic'] },
+  { id: 'neon', label: 'Gemini Neon', provider: 'Google', efforts: ['low', 'medium', 'high'] },
+  { id: 'sonnet', label: 'Claude Sonnet 5.5', provider: 'Anthropic', efforts: ['low', 'medium', 'high'] },
   { id: 'route', label: 'Sonnet → Opus', provider: 'Two steps', steps: ['sonnet', 'opus'] },
 ];
+
+for (const model of examples) {
+  if (model.steps) {
+    model.efforts = [...new Set(model.steps.flatMap(id => examples.find(item => item.id === id).efforts))];
+  }
+}
 
 const samples = [
   { latencyMs: 5400, ttftMs: 720, inputTokens: 784, outputTokens: 610, costUsd: .0246 },

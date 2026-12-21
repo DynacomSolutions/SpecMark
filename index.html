@@ -54,12 +54,6 @@
 
     <header class="topbar" id="topbar">
       <h1><svg class="icon brand" aria-hidden="true"><use href="#icon-mark"/></svg>SpecMark</h1>
-      <label class="scenario-picker">
-        <svg class="icon" aria-hidden="true"><use href="#icon-task"/></svg>
-        <span class="sr-only">Scenario</span>
-        <select id="scenario" disabled></select>
-        <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
-      </label>
       <nav aria-label="Runs">
         <button id="history" disabled title="Run history">
           <svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg><span>History</span>
@@ -73,38 +67,48 @@
     <main>
       <section id="setupScreen" aria-label="Benchmark setup">
         <form id="composer" aria-label="Benchmark setup">
-          <div class="prompt-heading">
-            <label for="prompt"><svg class="icon" aria-hidden="true"><use href="#icon-message"/></svg>Shared prompt</label>
-            <span class="subtle" id="revision"></span>
-            <span id="custom" hidden>Edited · Manual review</span>
-            <button type="button" id="restore" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg>Restore</button>
-            <button type="button" id="expand" aria-expanded="false" aria-controls="prompt" title="Expand prompt" aria-label="Expand prompt">
-              <svg class="icon" aria-hidden="true"><use href="#icon-expand"/></svg>
-            </button>
+          <div class="setup-grid">
+            <section class="setup-column setup-brief" aria-labelledby="scenarioHeading">
+              <h2 class="setup-kicker" id="scenarioHeading">Scenario</h2>
+              <label class="scenario-picker setup-scenario">
+                <span class="sr-only">Scenario</span>
+                <select id="scenario" disabled></select>
+                <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
+              </label>
+              <div class="prompt-heading">
+                <label for="prompt"><svg class="icon" aria-hidden="true"><use href="#icon-message"/></svg>Prompt</label>
+                <span class="subtle" id="revision"></span>
+                <span id="custom" hidden>Edited · Manual review</span>
+                <button type="button" id="restore" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg>Restore</button>
+                <button type="button" id="expand" aria-expanded="false" aria-controls="prompt" title="Expand prompt" aria-label="Expand prompt"><svg class="icon" aria-hidden="true"><use href="#icon-expand"/></svg></button>
+              </div>
+              <textarea id="prompt" required disabled rows="9" spellcheck="false" placeholder="Choose a scenario or write a shared prompt"></textarea>
+              <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
+                <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
+                <span>Answer automatically</span>
+              </label>
+              <p id="questionModeHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
+              <div class="setup-checks">
+                <button type="button" id="criteria" aria-expanded="true" aria-controls="checklist" disabled><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks">Acceptance checks</span></button>
+                <section id="checklist" aria-label="Acceptance criteria"></section>
+              </div>
+            </section>
+            <section class="setup-column setup-models" aria-labelledby="modelsHeading">
+              <div class="setup-section-heading"><h2 class="setup-kicker" id="modelsHeading">Models</h2><span class="subtle" id="modelSelectionSummary" role="status"></span></div>
+              <div class="setup-model-tools">
+                <label class="setup-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Filter models</span><input id="modelFilter" type="search" placeholder="Filter models" autocomplete="off" disabled></label>
+                <button type="button" id="selectAllModels" disabled>Select all</button>
+                <button type="button" id="clearModels" disabled>Clear</button>
+              </div>
+              <ul id="setupModelList" class="setup-model-list" aria-label="Available models"></ul>
+              <p id="modelFilterEmpty" class="subtle" hidden>No matching models.</p>
+            </section>
           </div>
-          <textarea id="prompt" required disabled rows="3" spellcheck="false" placeholder="Choose a scenario or write a shared prompt"></textarea>
-          <div class="controls">
-            <button type="button" id="models" aria-haspopup="dialog" disabled>
-              <svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg>Models
-            </button>
-            <button type="button" id="settings" aria-haspopup="dialog" title="Run settings" disabled>
-              <svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg><span>Settings</span>
-            </button>
-            <button type="button" id="criteria" aria-expanded="false" aria-controls="checklist" disabled>
-              <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks">Checks</span>
-            </button>
-            <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
-              <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
-              <span>Answer automatically</span>
-            </label>
-            <span id="questionModeHelp" class="sr-only">Resolve routine clarifications automatically. Approvals still require a person.</span>
+          <div class="controls setup-actions">
+            <button type="button" id="settings" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg>Replay settings</button>
             <button type="button" id="resumeRun" hidden><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg>Open current run</button>
-            <button type="submit" class="primary" id="runButton" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>
-              <svg class="icon" aria-hidden="true"><use href="#icon-run"/></svg>Run
-            </button>
+            <button type="submit" class="primary" id="runButton" aria-keyshortcuts="Control+Enter Meta+Enter" disabled><svg class="icon" aria-hidden="true"><use href="#icon-run"/></svg>Start</button>
           </div>
-          <div id="selectedModels" class="selected-models" aria-label="Selected models"></div>
-          <section id="checklist" hidden aria-label="Acceptance criteria"></section>
         </form>
       </section>
       <div class="notice" id="notice" role="alert" hidden></div>

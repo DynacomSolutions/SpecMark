@@ -1,9 +1,10 @@
 import { scenarios, materializeScenario } from './scenarios.js';
 import { apiClient, isActive, requestBody } from './ui/runs.js';
-import { browseHistory, chooseModels, changeSettings, recordReview } from './ui/dialogs.js';
+import { browseHistory, changeSettings, recordReview } from './ui/dialogs.js';
 import { answerExample, examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
 import { pendingQuestions, questionEditor, timingText, waitingForRun, waitingIndicator } from './ui/questions.js';
-import { element, icon, modelMark, showRun, stateLabel } from './ui/view.js';
+import { element, icon, showRun, stateLabel } from './ui/view.js';
+import { modelSetting, selectedSettings, setupModelPicker } from './ui/setup.js';
 
 // Keep API requests rooted at /api when the app opens from /runs/<id>.
 const api = apiClient((path, options) => fetch(new URL(path, location.origin), options));
@@ -19,10 +20,10 @@ const showWaiting = waitingIndicator(byId('waitingQuestions'), lanes);
 const activeKey = 'specmark.active-run';
 const replayKey = 'specmark.active-replay';
 const sampleAnchor = '2026-12-22T23:30:00.000Z';
-const defaultId = scenarios.find(s => s.id === 'BM-04')?.id ?? scenarios[0].id;
+const defaultId = scenarios.find(s => s.id === 'BM-08')?.id
+  ?? scenarios.find(s => s.id === 'BM-04')?.id ?? scenarios[0].id;
 const modelFor = id => run?.models?.find(model => model.id === id)
   ?? models.find(model => model.id === id) ?? { id, label: id };
-const setupModel = id => models.find(model => model.id === id) ?? { id };
 const isExampleRoute = () => location.pathname === '/runs/example';
 const routeId = () => location.pathname.match(/^\/runs\/([^/]+)$/)?.[1];
 const announce = text => { byId('announcement').textContent = text; };
@@ -43,6 +44,32 @@ let generation = 0;
 let routeGeneration = 0;
 let ready = false;
 const localRuns = new Map();
+const updateModelPicker = setupModelPicker({
+  list: byId('setupModelList'), filter: byId('modelFilter'), all: byId('selectAllModels'),
+  clear: byId('clearModels'), empty: byId('modelFilterEmpty'), summary: byId('modelSelectionSummary'),
+}, {
+  toggle(id, checked) {
+    selected = checked ? [...selected, id] : selected.filter(item => item !== id);
+    updateControls();
+  },
+  select(ids) {
+    selected = ids;
+    updateControls();
+  },
+  effort(id, value) {
+    settings = modelSetting(settings, id, 'effort', value);
+    updateControls();
+  },
+  advanced(model) {
+    changeSettings(live, settings, playbackSpeed, model, applySettings);
+  },
+});
+
+function applySettings(values, speed) {
+  settings = values;
+  playbackSpeed = speed;
+  updateControls();
+}
 
 function setScreen(showRun) {
   byId('setupScreen').hidden = showRun;
@@ -80,23 +107,18 @@ function updateControls() {
   const edited = prompt.value !== scenario.prompt;
   const unavailable = selected.some(id => !models.some(model => model.id === id));
   const count = selected.length;
-  const modelLabel = count === 1 ? (setupModel(selected[0]).label ?? selected[0]) : `${count} models`;
-  byId('models').replaceChildren(icon('layers'), element('span', '', modelLabel), icon('chevron'));
-  byId('selectedModels').replaceChildren(...selected.map(id => {
-    const model = setupModel(id);
-    return element('span', 'model-name', modelMark(model), model.label ?? id);
-  }));
+  updateModelPicker(models, selected, settings, locked);
   byId('resumeRun').hidden = !run || viewing;
   byId('runCancel').hidden = !active;
   byId('runCancel').disabled = busy;
   byId('runCancel').replaceChildren(icon('stop'), run?.example ? 'Stop replay' : 'Cancel run');
-  byId('models').title = selected.map(id => setupModel(id).label ?? id).join(', ');
   byId('revision').textContent = `${scenario.id} · v${scenario.version}`;
-  byId('checks').textContent = `${scenario.criteria.length} checks`;
+  byId('checks').textContent = `Acceptance checks (${scenario.criteria.length})`;
   byId('custom').hidden = !edited;
   byId('custom').textContent = live ? 'Edited · Manual scoring' : 'Restore the sample to replay';
   byId('restore').hidden = !edited || locked;
-  for (const id of ['models', 'settings', 'scenario', 'answerAutomatically']) byId(id).disabled = locked;
+  for (const id of ['settings', 'scenario', 'answerAutomatically']) byId(id).disabled = locked;
+  byId('settings').hidden = live;
   for (const id of ['newRun', 'history']) byId(id).disabled = busy || (active && !live);
   byId('criteria').disabled = false;
   prompt.disabled = false;
@@ -119,7 +141,7 @@ function buildChecklist() {
   for (const check of pinned.criteria) {
     rows.append(element('li', '', icon('task'), element('strong', '', check.id), element('span', '', check.label)));
   }
-  byId('checklist').replaceChildren(element('h2', '', icon('shield'), 'Acceptance criteria'), rows);
+  byId('checklist').replaceChildren(rows);
 }
 
 function updateNavigation() {
@@ -247,17 +269,11 @@ function displaySaved(saved, navigate = true) {
   scheduleRefresh();
 }
 
-function selectedSettings() {
-  const { byModel, ...shared } = settings;
-  const entries = Object.entries(byModel ?? {}).filter(([id]) => selected.includes(id));
-  return entries.length ? { ...shared, byModel: Object.fromEntries(entries) } : shared;
-}
-
 function replay() {
   clearResults();
   const record = exampleRun(scenario, selected, {
     id: `sample-${Date.now()}`, createdAt: new Date().toISOString(), anchorUtc,
-    settings: selectedSettings(), questionMode: questionMode(),
+    settings: selectedSettings(settings, selected), questionMode: questionMode(),
   });
   playReplay(record, playbackSpeed);
   openRunPath();
@@ -316,7 +332,7 @@ async function submitRun(cancel = false) {
 
   generation++;
   clearTimeout(refreshTimer);
-  const input = requestBody(scenario, anchorUtc, selected, prompt.value, selectedSettings(), questionMode());
+  const input = requestBody(scenario, anchorUtc, selected, prompt.value, selectedSettings(settings, selected), questionMode());
   busy = true;
   notice();
   render();
@@ -343,6 +359,12 @@ byId('composer').addEventListener('submit', event => {
 });
 scenarioPicker.addEventListener('change', () => chooseScenario(scenarioPicker.value));
 prompt.addEventListener('input', updateControls);
+function updateQuestionMode() {
+  byId('questionModeHelp').textContent = autoAnswer.checked
+    ? 'Routine questions are answered automatically. Approvals still need you.'
+    : 'The affected work pauses until you answer a question.';
+}
+autoAnswer.addEventListener('change', updateQuestionMode);
 byId('restore').onclick = () => chooseScenario(scenario.id);
 byId('expand').onclick = () => {
   const expanded = prompt.classList.toggle('expanded');
@@ -353,30 +375,20 @@ byId('expand').onclick = () => {
   button.setAttribute('aria-expanded', String(expanded));
   button.replaceChildren(icon(expanded ? 'collapse' : 'expand'));
 };
-byId('criteria').onclick = () => {
-  const list = byId('checklist');
-  list.hidden = !list.hidden;
-  byId('criteria').setAttribute('aria-expanded', String(!list.hidden));
-};
+function showChecklist(show) {
+  byId('checklist').hidden = !show;
+  byId('criteria').setAttribute('aria-expanded', String(show));
+}
+byId('criteria').onclick = () => showChecklist(byId('checklist').hidden);
 byId('newRun').onclick = () => {
   settings = {};
   autoAnswer.checked = true;
+  updateQuestionMode();
   selected = selected.filter(id => models.some(model => model.id === id));
   if (!selected.length) selected = models.slice(0, 1).map(model => model.id);
   chooseScenario(scenario.id);
-  prompt.focus();
 };
-byId('models').onclick = () => chooseModels(models, selected, ids => {
-  if (JSON.stringify(ids) === JSON.stringify(selected)) return;
-  selected = ids;
-  render();
-});
-byId('settings').onclick = () => changeSettings(live, settings, playbackSpeed, selected.map(setupModel), (values, speed) => {
-  playbackSpeed = speed;
-  if (JSON.stringify(values) === JSON.stringify(settings)) return;
-  settings = values;
-  render();
-});
+byId('settings').onclick = () => changeSettings(live, settings, playbackSpeed, null, applySettings);
 byId('history').onclick = () => browseHistory(live, live ? api.history : exampleHistory, async item => {
   const saved = live ? await api.run(item.id) : item;
   return () => displaySaved(saved);
@@ -451,6 +463,7 @@ async function restoreRoute() {
 }
 
 async function start() {
+  showChecklist(!window.matchMedia?.('(max-width: 52rem)').matches);
   for (const item of scenarios) scenarioPicker.add(new Option(item.title, item.id));
   let config;
   try { config = await api.config(); }
