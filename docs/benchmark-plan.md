@@ -1,6 +1,6 @@
 # SpecMark benchmark plan
 
-SpecMark is a public, anonymised workspace for comparing model answers and orchestration recipes through AIS Gateway.
+SpecMark is a public, anonymised workspace for comparing model answers and orchestration recipes through model gateway.
 
 ## Baseline release
 
@@ -58,14 +58,14 @@ Each event carries `runId`, `laneId` when relevant, monotonic `sequence`, `occur
 ## Privacy and safety
 
 - Prompts and fixtures use invented entities and generic descriptions.
-- The public repository contains no gateway keys, cluster hostnames, customer data, or private report extracts.
+- The public repository contains no gateway keys, internal hostnames, customer data, or private report extracts.
 - Logs redact prompt content when a run is marked private and always redact credentials.
 - Model names are configuration data. They are not hard-coded into scoring logic.
-- The cluster deployment will sit behind TailScale and use AIS Gateway with a dedicated least-privilege key. Deployment wiring is intentionally outside this initial static prototype.
+- The deployment will sit behind a private network boundary and use model gateway with a dedicated least-privilege key. Deployment wiring is intentionally outside this initial static prototype.
 
 ## Next implementation slices
 
-1. Replace fixture events with a server-side AIS Gateway adapter.
+1. Replace fixture events with a server-side model-gateway adapter.
 2. Persist scenario versions, run events, lane results, and score explanations.
 3. Add a scenario editor and routing graph view.
 4. Add exportable JSON and CSV benchmark reports.

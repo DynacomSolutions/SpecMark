@@ -2,12 +2,12 @@
 
 - **Momento issue:** `mo-49h8so`
 - **Date:** 2026-12-22
-- **Target system:** SpecMark (AIS Gateway adapter, HoardDB PostgreSQL 17 with TimescaleDB, HoardDB object storage)
+- **Target system:** SpecMark (model-gateway adapter, shared PostgreSQL 17 time-series storage, object-store storage)
 - **Data classification:** Public-safe specification with strictly anonymised benchmark scenarios
 
 ## 1. Purpose and Operating Constraints
 
-This specification defines the initial benchmark catalogue, scoring contract, full-lifecycle telemetry model, and HoardDB storage architecture for SpecMark. Every scenario uses fictional organisations, synthetic datasets, and anonymised prompts. No scenario, fixture, or telemetry export can contain live credentials, internal hostnames, private source code, or raw provider headers.
+This specification defines the initial benchmark catalogue, scoring contract, full-lifecycle telemetry model, and shared storage architecture for SpecMark. Every scenario uses fictional organisations, synthetic datasets, and anonymised prompts. No scenario, fixture, or telemetry export can contain live credentials, internal hostnames, private source code, or raw provider headers.
 
 All thresholds, weights, retry counts, sampling intervals, byte limits, and retention windows in this document are configurable database parameters. Application code must read these values from versioned scenario or tenant configuration records and must never hardcode arbitrary limits.
 
@@ -247,7 +247,7 @@ Every run and lane records monotonic sequence numbers and microsecond UTC timest
 | 3 | `workspace.prepared` | Run / Lane | Isolated scratch path ready, records `workspace_prep_ms` and baseline disk usage |
 | 4 | `plan.created` | Run | Coordinator emits subtask DAG and file-ownership locks (orchestration recipes) |
 | 5 | `lane.queued` | Lane | Lane enters dispatch queue and starts `queue_wait_ms` timer |
-| 6 | `lane.started` | Lane | Worker acquires concurrency slot and opens AIS Gateway or runner execution |
+| 6 | `lane.started` | Lane | Worker acquires concurrency slot and opens model gateway or runner execution |
 | 7 | `first_token.received` | Lane | First model token arrives, closes `ttft_ms` window |
 | 8 | `tool.called` | Lane | Tool invocation starts, records tool name, redacted input digest, and lock acquisitions |
 | 9 | `tool.completed` | Lane | Tool returns, records `tool_exec_ms`, exit status, and bytes read or written |
@@ -276,23 +276,23 @@ All collectors report standard SI base units (bytes, microseconds, milliseconds,
 | **Memory** | `oom_kill_count` | count | Out-of-memory kill events from `memory.events` (`oom_kill`) |
 | **Network** | `net_rx_bytes` / `net_tx_bytes` | `bytes` | Pod network namespace ingress and egress bytes from `/proc/net/dev` |
 | **Network** | `net_rx_drops` / `net_tx_errors` | count | Packet drops and transmit errors on the pod interface |
-| **Network** | `dns_ms` / `tcp_connect_ms` / `tls_ms` | `ms` | Outbound AIS Gateway connection timings per HTTP attempt |
+| **Network** | `dns_ms` / `tcp_connect_ms` / `tls_ms` | `ms` | Outbound model gateway connection timings per HTTP attempt |
 | **Network** | `http_request_count` / `active_sockets` | count | Total outbound HTTP calls and concurrent open sockets |
 | **Disk IO** | `io_read_bytes` / `io_write_bytes` | `bytes` | Block device bytes read and written from cgroup v2 `io.stat` (`rbytes`, `wbytes`) |
 | **Disk IO** | `io_read_iops` / `io_write_iops` | `ops/s` | Read and write operations per second derived from `rios` and `wios` deltas |
 | **Disk IO** | `io_fsync_count` / `io_await_p95_ms` | count / `ms` | Sync call count and 95th-percentile block request wait time |
 | **Disk IO** | `io_psi_some_usec` / `io_psi_full_usec` | `usec` | Block IO stall time from cgroup v2 `io.pressure` |
 | **Disk IO** | `scratch_peak_bytes` / `scratch_residual_bytes` | `bytes` | Peak workspace bytes during execution and leftover bytes after cleanup |
-| **Storage cost** | `pg_compressed_bytes` | `bytes` | Attributed TimescaleDB row footprint after chunk compression |
-| **Storage cost** | `obj_zstd_bytes` (`obj_raw_bytes`) | `bytes` | Stored Zstandard object bytes (and uncompressed source bytes) in HoardDB |
+| **Storage cost** | `pg_compressed_bytes` | `bytes` | Attributed PostgreSQL row footprint after chunk compression |
+| **Storage cost** | `obj_zstd_bytes` (`obj_raw_bytes`) | `bytes` | Stored Zstandard object bytes (and uncompressed source bytes) in shared storage |
 | **Storage cost** | `projected_storage_cost_usd` | `USD` | Retention-adjusted database plus object-store storage cost for the run |
 | **Latency** | `queue_wait_ms` / `workspace_prep_ms` | `ms` | Dispatch queue wait duration and isolated workspace preparation time |
 | **Latency** | `ttft_ms` / `itl_p50_ms` / `itl_p95_ms` | `ms` | Time to first token and median / P95 inter-token streaming latency |
 | **Latency** | `tool_exec_total_ms` / `scoring_eval_ms` | `ms` | Cumulative tool runtime and post-lane automated criterion check runtime |
 | **Latency** | `lane_wall_ms` / `run_critical_path_ms` | `ms` | End-to-end wall duration for each lane and critical-path wall time for the run |
-| **Tokens & cost** | `input_tokens` / `cached_input_tokens` | count | Uncached and cache-hit prompt tokens billed by AIS Gateway |
+| **Tokens & cost** | `input_tokens` / `cached_input_tokens` | count | Uncached and cache-hit prompt tokens billed by model gateway |
 | **Tokens & cost** | `reasoning_tokens` / `output_tokens` | count | Hidden/visible reasoning tokens and final completion output tokens |
-| **Tokens & cost** | `estimated_model_cost_usd` / `billed_cost_usd` | `USD` | Rate-card estimated cost and reconciled AIS Gateway billed USD cost |
+| **Tokens & cost** | `estimated_model_cost_usd` / `billed_cost_usd` | `USD` | Rate-card estimated cost and reconciled model gateway billed USD cost |
 | **Retries** | `attempt_count` / `retry_count` | count | Total execution attempts (`1 + retry_count`) per lane |
 | **Retries** | `retry_reason` / `retry_backoff_total_ms` | enum / `ms` | Classified retry cause (`rate_limit_429`, `upstream_5xx`, `timeout`, `validation`) and wait time |
 | **Retries** | `wasted_retry_tokens` / `wasted_retry_cost_usd` | count / `USD` | Tokens and USD cost spent on failed or discarded attempts prior to terminal completion |
@@ -309,9 +309,9 @@ projected_storage_cost_usd = (pg_gib_months * pg_gib_month_usd) + (obj_gib_month
 total_run_cost_usd         = billed_cost_usd + compute_runner_cost_usd + projected_storage_cost_usd
 ```
 
-## 5. HoardDB / PostgreSQL Time-Series Schema
+## 5. Shared PostgreSQL Time-Series Schema
 
-SpecMark uses the shared CloudNativePG PostgreSQL 17 engine with TimescaleDB in the `databases` namespace. Its primary home node is `hq` with automatic failback. Clients connect through `postgres-pooler-rw` with tenant secret `postgres-specmark` and CA ConfigMap `postgres-ca`. SpecMark never deploys a private PostgreSQL instance.
+SpecMark uses shared PostgreSQL 17 storage. The deployment uses a managed connection endpoint and centrally managed credentials. SpecMark does not deploy a separate database instance.
 
 ### 5.1 Relational Catalogue and Run Lifecycle DDL
 
@@ -506,9 +506,9 @@ CREATE TABLE benchmark_score_overrides (
 );
 ```
 
-### 5.2 TimescaleDB Time-Series Hypertables
+### 5.2 PostgreSQL Time-Series Tables
 
-High-frequency lifecycle events and resource samples live in two TimescaleDB hypertables. Both tables partition by time and segment by `(run_id, lane_id)` for high columnar compression.
+High-frequency lifecycle events and resource samples live in two PostgreSQL time-series tables. Both tables partition by time and segment by `(run_id, lane_id)` for high columnar compression.
 
 ```sql
 -- 9. Append-only lifecycle event stream (hypertable)
@@ -619,18 +619,18 @@ CREATE TABLE benchmark_storage_ledgers (
 );
 ```
 
-A periodic background maintenance task synchronises TimescaleDB retention policies with `tenant_telemetry_config.hypertable_retention_days` so retention stays controlled by database configuration.
+A periodic background maintenance task synchronises PostgreSQL retention policies with `tenant_telemetry_config.hypertable_retention_days` so retention stays controlled by database configuration.
 
-## 6. HoardDB Object-Store Handling for Raw Event Payloads
+## 6. Object-Store Handling for Raw Event Payloads
 
-Relational rows stay compact and fast to query when large artefacts spill to HoardDB object storage. These artefacts include full transcripts, streaming `output.delta` chunks, tool outputs, and fixture archives.
+Relational rows stay compact and fast to query when large artefacts spill to object-store storage. These artefacts include full transcripts, streaming `output.delta` chunks, tool outputs, and fixture archives.
 
 ### 6.1 Bucket Isolation and Key Layout
 
-SpecMark stores run telemetry in a dedicated private HoardDB bucket named `specmark-telemetry`. Static human-facing reports only enter `artefacts-site` when an operator explicitly publishes an export.
+SpecMark stores run telemetry in a dedicated telemetry bucket. Static human-facing reports only enter the published artefact store when an operator explicitly publishes an export.
 
 ```text
-specmark-telemetry/
+telemetry-store/
   v1/fixtures/<scenario_slug>/v<version_number>/<fixture_sha256>.tar.zst
   v1/runs/<YYYY>/<MM>/<DD>/<run_id>/manifest.json
   v1/runs/<YYYY>/<MM>/<DD>/<run_id>/lanes/<lane_id>/events-seg-<NNNN>.ndjson.zst
@@ -653,7 +653,7 @@ Every payload passes through a deterministic redaction filter in memory before d
 - Strip `Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key`, proxy headers, and bearer or session token patterns.
 - Write upstream provider request IDs only into `v1/private-meta/...`, which public export endpoints cannot read.
 - When `benchmark_runs.visibility = 'private'`, omit raw prompt and completion bodies from `summary_jsonb` and mark the run objects non-exportable.
-- Store binary and multi-file benchmark fixtures in `v1/fixtures/...` inside HoardDB object storage with committed SHA-256 digests, never in Git LFS.
+- Store binary and multi-file benchmark fixtures in `v1/fixtures/...` inside object-store storage with committed SHA-256 digests, never in Git LFS.
 
 ## 7. Fast Baseline Delivery: Fixture-Backed First vs Live Slices
 
@@ -663,17 +663,17 @@ Delivery splits into three incremental slices so the SpecMark baseline ships wit
 
 | Component | Fixture-backed Slice 1 implementation | Live upgrade path (Slices 2 and 3) |
 | :--- | :--- | :--- |
-| **Catalogue scenarios (`BM-01`..`BM-07`)** | Versioned JSON scenario manifests and static NDJSON event traces covering passes, partial failures, and retries | Loaded from `benchmark_scenario_versions` and `v1/fixtures/...` in HoardDB |
-| **Transcript and comparison UI** | Linear single-column results table and append-only per-lane event log driven by the `EventSource`-compatible replay reader | Connects to live SSE/stream endpoint from AIS Gateway adapter with zero UI rewrite |
+| **Catalogue scenarios (`BM-01`..`BM-07`)** | Versioned JSON scenario manifests and static NDJSON event traces covering passes, partial failures, and retries | Loaded from `benchmark_scenario_versions` and `v1/fixtures/...` in shared storage |
+| **Transcript and comparison UI** | Linear single-column results table and append-only per-lane event log driven by the `EventSource`-compatible replay reader | Connects to live SSE/stream endpoint from model-gateway adapter with zero UI rewrite |
 | **Deterministic evaluators** | Pure TypeScript/Node functions for test vectors (`BM-01`), defect matching (`BM-02`), DAG cycle and error checks (`BM-03`), hazard checks (`BM-04`), lock collision checks (`BM-05`), timezone oracle (`BM-06`), and SHA-256 budget checks (`BM-07`) | Reused unchanged by server-side post-lane evaluation worker |
-| **Retry and collision telemetry** | Deterministic fixture traces containing `lane.retried` (`rate_limit_429`) and `lock.acquired` events with wasted token accounting | Live retry middleware around AIS Gateway HTTP client and workspace lock coordinator |
+| **Retry and collision telemetry** | Deterministic fixture traces containing `lane.retried` (`rate_limit_429`) and `lock.acquired` events with wasted token accounting | Live retry middleware around model gateway HTTP client and workspace lock coordinator |
 | **Resource pressure (`BM-07`)** | Pre-recorded 1-second cgroup v2 CSV/NDJSON sample trace rendered in efficiency breakdowns | Live Linux cgroup v2 (`cpu.stat`, `memory.peak`, `io.stat`, `*.pressure`) and `/proc/net/dev` sampler in runner pods |
 
 ### 7.2 Three-Slice Rollout Sequence
 
 1. **Slice 1 (Immediate replay baseline):** Replace single-scenario UI data with a catalogue loader and deterministic scorer over static fixtures (`BM-01` through `BM-07`). Include at least one failing criterion and one retry trace per fixture set so comparison views prove real differentiation.
-2. **Slice 2 (AIS Gateway adapter and HoardDB persistence):** Deploy the TailScale-protected SpecMark server behind AIS Gateway auth. Provision the `specmark` tenant in the shared PostgreSQL 17 cluster and the `specmark-telemetry` bucket in HoardDB. Enable live model execution for prompt-driven benchmarks (`BM-01`, `BM-02`, `BM-03`, `BM-04`, `BM-06`) and replay/orchestration logging (`BM-05`).
-3. **Slice 3 (Sandboxed runner pods):** Run tool and throughput benchmarks (`BM-02`, `BM-05`, `BM-07`) inside isolated `agent-runtime` cgroup v2 pods. Stream periodic resource metrics into `telemetry_resource_samples`.
+2. **Slice 2 (model-gateway adapter and shared storage persistence):** Deploy the SpecMark server behind a private network boundary and model-gateway authentication. Provision the benchmark tenant configuration in shared PostgreSQL and the dedicated telemetry bucket in the object store. Enable live model execution for prompt-driven benchmarks (`BM-01`, `BM-02`, `BM-03`, `BM-04`, `BM-06`) and replay/orchestration logging (`BM-05`).
+3. **Slice 3 (Sandboxed runner pods):** Run tool and throughput benchmarks (`BM-02`, `BM-05`, `BM-07`) inside isolated cgroup v2 runner environments. Stream periodic resource metrics into `telemetry_resource_samples`.
 
 ## 8. Adding New Benchmarks Without Interrupting Running Tests
 
@@ -690,7 +690,7 @@ SpecMark supports hot registration, dry-run validation, and publication of new b
 
 ### 8.2 Operator Procedure to Add a Benchmark Live
 
-1. Upload the anonymised fixture archive to `v1/fixtures/<slug>/v<N>/<sha256>.tar.zst` in HoardDB object storage.
+1. Upload the anonymised fixture archive to `v1/fixtures/<slug>/v<N>/<sha256>.tar.zst` in object-store storage.
 2. Insert the scenario specification into `benchmark_scenario_versions` with `lifecycle_state = 'draft'` and its `spec_sha256` digest.
 3. Trigger a validation run (`execution_mode = 'validation'`) on the isolated validation queue against known pass and fail fixtures.
 4. Confirm that all deterministic evaluators, redaction filters, and telemetry writers complete with zero errors.

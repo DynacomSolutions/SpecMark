@@ -24,7 +24,7 @@ Use `npm run check` to run the JavaScript syntax check.
 
 ## Scope
 
-The current UI uses fictional fixture events. It does not call AIS Gateway, persist run data, or expose a cluster endpoint. The gateway adapter and TailScale-protected deployment are the next implementation slice. The benchmark contract is in [docs/benchmark-plan.md](docs/benchmark-plan.md).
+The current UI uses fictional fixture events. It does not call a model gateway, persist run data, or expose a deployment endpoint. The gateway adapter and private-network deployment are the next implementation slice. The benchmark contract is in [docs/benchmark-plan.md](docs/benchmark-plan.md).
 
 The verified benchmark catalogue defines scenarios BM-01 through BM-07, scoring gates, and telemetry requirements. Read the full specification in [docs/benchmark-catalog.md](docs/benchmark-catalog.md).
 
