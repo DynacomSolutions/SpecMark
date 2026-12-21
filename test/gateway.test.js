@@ -138,3 +138,22 @@ test('propagates cancellation and attaches partial route metrics on failure', as
     return true;
   });
 });
+
+test('cancels when the stream aborts after a partial answer', async () => {
+  const controller = new AbortController();
+  const body = {
+    async *[Symbol.asyncIterator]() {
+      yield new TextEncoder().encode('data: {"choices":[{"delta":{"content":"part"}}]}\n\n');
+      controller.abort();
+      const error = new Error('aborted');
+      error.name = 'AbortError';
+      throw error;
+    },
+  };
+  const gateway = createGateway(env(), async () => ({ ok: true, status: 200, headers: { get: () => 'text/event-stream' }, body }));
+  await assert.rejects(gateway.run({ modelId: 'draft', prompt: 'x', signal: controller.signal }), (error) => {
+    assert.equal(error.code, 'CANCELLED');
+    assert.equal(error.metrics.outputTokens, null);
+    return true;
+  });
+});
