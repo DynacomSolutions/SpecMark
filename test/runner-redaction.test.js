@@ -70,6 +70,10 @@ test('retains chart evidence, strips credential headers and hides incomplete pro
     'X-Private-Access: [REDACTED]\nX-axis: time');
   assert.deepEqual(JSON.parse(redactText('{"API_KEY":{"nested":["private"]},"status":"kept"}')),
     { API_KEY: '[REDACTED]', status: 'kept' });
+  const json = redactText('{"outer":{"X-Private-Access":{"opaque":"private"},"X-Session-Id":"session"},"X-axis":"kept"}');
+  assert.deepEqual(JSON.parse(json), {
+    outer: { 'X-Private-Access': '[REDACTED]', 'X-Session-Id': '[REDACTED]' }, 'X-axis': 'kept',
+  });
   for (const input of ['{"credentials":[{"data":"private"}', '{"headers":{"field":"private"]more']) {
     const cleaned = redactText(input);
     assert.doesNotMatch(cleaned, /private|more/);
@@ -77,8 +81,10 @@ test('retains chart evidence, strips credential headers and hides incomplete pro
   }
 });
 
-test('holds a split protected JSON name through its complete value in the run journal', async () => {
-  const pieces = ['{\n  "headers"\n', '  : [\n', '    {"data": "private-contents"}\n', '  ],\n  "note": "kept"\n}'];
+test('holds split protected JSON values through persistence in the run journal', async () => {
+  const pieces = ['{\n  "headers"\n', '  : [\n', '    {"data": "private-contents"}\n',
+    '  ],\n  "nested": {\n    "X-Private-Access": "opaque-access",\n',
+    '    "X-Session-Id": "opaque-session"\n  },\n  "note": "kept"\n}'];
   const { runner, events, snapshots } = fixture(async ({ onEvent }) => {
     for (const text of pieces) await onEvent({ type: 'output.delta', text });
     return { output: pieces.join(''), metrics: {} };
@@ -87,8 +93,12 @@ test('holds a split protected JSON name through its complete value in the run jo
   await runner.drain();
   const log = events.get(id);
   const stream = log.filter(event => event.type === 'output.delta').map(event => event.text).join('');
-  assert.deepEqual(JSON.parse(stream), { headers: '[REDACTED]', note: 'kept' });
-  assert.doesNotMatch(JSON.stringify([log, snapshots.get(id)]), /private-contents/);
+  assert.deepEqual(JSON.parse(stream), {
+    headers: '[REDACTED]',
+    nested: { 'X-Private-Access': '[REDACTED]', 'X-Session-Id': '[REDACTED]' },
+    note: 'kept',
+  });
+  assert.doesNotMatch(JSON.stringify([log, snapshots.get(id)]), /private-contents|opaque-(?:access|session)/);
 });
 
 test('filters public model metadata and rejects inputs containing any gateway key', async () => {

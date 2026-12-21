@@ -1,5 +1,5 @@
 const replacement = '[REDACTED]';
-const sensitiveKey = /^(?:proxyauthenticate|proxyconnection|xforwarded.*|headers|rawheaders|requestheaders|responseheaders|providerheaders|authorization|proxyauthorization|cookie|setcookie|cookies|xapikey|apikey|xauthtoken|xsessiontoken|xcsrftoken|xjfrogartapi|authtoken|accesstoken|refreshtoken|idtoken|sessiontoken|sessionid|bearertoken|token|password|passwd|secret|clientsecret|privatekey|credentials|accesskeyid|secretaccesskey|providerrequestid|upstreamrequestid)$/;
+const sensitiveKey = /^(?:proxyauthenticate|proxyconnection|xforwarded.*|headers|rawheaders|requestheaders|responseheaders|providerheaders|authorization|proxyauthorization|cookie|setcookie|cookies|xapikey|apikey|xauthtoken|xsessiontoken|xprivateaccess|xcsrftoken|xjfrogartapi|authtoken|accesstoken|refreshtoken|idtoken|sessiontoken|sessionid|bearertoken|token|password|passwd|secret|clientsecret|privatekey|credentials|accesskeyid|secretaccesskey|providerrequestid|upstreamrequestid)$/;
 
 function protectedName(name) {
   return sensitiveKey.test(name.toLowerCase().replace(/[^a-z0-9]/g, ''));
@@ -67,7 +67,10 @@ export function redactText(text) {
       (value, prefix, offset, whole) => {
         const raw = value.slice(prefix.length).trimStart();
         const quote = raw.startsWith('"') || raw.startsWith("'") ? raw[0] : '';
-        const jsonKey = offset > 0 && (whole[offset - 1] === '"' || whole[offset - 1] === "'");
+        const keyQuote = quote === '"'
+          ? /"(?:[^"\\]|\\.)*$/
+          : /'(?:[^'\\]|\\.)*$/;
+        const jsonKey = quote && keyQuote.test(whole.slice(0, offset));
         return quote && jsonKey ? `${prefix}${quote}${replacement}${quote}` : `${prefix}${replacement}`;
       })
     .replace(/\b(?:sk-(?:proj-)?[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, replacement);
