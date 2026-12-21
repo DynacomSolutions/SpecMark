@@ -62,6 +62,61 @@ test('runs a route and reports both models with cumulative metrics', async () =>
   assert.match(calls[1].messages[0].content, /Draft response:\ndraft/);
 });
 
+test('redacts assembled buffered prompts while preserving JSON and harmless text', async () => {
+  let request;
+  const gateway = createGateway(env(), async (_url, options) => {
+    request = JSON.parse(options.body);
+    return { ok: true, status: 200, async json() {
+      return { choices: [{ message: { content: 'safe' } }], usage: { prompt_tokens: 1, output_tokens: 1 } };
+    } };
+  });
+  const prompt = JSON.stringify({
+    authorization: 'Bearer synthetic-buffer-token',
+    cookie: 'sid=synthetic-cookie',
+    note: 'Bearer',
+  });
+  const result = await gateway.run({ modelId: 'draft', prompt, settings: { stream: false } });
+  const forwarded = request.messages[0].content;
+  assert.deepEqual(JSON.parse(forwarded), {
+    authorization: '[REDACTED]', cookie: '[REDACTED]', note: 'Bearer',
+  });
+  assert.equal(result.output, 'safe');
+});
+
+test('redacts streamed route drafts before forwarding them to the next model', async () => {
+  const calls = [];
+  const gateway = createGateway(env(), async (_url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    const output = calls.length === 1
+      ? 'Draft authorization: Bearer synthetic-stream-token\ncookie: sid=synthetic-cookie'
+      : 'reviewed';
+    return streamResponse([
+      `data: {"choices":[{"delta":{"content":${JSON.stringify(output)}}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n`,
+      'data: [DONE]\n\n',
+    ]);
+  });
+  const result = await gateway.run({ modelId: 'route', prompt: 'Keep this task', runId: '550e8400-e29b-41d4-a716-446655440000' });
+  assert.equal(result.output, 'reviewed');
+  assert.match(calls[1].messages[0].content, /Keep this task/);
+  assert.match(calls[1].messages[0].content, /Draft authorization: \[REDACTED\]/);
+  assert.match(calls[1].messages[0].content, /cookie: \[REDACTED\]/);
+  assert.doesNotMatch(calls[1].messages[0].content, /synthetic-(?:stream-token|cookie)/);
+  assert.equal(calls[0].messages[0].content, 'Keep this task');
+});
+
+test('forwards only a server-shaped run UUID as x-session-id', async () => {
+  const headers = [];
+  const gateway = createGateway(env(), async (_url, options) => {
+    headers.push(options.headers);
+    return streamResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', 'data: [DONE]\n\n']);
+  });
+  await gateway.run({ modelId: 'draft', runId: '550e8400-e29b-41d4-a716-446655440000' });
+  await gateway.run({ modelId: 'draft', runId: 'user-controlled-id' });
+  assert.equal(headers[0]['x-session-id'], '550e8400-e29b-41d4-a716-446655440000');
+  assert.equal(headers[1]['x-session-id'], undefined);
+});
+
 test('supports non-stream JSON responses and does not expose hidden reasoning', async () => {
   const events = [];
   const gateway = createGateway(env(), async () => ({

@@ -11,7 +11,12 @@ export function redactText(text) {
     .replace(/(?:^|[\r\n])([ \t]*(?:authorization|proxy-[\w-]+|cookie|set-cookie|x-[\w-]+)[ \t]*:)[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/gi,
       (value, header) => `${value.slice(0, value.indexOf(header))}${header} ${replacement}`)
     .replace(/(\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|(?:api[_ -]?key|(?:access|refresh|session|bearer)[_ -]?token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd|token))["']?[ \t]*[:=][ \t]*)(?:\[REDACTED\]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'\]}]+)/gi,
-      `$1${replacement}`)
+      (value, prefix, offset, whole) => {
+        const raw = value.slice(prefix.length).trimStart();
+        const quote = raw.startsWith('"') || raw.startsWith("'") ? raw[0] : '';
+        const jsonKey = offset > 0 && (whole[offset - 1] === '"' || whole[offset - 1] === "'");
+        return quote && jsonKey ? `${prefix}${quote}${replacement}${quote}` : `${prefix}${replacement}`;
+      })
     .replace(/\b(?:sk-(?:proj-)?[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g, replacement);
 }
 

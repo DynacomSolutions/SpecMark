@@ -254,6 +254,12 @@ function safeClarification(value, redact) {
   return redactText(redact.text(value)).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim();
 }
 
+const runIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function safeRunId(value) {
+  return typeof value === 'string' && runIdPattern.test(value) ? value : undefined;
+}
+
 // Hold the reserved envelope only while its bytes can still form a question.
 // Inspect raw bytes before cleaning so redaction cannot change the JSON shape.
 function classifyAnswer(publish, redact) {
@@ -518,7 +524,7 @@ function timeRemaining(budgets, stepDeadline, fallback = Infinity) {
   return { timeoutMs: Math.min(route, step), timeoutScope: scope };
 }
 
-async function callModel({ trust, project, binding, model, prompt, settings, budgets, stepDeadline, isRoute,
+async function callModel({ trust, project, runId, binding, model, prompt, settings, budgets, stepDeadline, isRoute,
   questionMode, signal, redact, emit, fetchImpl }) {
   cancellation(signal);
   const { adapter, key, base, entry } = binding;
@@ -532,6 +538,7 @@ async function callModel({ trust, project, binding, model, prompt, settings, bud
   if (timeoutMs <= 0) throw timeoutError(timeoutScope);
   const timeoutSignal = Number.isFinite(timeoutMs) ? AbortSignal.timeout(timeoutMs) : undefined;
   const requestSignal = signal && timeoutSignal ? AbortSignal.any([signal, timeoutSignal]) : signal ?? timeoutSignal;
+  const wirePrompt = redactText(redact.text(prompt));
   const requestedModel = redact.text(binding.model);
   const appliedEffort = redact.text(requestSettings.effort) ?? null;
   const provenance = {
@@ -566,9 +573,10 @@ async function callModel({ trust, project, binding, model, prompt, settings, bud
         'content-type': 'application/json',
         accept: stream ? 'text/event-stream, application/json' : 'application/json',
         ...(project && { 'x-ais-project': project }),
+        ...(runId && { 'x-session-id': runId }),
         ...adapter.headers,
       },
-      body: JSON.stringify(adapter.payload(binding.model, prompt, requestSettings, stream)),
+      body: JSON.stringify(adapter.payload(binding.model, wirePrompt, requestSettings, stream)),
       signal: requestSignal,
     }));
     cancellation(requestSignal);
@@ -680,7 +688,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
   return {
     models: structuredClone(publicModels),
     configured,
-    async run({ modelId, prompt, settings = {}, signal, onEvent, questionMode, onQuestion } = {}) {
+    async run({ modelId, prompt, settings = {}, signal, onEvent, questionMode, onQuestion, runId } = {}) {
       if (!configured) throw new GatewayError('NOT_CONFIGURED', 'Gateway is not configured');
       const selected = models.find(model => model.id === modelId);
       if (!selected) throw new GatewayError('UNKNOWN_MODEL', 'Unknown model');
@@ -688,6 +696,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
         throw new GatewayError('INVALID_SETTINGS', 'Invalid question mode');
       }
       const emit = typeof onEvent === 'function' ? onEvent : () => {};
+      const safeRun = safeRunId(runId);
       const stepIds = selected.steps ?? [selected.id];
       const budgets = {
         deadlineMs: budgetValue(settings.deadlineMs, 'route deadline', true),
@@ -731,7 +740,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
             attempt += 1;
             const requestPrompt = questionMode ? clarificationPrompt(priorContext, questionMode, clarifications, allowQuestion) : stepPrompt;
             const publish = questionMode ? event => emit({ ...event, step, attempt }) : emit;
-            result = await callModel({ trust, project, binding, model, prompt: requestPrompt, settings,
+            result = await callModel({ trust, project, runId: safeRun, binding, model, prompt: requestPrompt, settings,
               budgets, stepDeadline, isRoute: Boolean(selected.steps), questionMode, signal, redact, emit: publish, fetchImpl });
             knownSpend = sumCosts([knownSpend, result.metrics.knownCostUsd ?? 0]);
             if (history) {
