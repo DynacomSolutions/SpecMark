@@ -9,13 +9,14 @@ import { createTailscaleAuthenticator } from './tailscale.js';
 const entries = [
   '/index.html', '/favicon.svg', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png',
   '/src/app.js', '/src/styles.css', '/src/scenarios.js',
+  '/src/ui/kestrel-r1.webp', '/src/ui/scenario-picker.css', '/src/ui/model-settings.css',
 ];
 const files = new Set([...entries, '/docs/benchmark-plan.md', '/docs/benchmark-catalog.md', '/docs/api.md']);
 const clientModule = /^\/src\/(?:ui|scenarios)\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.js$/;
 const runPage = /^\/runs\/[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}$/;
 const mime = {
   html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', md: 'text/plain',
-  webmanifest: 'application/manifest+json', png: 'image/png',
+  webmanifest: 'application/manifest+json', png: 'image/png', webp: 'image/webp',
 };
 
 async function asset(route) {

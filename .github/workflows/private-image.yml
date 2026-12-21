@@ -13,6 +13,7 @@ on:
       - "manifest.webmanifest"
       - "icon-192.png"
       - "icon-512.png"
+      - "THIRD_PARTY_NOTICES.md"
       - "server/**"
       - "src/**"
       - "docs/**"
@@ -49,6 +50,7 @@ jobs:
       - name: Check out reviewed source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -61,6 +63,10 @@ jobs:
             echo 'Fork releases are disabled' >&2
             exit 1
           }
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo '::error::The checkout does not match the release source commit'
+            exit 1
+          fi
           printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
             curl --fail --silent --show-error --header @- "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY" |
             jq -e '.visibility == "private" and .fork == false and .default_branch == "main"' >/dev/null

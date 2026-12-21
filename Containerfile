@@ -15,7 +15,15 @@ COPY server/ ./server/
 COPY src/ ./src/
 COPY docs/ ./docs/
 USER 1000:1000
-RUN node --input-type=module -e "import 'pg'; import 'node:sqlite'; import './server/index.js'; import './src/scenarios.js'"
+# Validate the packaged production asset graph without opening a listener or connecting to services.
+RUN node --input-type=module -e "\
+    import '@aws-sdk/client-s3'; \
+    import './server/index.js'; \
+    import './server/storage/postgres.js'; \
+    import './server/storage/sqlite.js'; \
+    import './src/scenarios.js'; \
+    import { createHttpServer } from './server/http.js'; \
+    await createHttpServer({ env: { NODE_ENV: 'production', SPECMARK_ORIGIN: 'https://specmark.invalid' } });"
 EXPOSE 4173
 STOPSIGNAL SIGTERM
 CMD ["node", "server/index.js"]

@@ -38,6 +38,9 @@ src/scenarios/**
 !src/ui/
 src/ui/**
 !src/ui/**/*.js
+!src/ui/kestrel-r1.webp
+!src/ui/scenario-picker.css
+!src/ui/model-settings.css
 
 !docs/
 docs/**
