@@ -5,6 +5,7 @@ import {
 import { providerLogo } from './logos.js';
 import { questionContext, timingText } from './questions.js';
 import { renderRichAnswer as renderAnswer } from './rich-output.js';
+import { finalProduct } from './product.js';
 
 export { renderAnswer };
 
@@ -120,8 +121,7 @@ function buildActivity(activity, run, editor, answer, busy) {
     entry.dataset.entry = String(item.sequence ?? item.type);
     entry.dataset.type = item.type;
     entry.open = item.icon === 'error' || Boolean(item.image);
-    if (item.text) entry.append(item.type === 'agent.completed'
-      ? renderAnswer(item.text) : element('p', 'event-text', item.text));
+    if (item.text && item.type !== 'agent.completed') entry.append(element('p', 'event-text', item.text));
     if (item.image) {
       const image = element('img', 'attachment');
       image.src = item.image;
@@ -207,21 +207,26 @@ function evidenceFor(run, lane, reviews) {
     breakdown.append(element('dt', '', 'Automatic score'), element('dd', '', formatNumber(score)));
     details.append(breakdown);
   }
+  const criteria = run.scenario?.reviewCriteria ?? run.scenario?.criteria ?? [];
+  const criterionLabels = new Map(criteria.map(item => [item.id, item.label ?? item.id]));
   for (const review of reviews) {
     const time = new Date(review.occurredAt).toLocaleString();
     details.append(element('div', 'review-entry',
       element('strong', '', `${review.reviewer} · ${formatNumber(review.previousScore)} → ${formatNumber(review.score)}`),
       element('p', '', review.reason),
-      review.ratings && element('p', 'subtle', Object.entries(review.ratings).map(([id, value]) => `${id} ${value}/5`).join(' · ')),
+      review.ratings && element('ul', 'review-ratings', Object.entries(review.ratings).map(([id, value]) =>
+        element('li', '', element('strong', '', `${criterionLabels.get(id) ?? id} · ${value}/5`),
+          review.notes?.[id] && element('span', 'subtle', review.notes[id])))),
       element('time', 'subtle', time)));
   }
   return details;
 }
 
-function buildLane(run, lane, model, announce, editor, answer, busy) {
+function buildLane(run, lane, model, announce, editor, answer, busy, review) {
   const heading = element('h3', '', modelName(model));
   const article = element('article', 'lane');
   article.dataset.lane = lane.modelId;
+  article.dataset.status = lane.status ?? '';
   article.setAttribute('aria-label', model.label ?? model.id);
   article.append(element('header', 'lane-header', heading, stateLabel(lane.status)));
   const activity = timeline(run, lane);
@@ -232,15 +237,7 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
     body.setAttribute('aria-label', `${model.label ?? model.id} response and checks`);
   }
   const hasStream = activity.some(item => item.type === 'output.delta' || item.type === 'agent.completed');
-  if (lane.output && (lane.status === 'completed' || !hasStream)) {
-    const answer = renderAnswer(lane.output);
-    const copy = copyResponse(lane.output, answer, announce);
-    const title = lane.status === 'completed' ? 'Final response' : 'Partial response';
-    body.append(element('h4', 'response-heading', icon('message'), element('span', '', title), copy), answer);
-
-  } else if (lane.status === 'completed') {
-    body.append(element('p', 'subtle', 'No text returned.'));
-  } else if (lane.status === 'running' && !hasStream && !activity.some(item => item.question)) {
+  if (lane.status === 'running' && !hasStream && !activity.some(item => item.question)) {
     body.append(element('p', 'pending', 'Waiting for output…'));
   }
   const { inputTokens, outputTokens, latencyMs } = lane.metrics || {};
@@ -248,11 +245,6 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   const footer = element('div', 'lane-footer');
   const timing = timingText({ activeMs: lane.activeMs, humanWaitMs: lane.humanWaitMs });
   const wall = wallMs(lane);
-  if (run.id) {
-    body.prepend(element('div', 'metrics',
-      metric('clock', `Wall ${duration(wall)}`, 'Lane wall time'),
-      metric('cost', costText(lane.metrics), 'Model spend')));
-  }
   if (lane.evaluation) {
     footer.append(evidenceFor(run, lane, (run.reviews || []).filter(item => item.modelId === lane.modelId)));
   }
@@ -263,13 +255,15 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   const { models = [], failedStep, attempts = [] } = lane.metrics || {};
   const directEffort = lane.metrics?.appliedEffort ?? lane.metrics?.effectiveSettings?.effort;
   const responseModel = lane.metrics?.responseModel;
+  const appliedMode = lane.metrics?.appliedMode ?? lane.metrics?.effectiveSettings?.mode;
   const failureKind = lane.metrics?.failureKind ?? lane.metrics?.failedStep?.failureKind;
   const retryable = lane.metrics?.retryable ?? lane.metrics?.failedStep?.retryable;
-  if (responseModel || directEffort || lane.metrics?.costBasis || failureKind || typeof retryable === 'boolean') {
+  if (responseModel || directEffort || appliedMode || lane.metrics?.costBasis || failureKind || typeof retryable === 'boolean') {
     const details = disclosure('model', 'Call details');
     details.dataset.entry = 'call-details';
     details.append(element('p', 'subtle', [responseModel && `Response model ${responseModel}`,
       directEffort && `Applied effort ${directEffort}`,
+      appliedMode && `Applied mode ${appliedMode}`,
       lane.metrics?.costBasis && `Cost basis ${lane.metrics.costBasis}`,
       failureKind && `Failure ${failureKind}`,
       typeof retryable === 'boolean' && (retryable ? 'Retryable' : 'Not retryable')].filter(Boolean).join(' · ')));
@@ -288,8 +282,29 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
     for (const attempt of attempts) details.append(stepEffect(attempt));
     footer.append(details);
   }
-  body.append(footer);
-  article.append(body);
+  const terminal = ['completed', 'partial', 'failed', 'cancelled'].includes(lane.status);
+  const reviewSummary = element('details', 'review-summary');
+  reviewSummary.dataset.entry = 'review-summary';
+  reviewSummary.open = terminal;
+  reviewSummary.append(element('summary', '', icon('sparkles'), element('span', '', terminal ? 'Review summary' : 'Final output'),
+    icon('chevron'), stateLabel(lane.status)));
+  const product = lane.output ? finalProduct(run, lane, model) : null;
+  if (product instanceof Node) reviewSummary.append(element('div', 'final-product', product));
+  if (lane.output) {
+    const finalAnswer = product instanceof Node ? null : renderAnswer(lane.output);
+    const copy = finalAnswer ? copyResponse(lane.output, finalAnswer, announce) : null;
+    const title = lane.status === 'completed' ? 'Final response' : 'Partial response';
+    reviewSummary.append(element('h4', 'response-heading', icon('message'), element('span', '', title), copy), finalAnswer);
+    if (!isActive(run)) reviewSummary.append(element('div', 'answer-review',
+      action('Score final product', 'edit', () => review([{ modelId: lane.modelId, output: lane.output }]))));
+  } else if (terminal) {
+    reviewSummary.append(element('p', 'subtle', 'No text returned.'));
+  }
+  if (run.id) reviewSummary.append(element('div', 'metrics',
+    metric('clock', `Wall ${duration(wall)}`, 'Lane wall time'),
+    metric('cost', costText(lane.metrics), 'Model spend')));
+  reviewSummary.append(footer);
+  article.append(body, reviewSummary);
   return article;
 }
 
@@ -351,7 +366,7 @@ function benchmark(run, modelFor, review, lanes) {
   if (firstPassUnknownCount) totals.append(element('small', 'subtle', `${firstPassUnknownCount} first-pass result${firstPassUnknownCount === 1 ? '' : 's'} unknown`));
   const content = document.createDocumentFragment();
   const answers = reviewableAnswers(run);
-  const startReview = answers.length ? action('Start blind review', 'edit', () => review(answers)) : null;
+  const startReview = answers.length ? action('Score final products', 'edit', () => review(answers)) : null;
   content.append(element('div', 'answer-review', startReview ?? element('p', 'subtle', 'No usable answer to review.')));
   content.append(element('div', 'benchmark-heading', title, totals));
   const table = element('table', '');
@@ -408,7 +423,7 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   let focus;
   for (const lane of snapshot.lanes) {
     const model = modelFor(lane.modelId);
-    const node = buildLane(snapshot, lane, model, announce, editor, answer, busy);
+    const node = buildLane(snapshot, lane, model, announce, editor, answer, busy, review);
     const old = previous.get(lane.modelId);
     if (sameRun && old) {
       const previousTranscript = old.querySelector('.transcript');

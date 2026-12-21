@@ -523,3 +523,31 @@ dialog textarea { resize: vertical; }
   .setup-model-row { grid-template-columns: minmax(0, 1fr); }
   .setup-model-controls { justify-content: start; padding-inline-start: 1.65rem; }
 }
+
+/* Review results stay outside the activity transcript so the conversation remains compact. */
+.review-summary {
+  flex: none;
+  max-block-size: min(46dvh, 34rem);
+  overflow: auto;
+  padding: .1rem 1.1rem .85rem;
+  border-top: 1px solid var(--line);
+}
+.review-summary > summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-items: center;
+  padding: .55rem 0;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+}
+.review-summary > summary > .icon:first-child { color: var(--accent); }
+.review-summary > summary > .icon:nth-child(3) { margin-left: auto; }
+.review-summary > summary > .state { margin-left: .25rem; }
+.final-product { min-width: 0; margin-block: .4rem .8rem; }
+.review-summary .answer-review { justify-content: flex-start; margin-block: .65rem; }
+.review-summary .lane-footer { margin-top: .7rem; }
+.review-ratings { list-style: none; display: grid; gap: .3rem; padding: .35rem 0; }
+.review-ratings li { display: grid; gap: .1rem; }
+.review-ratings li strong { font-weight: 550; }
