@@ -279,6 +279,36 @@
   color: var(--accent);
 }
 
+@media (min-width: 50.0625rem) {
+  .setup-models {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .setup-models > :not(#setupModelList) {
+    flex: none;
+  }
+
+  #setupModelList {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    overflow-x: clip;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-inline: .15rem .35rem;
+    padding-bottom: .75rem;
+  }
+
+  #setupModelList:has(+ #modelFilterEmpty:not([hidden])) {
+    flex: 0 0 auto;
+  }
+}
+
 @media (max-width: 24rem) {
   .setup-model-config {
     grid-template-columns: minmax(0, 1fr);

@@ -516,6 +516,75 @@ dialog textarea { resize: vertical; }
 .setup-actions #resumeRun { margin-left: auto; }
 .setup-actions #resumeRun:not([hidden]) + #runButton { margin-left: 0; }
 
+@media (min-width: 50.0625rem) {
+  body:has(#setupScreen:not([hidden])) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+  }
+  body:has(#setupScreen:not([hidden])) > .topbar,
+  body:has(#setupScreen:not([hidden])) > main > .notice {
+    flex: none;
+  }
+  body:has(#setupScreen:not([hidden])) > main {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  #setupScreen {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  #composer {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    padding: clamp(.75rem, 2vw, 1.5rem) var(--pad) 0;
+    scroll-padding-block-end: 0;
+  }
+  .setup-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    grid-template-rows: minmax(0, 1fr) auto;
+    align-items: stretch;
+    overflow: hidden;
+  }
+  .setup-brief {
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    overflow-x: clip;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-inline-end: .35rem;
+    padding-bottom: .75rem;
+  }
+  .setup-grid > .setup-run-settings {
+    margin-top: 0;
+    padding-top: .75rem;
+    padding-bottom: .5rem;
+    min-width: 0;
+  }
+  .setup-grid > .setup-run-settings .question-mode {
+    margin-top: .5rem;
+  }
+  .setup-actions {
+    flex: none;
+    position: static;
+    margin-top: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+
 #waitingQuestions, .lane[data-status="waiting"] .state {
   background: color-mix(in srgb, var(--waiting) 14%, var(--surface));
   color: var(--waiting);
