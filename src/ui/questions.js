@@ -4,22 +4,21 @@ export function pendingQuestions(run) {
   return isActive(run) ? run.pendingQuestions ?? [] : [];
 }
 
+export function waitingForLane(run, lane) {
+  return isActive(lane) && pendingQuestions(run).some(question => question.blocking === true && question.laneId != null
+    && (question.laneId === lane.id || question.laneId === lane.modelId));
+}
+
 export function waitingForRun(run) {
-  const blocked = new Set(pendingQuestions(run).filter(question => question.blocking).map(question => question.laneId));
   const activeLanes = run?.lanes?.filter(isActive) ?? [];
-  return Boolean(activeLanes.length && activeLanes.every(lane => blocked.has(lane.id ?? lane.modelId)));
+  return Boolean(activeLanes.length && activeLanes.every(lane => waitingForLane(run, lane)));
 }
 
 // Describe recorded progress without inferring provider state from missing events.
 export function workStatus(run) {
   if (!run) return '';
-  const activeLanes = run.lanes?.filter(isActive) ?? [];
-  const blocked = new Set(pendingQuestions(run).filter(question => question.blocking)
-    .map(question => question.laneId));
-  if (activeLanes.length && activeLanes.every(lane => blocked.has(lane.id ?? lane.modelId))) {
-    return 'Whole run stalled while waiting for an answer.';
-  }
-  if (activeLanes.length && blocked.size) return 'Work continued while another lane waited for an answer.';
+  if (waitingForRun(run)) return 'Whole run stalled while waiting for an answer.';
+  if (run.lanes?.some(lane => waitingForLane(run, lane))) return 'Work continued while another lane waited for an answer.';
   if (!isActive(run) && Number.isFinite(run.humanWaitMs) && run.humanWaitMs > 0) {
     return Number.isFinite(run.activeMs) && run.activeMs > 0
       ? 'Work continued before the run closed.' : 'Whole run stalled before it closed.';

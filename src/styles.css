@@ -456,7 +456,10 @@ dialog textarea { resize: vertical; }
 .setup-actions #resumeRun { margin-left: auto; }
 .setup-actions #resumeRun:not([hidden]) + #runButton { margin-left: 0; }
 
-#waitingQuestions { background: color-mix(in srgb, var(--waiting) 14%, var(--surface)); color: var(--waiting); }
+#waitingQuestions, .lane[data-status="waiting"] .state {
+  background: color-mix(in srgb, var(--waiting) 14%, var(--surface));
+  color: var(--waiting);
+}
 #waitingQuestions:hover:enabled { background: color-mix(in srgb, var(--waiting) 24%, var(--surface)); }
 .chat-question { padding-block: .35rem; }
 .chat-question:has(.question-answer) {

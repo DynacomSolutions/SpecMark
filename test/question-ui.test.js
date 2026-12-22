@@ -2,13 +2,31 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { materializeScenario } from '../src/scenarios.js';
 import { answerExample, exampleRun, replayFrame } from '../src/ui/example.js';
-import { answerDraft, pendingQuestions, questionContext, submitAnswer, timingText, waitingForRun } from '../src/ui/questions.js';
+import { answerDraft, pendingQuestions, questionContext, submitAnswer, timingText, waitingForLane, waitingForRun, workStatus } from '../src/ui/questions.js';
 import { apiClient, requestBody, timeline } from '../src/ui/runs.js';
 
 const question = {
   id: 'question-1', laneId: 'route', modelId: 'child-model', step: 2,
   text: 'Which configured date should I use?', scope: 'lane', blocking: true,
 };
+
+test('only active lanes with a pending blocking question wait for the operator', () => {
+  const lane = { id: 'route', modelId: 'parent', status: 'running' };
+  const other = { modelId: 'child-model', status: 'running' };
+  const run = { status: 'running', lanes: [lane, other], pendingQuestions: [question] };
+  assert.equal(waitingForLane(run, lane), true);
+  assert.equal(waitingForLane(run, other), false);
+  assert.equal(waitingForRun(run), false);
+  assert.match(workStatus(run), /another lane waited/);
+  assert.equal(waitingForLane(run, { ...lane, status: 'completed' }), false);
+  assert.equal(waitingForLane({ ...run, status: 'cancelled' }, lane), false);
+  assert.equal(waitingForLane({ ...run, pendingQuestions: [] }, lane), false);
+  assert.equal(waitingForLane({ ...run, pendingQuestions: [{ blocking: true }] }, other), false);
+  assert.equal(waitingForLane({ ...run, pendingQuestions: [{ ...question, blocking: false }] }, lane), false);
+  const both = { ...run, pendingQuestions: [question, { ...question, id: 'q2', laneId: other.modelId }] };
+  assert.equal(waitingForRun(both), true);
+  assert.match(workStatus(both), /Whole run stalled/);
+});
 
 test('run creation sends the selected question mode outside model settings', () => {
   const scenario = { id: 'test', version: 1 };

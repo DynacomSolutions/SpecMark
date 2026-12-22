@@ -4,7 +4,7 @@ import {
   rankedLanes, ratingLabels, resourceRows, runTotals, sumIfKnown, timeline, wallMs,
 } from './runs.js';
 import { providerLogo } from './logos.js';
-import { questionContext, timingText } from './questions.js';
+import { questionContext, timingText, waitingForLane } from './questions.js';
 import { renderRichAnswer as renderAnswer } from './rich-output.js';
 import { finalProduct } from './product.js';
 
@@ -57,6 +57,7 @@ function modelName(model) {
 const states = {
   completed: ['event', 'Complete'], cancelled: ['stop', 'Cancelled'], partial: ['error', 'Partial'],
   running: ['activity', 'Running'], queued: ['clock', 'Queued'], failed: ['error', 'Failed'],
+  waiting: ['message', 'Waiting for you'],
 };
 
 export function stateLabel(status) {
@@ -236,10 +237,11 @@ function evidenceFor(run, lane, reviews) {
 function buildLane(run, lane, model, announce, editor, answer, busy) {
   const heading = element('h3', '', modelName(model));
   const article = element('article', 'lane');
+  const status = waitingForLane(run, lane) ? 'waiting' : lane.status;
   article.dataset.lane = lane.modelId;
-  article.dataset.status = lane.status ?? '';
+  article.dataset.status = status ?? '';
   article.setAttribute('aria-label', model.label ?? model.id);
-  article.append(element('header', 'lane-header', heading, stateLabel(lane.status)));
+  article.append(element('header', 'lane-header', heading, stateLabel(status)));
   const activity = timeline(run, lane);
   const body = element('div', 'transcript', buildActivity(activity, run, editor, answer, busy));
   if (run.id) {
