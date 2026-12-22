@@ -1,4 +1,4 @@
-import { cloneScenario, jsonBlock } from './common.js';
+import { cloneScenario, jsonBlock, withMandatoryQaPass } from './common.js';
 import {
   analyseGraph, check, criticalPathDays, nearlyEqual, percentile, scoreStructured,
 } from './plan-validation.js';
@@ -52,7 +52,7 @@ const planning = {
 };
 
 function buildPrompt(config) {
-  return `ParcelPulse delivers webhooks from disk queues on six service instances. Migrate delivery state to partitioned PostgreSQL and offload payloads to object storage. Keep traffic served throughout the migration. Production serves 240 events per second at peak and stores 4.8 million historical records. Separate the four stages ${config.stageOrder.join(', ')} in that order. A team of ${config.engineers} engineers can work in parallel. For each estimate, assume a phase uses its average staffing (effortDays / elapsedDays) throughout its earliest-start interval. Concurrent phases must fit the team capacity.
+  return withMandatoryQaPass(`ParcelPulse delivers webhooks from disk queues on six service instances. Migrate delivery state to partitioned PostgreSQL and offload payloads to object storage. Keep traffic served throughout the migration. Production serves 240 events per second at peak and stores 4.8 million historical records. Separate the four stages ${config.stageOrder.join(', ')} in that order. A team of ${config.engineers} engineers can work in parallel. For each estimate, assume a phase uses its average staffing (effortDays / elapsedDays) throughout its earliest-start interval. Concurrent phases must fit the team capacity.
 
 Use these 12 anonymised actuals per work unit. Columns are person-days, elapsed days, live rollout days, and compute tokens:
 ${config.samples.map((sample, index) => `H${String(index + 1).padStart(2, '0')} | ${sample.join(' | ')}`).join('\n')}
@@ -65,7 +65,7 @@ ${config.phases.map(({ id, units, requires, job }) => `- ${id} | ${units.join(' 
 
 Use these fixed operational limits to specify both the condition that permits proceeding and the condition that starts rollback:
 ${config.phases.map(({ id, signal, gate, action }) => `- ${id} | ${signal} must be ${gate.join(' ')} | reversible action ID ${action}`).join('\n')}
-Use the exact metric, threshold and action IDs. Use operator strings "=", ">", or "<=" as applicable.`;
+Use the exact metric, threshold and action IDs. Use operator strings "=", ">", or "<=" as applicable.`);
 }
 
 export const scenario = {

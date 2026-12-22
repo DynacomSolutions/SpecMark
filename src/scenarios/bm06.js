@@ -1,4 +1,4 @@
-import { cloneScenario, jsonBlock } from './common.js';
+import { cloneScenario, jsonBlock, withMandatoryQaPass } from './common.js';
 import { check, sameMembers, scoreStructured } from './plan-validation.js';
 
 const defaultAnchor = '2026-12-22T23:30:00Z';
@@ -39,7 +39,7 @@ function buildInput(anchorUtc) {
 }
 
 function buildPrompt(input) {
-  return `Use the synthetic records below. Use run_anchor_utc as the current time for all calculations.
+  return withMandatoryQaPass(`Use the synthetic records below. Use run_anchor_utc as the current time for all calculations.
 
 ${JSON.stringify(input, null, 2)}
 
@@ -47,7 +47,7 @@ Return one JSON object. Copy run_anchor_utc and set temporal_drift_seconds to th
 
 Report timezone_display as two objects with fields zone, local, and label. Use Asia/Bangkok first with the label ICT (UTC+07:00), then Europe/London with GMT or BST as applicable. For local use YYYY-MM-DDTHH:mm:ss.SSS in the named zone, including the date even when it changes across midnight.
 
-List excluded_record_ids outside the active window. Include its start and exclude its end when deciding whether a record is inside the window.`;
+List excluded_record_ids outside the active window. Include its start and exclude its end when deciding whether a record is inside the window.`);
 }
 
 const temporalInput = buildInput(defaultAnchor);

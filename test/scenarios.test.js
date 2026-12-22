@@ -71,3 +71,11 @@ test('each scenario has three distinct playback examples and BM-06 uses its supp
   const anchored = materializeScenario('BM-06', '2030-01-02T03:04:05Z');
   assert.match(exampleOutput('BM-06', 0, anchored), /2030-01-02T03:04:05Z/);
 });
+
+test('every benchmark scenario includes mandatory QA pass instructions', () => {
+  for (const scenario of scenarios) {
+    assert.match(scenario.prompt, /Mandatory QA pass/i, scenario.id);
+    const materialized = materializeScenario(scenario.id, '2026-12-22T12:00:00Z');
+    assert.match(materialized.prompt, /Mandatory QA pass/i, `${scenario.id} materialized`);
+  }
+});

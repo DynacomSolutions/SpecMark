@@ -1,5 +1,5 @@
 import { element, icon, stateLabel } from './view.js';
-import { duration, runSpendText, wallMs } from './runs.js';
+import { duration, isLaneTruncated, runSpendText, wallMs } from './runs.js';
 
 const STATUS_OPTIONS = [
   ['all', 'All statuses'],
@@ -194,11 +194,14 @@ export function createBenchmarksView(elements, callbacks) {
         spend && element('span', 'benchmark-run-meta-item', icon('cost'), spend),
       ].filter(Boolean);
 
+      const hasTruncated = Array.isArray(run.lanes) && run.lanes.some(lane => isLaneTruncated(lane));
       const header = element('div', 'benchmark-run-card-header',
         element('div', 'benchmark-run-title',
           scenarioMeta && element('small', 'benchmark-run-code', scenarioMeta),
           element('strong', '', title)),
-        stateLabel(run.status));
+        element('div', 'benchmark-run-statuses',
+          hasTruncated && element('span', 'truncation-badge', 'Truncated'),
+          stateLabel(run.status)));
 
       const metaRow = element('div', 'benchmark-run-meta', ...metaItems);
 

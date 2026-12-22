@@ -17,6 +17,14 @@ const delivery = [
   'At the very end of <body>, embed exactly one compact (~10-line) <script id="specmark-product" type="application/json"> metadata block containing the real product data, timeline, geometry or replay trace used by the finished product. Keep that JSON minimal and strictly accurate — do not add pass flags, keyword lists or unbacked claims.',
   'After the html block, briefly list the controls, how to test each selected task and any limitations.',
 ].join(' ');
+const mandatoryQaPass = [
+  'Mandatory QA pass (required before emitting the final response).',
+  'Perform a full QA pass on your HTML/JS/WebGL/3D/SVG deliverable before returning your answer:',
+  '(1) verify valid HTML5 structure from <!doctype html> through the closing </html> tag and a properly closed html code fence;',
+  '(2) verify zero JavaScript syntax errors and zero undefined symbols or bare constructors (always qualify Three.js symbols via THREE.* namespaces or explicit ES module imports, never bare TorusGeometry or Vector3);',
+  '(3) verify valid CDN import maps and module URLs, matching DOM IDs and event handlers, safe WebGL/canvas resize and requestAnimationFrame animation loop handling, and playable/working execution with zero runtime errors on first load;',
+  '(4) verify the embedded <script id="specmark-product" type="application/json"> block is valid JSON matching the delivered product.',
+].join(' ');
 
 const objectiveTargets = {
   site: {
@@ -66,7 +74,7 @@ function createCreative(brief) {
         brief.brief, context, craftBar,
         focused ? 'Selected tasks for this run. Build only the following parts and the supporting features they need.' : 'Tasks for this run.',
         selected.map(part => `- ${part.id} ${part.description}`).join('\n'),
-        delivery, selected.map(part => objectiveTargets[brief.type][part.id]).join(' '), 'Review criteria. ' + rubric.map(item => item.label).join(', ') + '.',
+        delivery, mandatoryQaPass, selected.map(part => objectiveTargets[brief.type][part.id]).join(' '), 'Review criteria. ' + rubric.map(item => item.label).join(', ') + '.',
       ].join('\n\n'),
       criteria: selected.map(({ id, check }) => ({ id, label: check })),
       reviewCriteria: rubric,

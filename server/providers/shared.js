@@ -18,3 +18,15 @@ export function normalUsage(usage, fields) {
 export function text(value) {
   return typeof value === 'string' && value ? value : undefined;
 }
+
+export const TRUNCATION_STOP_REASONS = new Set([
+  'max_tokens',
+  'max_output_tokens',
+  'incomplete',
+  'length',
+  'MAX_TOKENS',
+]);
+
+export function isTruncationStopReason(reason) {
+  return typeof reason === 'string' && TRUNCATION_STOP_REASONS.has(reason);
+}

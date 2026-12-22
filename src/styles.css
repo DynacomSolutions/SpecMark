@@ -1022,6 +1022,70 @@ dialog textarea { resize: vertical; }
 .product-source > summary::before { content: '▸'; }
 .product-source[open] > summary::before { content: '▾'; }
 
+.lane[data-status="truncated"] .state {
+  background: color-mix(in srgb, #f59e0b 18%, var(--surface));
+  color: #fbbf24;
+}
+.lane-truncation-banner,
+.product-runtime-errors {
+  display: grid;
+  gap: .3rem;
+  min-width: 0;
+  margin-block: .5rem;
+  padding: .65rem .8rem;
+  border-radius: var(--radius);
+  font-size: .8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.lane-truncation-banner {
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, var(--line));
+  background: color-mix(in srgb, #f59e0b 12%, var(--surface));
+  color: var(--text);
+}
+.lane-truncation-title,
+.product-runtime-errors-title {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  font-weight: 650;
+}
+.lane-truncation-title { color: #fbbf24; }
+.lane-truncation-detail { margin: 0; color: var(--muted); }
+.truncation-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: .12rem .45rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, var(--line));
+  background: color-mix(in srgb, #f59e0b 14%, var(--surface));
+  color: #fbbf24;
+  font-size: .72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.benchmark-run-statuses {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+}
+.product-runtime-errors {
+  border: 1px solid color-mix(in srgb, var(--critical) 50%, var(--line));
+  background: color-mix(in srgb, var(--critical) 12%, var(--surface));
+  color: var(--text);
+}
+.product-runtime-errors[hidden] { display: none; }
+.product-runtime-errors-title { color: var(--critical); }
+.product-runtime-errors-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: .2rem;
+  font-family: var(--mono);
+  font-size: .78rem;
+}
+
 .inline-review { display: grid; gap: .55rem; font-size: .875rem; }
 .inline-review .review-heading { margin: 0; }
 .review-progress { color: var(--accent); }

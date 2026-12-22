@@ -1,8 +1,9 @@
 import { normalUsage, text } from './shared.js';
 
 const DEFAULT_MAX_TOKENS = 64000;
-const HIGH_EFFORT_MAX_TOKENS = 64000;
-const LEGACY_DEFAULT_MAX_TOKENS = 8192;
+const CLAUDE_5_MAX_TOKENS = 128000;
+const LEGACY_DEFAULT_MAX_TOKENS = new Set([8192, 64000]);
+const CLAUDE_128K_MODEL = /(?:^|[/:_-])claude-(?!haiku(?:[.-]|$))[a-z]+-(?:[5-9])(?:[.-]|$)/i;
 
 const tool = block => ({ name: block.name, id: block.id });
 const speedOf = usage => usage?.speed === 'fast' || usage?.speed === 'standard' ? usage.speed : undefined;
@@ -21,14 +22,29 @@ function envClaudeMaxTokens() {
   return Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-export function resolveClaudeMaxTokens(maxTokens, effort, { explicit = false } = {}) {
-  const isHighEffort = effort === 'high' || effort === 'max';
+export function defaultClaudeMaxTokensForModel(model) {
+  return typeof model === 'string' && CLAUDE_128K_MODEL.test(model)
+    ? CLAUDE_5_MAX_TOKENS
+    : DEFAULT_MAX_TOKENS;
+}
+
+/**
+ * Resolve Anthropic Messages `max_tokens` with model-aware headroom:
+ * - Claude 5.x/6.x+ non-Haiku models (e.g. claude-opus-5-*, claude-sonnet-5-*, claude-fable-5-*)
+ *   default to 128000 tokens; Claude 4.x, Haiku, and unknown models default to 64000.
+ * - `SPECMARK_CLAUDE_MAX_TOKENS` can raise the floor further.
+ * - Explicit per-request `settings.maxTokens` (`explicit: true`) is always respected verbatim.
+ * - Non-explicit legacy config defaults (8192 or 64000 from SPECMARK_MODELS / cluster values)
+ *   are upgraded to the model-aware floor so 5.x models receive 128000 even before cluster
+ *   `claudeMaxTokens` values are bumped, while custom per-model caps (e.g. 200, 160000) stay intact.
+ */
+export function resolveClaudeMaxTokens(maxTokens, _effort, { explicit = false, model } = {}) {
   const envFloor = envClaudeMaxTokens();
-  const baseFloor = isHighEffort ? HIGH_EFFORT_MAX_TOKENS : DEFAULT_MAX_TOKENS;
+  const baseFloor = defaultClaudeMaxTokensForModel(model);
   const floor = envFloor !== undefined ? Math.max(envFloor, baseFloor) : baseFloor;
   if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) return floor;
   if (explicit) return maxTokens;
-  if (maxTokens === LEGACY_DEFAULT_MAX_TOKENS) return floor;
+  if (LEGACY_DEFAULT_MAX_TOKENS.has(maxTokens)) return floor;
   return maxTokens;
 }
 
@@ -38,7 +54,7 @@ export const messages = {
   path: () => '/messages',
   headers: { 'anthropic-version': '2023-06-01' },
   needsMaxTokens: true,
-  resolveMaxTokens: (maxTokens, effort, explicit) => resolveClaudeMaxTokens(maxTokens, effort, { explicit }),
+  resolveMaxTokens: (maxTokens, effort, explicit, model) => resolveClaudeMaxTokens(maxTokens, effort, { explicit, model }),
   payload(model, prompt, { temperature, maxTokens, effort, instructions, nativeMode, explicitMaxTokens, reasoningSummaries }, stream) {
     return {
       model,
@@ -47,7 +63,7 @@ export const messages = {
       speed: nativeMode?.speed,
       ...(instructions && { system: [{ type: 'text', text: instructions }] }),
       temperature,
-      max_tokens: resolveClaudeMaxTokens(maxTokens, effort, { explicit: explicitMaxTokens === true }),
+      max_tokens: resolveClaudeMaxTokens(maxTokens, effort, { explicit: explicitMaxTokens === true, model }),
       ...(reasoningSummaries && temperature === undefined && { thinking: { type: 'adaptive', display: 'summarized' } }),
       ...(effort !== undefined && { output_config: { effort } }),
     };

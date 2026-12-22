@@ -1,5 +1,17 @@
 export const DIMENSION_WEIGHTS = Object.freeze({ quality: 0.45, coverage: 0.35, efficiency: 0.20 });
 
+export const MANDATORY_ENGINEERING_QA_PASS = [
+  'Mandatory QA pass (required before emitting the final response).',
+  'Perform a full self-QA pass before returning your answer:',
+  'verify the required output format and schema (valid JSON or Markdown with zero syntax errors),',
+  'check every calculation, boundary condition, line citation, and constraint against the supplied context,',
+  'and confirm the response is complete and not truncated.',
+].join(' ');
+
+export function withMandatoryQaPass(prompt) {
+  return `${prompt}\n\n${MANDATORY_ENGINEERING_QA_PASS}`;
+}
+
 export function cloneScenario(scenario) {
   return JSON.parse(JSON.stringify(scenario));
 }

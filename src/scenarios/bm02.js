@@ -1,4 +1,4 @@
-import { cloneScenario, evidence, jsonBlock, readJson, scoreScenario } from './common.js';
+import { cloneScenario, evidence, jsonBlock, readJson, scoreScenario, withMandatoryQaPass } from './common.js';
 
 const files = [
   ['src/batches.ts', 40, [
@@ -41,11 +41,11 @@ const patch = files.map(([path, start, lines]) =>
 
 export const scenario = {
   id: 'BM-02', version: '1', title: 'Review seeded defects',
-  prompt: `Review this synthetic Northstar Ledger settlement patch. Each credit must contribute exactly once, fee shares must conserve integer cents, the cursor may advance only after upstream success, and the status panel must fit its container. batchSize is a positive integer. IDs and failure counts are unbounded. The numeric count may be zero and sequence ordering must preserve the caller's array.
+  prompt: withMandatoryQaPass(`Review this synthetic Northstar Ledger settlement patch. Each credit must contribute exactly once, fee shares must conserve integer cents, the cursor may advance only after upstream success, and the status panel must fit its container. batchSize is a positive integer. IDs and failure counts are unbounded. The numeric count may be zero and sequence ordering must preserve the caller's array.
 
 Return a JSON object with a findings array. Each finding has path, startLine, endLine, severity (S1-high, S2-medium, or S3-low), trigger, and fix. Cite changed lines. Report only demonstrated defects.
 
-${patch}`,
+${patch}`),
   criteria: [
     { id: 'AC-02.1', label: 'Finds both high severity defects and cites their changed lines.' },
     { id: 'AC-02.2', label: 'Finds the medium and low severity defects and explains their triggers.' },

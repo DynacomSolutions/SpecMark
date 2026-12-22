@@ -2,7 +2,7 @@ import { chat } from './providers/chat.js';
 import { gemini } from './providers/gemini.js';
 import { messages } from './providers/messages.js';
 import { responses } from './providers/responses.js';
-import { numberOrUndefined, text } from './providers/shared.js';
+import { isTruncationStopReason, numberOrUndefined, text } from './providers/shared.js';
 import { lookupPricingForCandidates } from './pricing.js';
 import { redactText } from './storage/redact.js';
 
@@ -405,7 +405,7 @@ function effortChoices(entry) {
   return legacy || entry.allowEffort === true ? undefined : [];
 }
 
-function settingsFor(settings, { entry, adapter }, isRoute, requestedMode) {
+function settingsFor(settings, { entry, adapter, model: bindingModel }, isRoute, requestedMode) {
   const requestedEffort = text(text(settings.effort)?.trim());
   const modeMapping = requestedMode === undefined ? undefined : entry.modeMap[requestedMode];
   const nativeMode = typeof modeMapping === 'object' ? modeMapping : undefined;
@@ -425,9 +425,10 @@ function settingsFor(settings, { entry, adapter }, isRoute, requestedMode) {
   const format = settings.responseFormat ?? (settings.json ? 'json_object' : undefined);
   const explicitMaxTokens = numberOrUndefined(settings.maxTokens) !== undefined;
   const rawMaxTokens = entry.allowMaxTokens === false ? undefined : numberOrUndefined(settings.maxTokens ?? entry.maxTokens);
+  const targetModel = typeof modeMapping === 'string' ? modeMapping : bindingModel ?? entry.upstreamModel ?? entry.id;
   const maxTokens = (rawMaxTokens !== undefined || (adapter.needsMaxTokens && entry.allowMaxTokens !== false))
     && typeof adapter.resolveMaxTokens === 'function'
-    ? adapter.resolveMaxTokens(rawMaxTokens, effort, explicitMaxTokens)
+    ? adapter.resolveMaxTokens(rawMaxTokens, effort, explicitMaxTokens, targetModel)
     : rawMaxTokens;
   return {
     requestedEffort,
@@ -630,6 +631,8 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
     const cost = price(tokens, tariff, usage.costUsd);
     return { ...tokens, ...cost, partialUsage: [tokens.inputTokens, tokens.outputTokens, cost.costUsd].includes(null),
       ttftMs, latencyMs: elapsed(startedAt), ...provenance, responseModel, modelSource,
+      ...(stopReason && { stopReason }),
+      ...(isTruncationStopReason(stopReason) && { truncated: true }),
       ...(provenance.requestedServiceTier && { responseServiceTier }),
       ...(provenance.requestedSpeed && { responseSpeed }) };
   };
@@ -695,7 +698,7 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
       await summary.add('', true);
       if (question) return { question, metrics: metrics() };
       if (!output) {
-        if (stopReason === 'max_tokens') {
+        if (isTruncationStopReason(stopReason)) {
           throw new GatewayError('MAX_TOKENS_EXHAUSTED',
             seenThinking
               ? 'Model exhausted max_tokens during thinking before emitting text'
@@ -963,6 +966,9 @@ function aggregateMetrics(attempts) {
 function routeMetrics(models, failedStep, stopped, history) {
   const attempts = history?.length ? history : [...models, ...(failedStep ? [failedStep] : stopped ? [unknownMetrics] : [])];
   const totals = { models, ...aggregateMetrics(attempts) };
+  const finalStep = models.at(-1);
+  if (finalStep?.stopReason) totals.stopReason = finalStep.stopReason;
+  if (finalStep?.truncated || models.some(step => step.truncated)) totals.truncated = true;
   if (history) totals.attempts = history;
   if (failedStep) totals.failedStep = failedStep;
   return totals;
@@ -1305,7 +1311,12 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
       }
       const totals = routeMetrics(completed, undefined, false, history);
       await emit({ type: 'usage.recorded', ...totals });
-      return { output, metrics: totals };
+      return {
+        output,
+        metrics: totals,
+        ...(totals.stopReason ? { stopReason: totals.stopReason } : {}),
+        ...(totals.truncated ? { truncated: true } : {}),
+      };
     },
   };
 }

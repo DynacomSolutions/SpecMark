@@ -1,7 +1,8 @@
 import { creativeBriefs } from '../scenarios/creative-briefs.js';
 import {
-  checkSummary, compactElapsed, costText, duration, firstPassClean, formatNumber, isActive, modeLabel, money,
-  rankedLanes, ratingLabels, resourceRows, runTotals, sumIfKnown, timeline, wallMs,
+  checkSummary, compactElapsed, costText, duration, firstPassClean, formatNumber, isActive, isLaneTruncated,
+  laneStopReason, modeLabel, money, rankedLanes, ratingLabels, resourceRows, runTotals, sumIfKnown, timeline,
+  truncationNotice, wallMs,
 } from './runs.js';
 import { providerLogo } from './logos.js';
 import { questionContext, timingText, waitingForLane } from './questions.js';
@@ -57,12 +58,22 @@ function modelName(model) {
 const states = {
   completed: ['event', 'Complete'], cancelled: ['stop', 'Cancelled'], partial: ['error', 'Partial'],
   running: ['activity', 'Running'], queued: ['clock', 'Queued'], failed: ['error', 'Failed'],
-  waiting: ['message', 'Waiting for you'],
+  waiting: ['message', 'Waiting for you'], truncated: ['error', 'Truncated (max_tokens)'],
 };
 
-export function stateLabel(status) {
-  const [symbol, label] = states[status] ?? ['clock', 'Ready'];
-  return element('span', 'state', icon(symbol), label);
+export function stateLabel(status, overrideLabel) {
+  const [symbol, defaultLabel] = states[status] ?? ['clock', 'Ready'];
+  return element('span', 'state', icon(symbol), overrideLabel ?? defaultLabel);
+}
+
+function truncationBanner(lane) {
+  const notice = truncationNotice(lane);
+  if (!notice) return null;
+  const banner = element('div', 'lane-truncation-banner',
+    element('strong', 'lane-truncation-title', icon('error'), element('span', '', notice.label)),
+    element('p', 'lane-truncation-detail', notice.detail));
+  banner.setAttribute('role', 'alert');
+  return banner;
 }
 
 function disclosure(symbol, title, trailing) {
@@ -339,13 +350,17 @@ export function buildLane(run, lane, model, announce, editor, answer, busy, opti
   const { expandedCodeBlocks, onToggleCodeExpand, now = Date.now() } = options;
   const heading = element('h3', '', modelName(model));
   const article = element('article', 'lane');
-  const status = waitingForLane(run, lane) ? 'waiting' : lane.status;
+  const truncated = isLaneTruncated(lane);
+  const notice = truncated ? truncationNotice(lane) : null;
+  const status = waitingForLane(run, lane) ? 'waiting' : (lane.status === 'completed' && truncated ? 'truncated' : lane.status);
   article.dataset.lane = lane.modelId;
   article.dataset.status = status ?? '';
+  if (truncated) article.dataset.truncated = 'true';
   article.setAttribute('aria-label', model.label ?? model.id);
-  article.append(element('header', 'lane-header', heading, stateLabel(status)));
+  article.append(element('header', 'lane-header', heading, stateLabel(status, status === 'truncated' ? notice?.label : undefined)));
   const activity = timeline(run, lane);
-  const body = element('div', 'transcript', buildActivity(activity, run, lane, editor, answer, busy, {
+  const banner = truncated ? truncationBanner(lane) : null;
+  const body = element('div', 'transcript', ...(banner ? [banner] : []), buildActivity(activity, run, lane, editor, answer, busy, {
     announce, expandedCodeBlocks, onToggleCodeExpand, now,
   }));
   if (run.id) {
@@ -364,7 +379,7 @@ export function buildLane(run, lane, model, announce, editor, answer, busy, opti
       onToggleExpand: onToggleCodeExpand,
       onCopy: announce,
     });
-    const title = completed ? 'Final response' : 'Partial response';
+    const title = truncated ? 'Truncated response' : (completed ? 'Final response' : 'Partial response');
     const message = element('div', 'chat-message chat-message-final',
       element('h4', 'response-heading', icon('message'), element('span', '', title),
         copyResponse(lane.output, response, announce)),
@@ -434,6 +449,7 @@ function laneDetails(run, lane) {
   details.append(element('p', 'subtle', [
     ...settingsLabels(run, metrics),
     metrics.responseModel && `Response model ${metrics.responseModel}`,
+    laneStopReason(lane) && `Stop reason: ${laneStopReason(lane)}`,
     metrics.costBasis ? `Cost basis: ${metrics.costBasis.replaceAll('_', ' ')}` : 'Cost basis: unknown',
     (metrics.failureKind ?? failedStep?.failureKind) && `Failure ${metrics.failureKind ?? failedStep.failureKind}`,
     ...retryability(metrics.retryable ?? failedStep?.retryable),
@@ -862,8 +878,11 @@ function benchmark(run, modelFor, review, saveReview, state, callbacks = {}) {
       source.dataset.entry = 'product-source';
       reviewControl(source.querySelector('summary'), 'product-source');
     }
+    const banner = truncationBanner(lane);
     product.replaceChildren(element('h3', '', 'Final product'),
-      element('p', 'product-model', modelName(model)), response);
+      element('p', 'product-model', modelName(model)),
+      ...(banner ? [banner] : []),
+      response);
     evidence.replaceChildren(laneDetails(run, lane));
     for (const details of evidence.querySelectorAll('details')) {
       reviewControl(details.querySelector('summary'), details.dataset.entry);
@@ -888,7 +907,9 @@ function benchmark(run, modelFor, review, saveReview, state, callbacks = {}) {
 
   for (const lane of rows) {
     const model = modelFor(lane.modelId);
-    const pick = reviewControl(element('button', 'benchmark-model', modelName(model)), `model:${lane.modelId}`);
+    const notice = truncationNotice(lane);
+    const pick = reviewControl(element('button', 'benchmark-model', modelName(model),
+      notice && element('span', 'truncation-badge', notice.label)), `model:${lane.modelId}`);
     pick.dataset.modelId = lane.modelId;
     pick.type = 'button';
     const modelCell = element('th', '', pick);

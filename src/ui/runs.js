@@ -15,6 +15,60 @@ export const laneScore = lane => lane.reviewedScore ?? lane.evaluation?.score ??
 export const formatNumber = value => Number.isFinite(value)
   ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—';
 
+const TRUNCATION_STOP_REASONS = new Set([
+  'max_tokens',
+  'max_output_tokens',
+  'incomplete',
+  'length',
+  'MAX_TOKENS',
+]);
+
+export function laneStopReason(lane) {
+  return lane?.stopReason
+    ?? lane?.metrics?.stopReason
+    ?? lane?.metrics?.models?.at(-1)?.stopReason
+    ?? null;
+}
+
+export function isLaneTruncated(lane) {
+  if (lane?.truncated === true || lane?.metrics?.truncated === true) return true;
+  const reason = laneStopReason(lane);
+  return typeof reason === 'string' && TRUNCATION_STOP_REASONS.has(reason);
+}
+
+export function isUnclosedDeliverable(output) {
+  if (typeof output !== 'string' || !output.trim()) return false;
+  const hasHtmlStart = /<!doctype\s+html|<html(?:\s|>)/i.test(output);
+  const hasHtmlEnd = /<\/html\s*>/i.test(output);
+  if (hasHtmlStart && !hasHtmlEnd) return true;
+  const hasSvgStart = /<svg(?:\s|>)/i.test(output);
+  const hasSvgEnd = /<\/svg\s*>/i.test(output);
+  if (hasSvgStart && !hasSvgEnd) return true;
+  const fences = output.match(/^ {0,3}(?:`{3,}|~{3,})/gm);
+  return Boolean(fences && fences.length % 2 === 1);
+}
+
+export function truncationNotice(lane) {
+  if (!isLaneTruncated(lane)) return null;
+  const reason = laneStopReason(lane) ?? 'max_tokens';
+  const label = `Truncated (${reason})`;
+  const outputTokens = metricNumber(lane?.metrics, 'outputTokens');
+  const maxTokens = metricNumber(lane?.metrics?.effectiveSettings, 'maxTokens')
+    ?? metricNumber(lane?.metrics?.models?.at(-1)?.effectiveSettings, 'maxTokens');
+  const unclosed = isUnclosedDeliverable(lane?.output);
+  const tokenPart = outputTokens !== null && maxTokens !== null
+    ? `Output stopped after ${formatNumber(outputTokens)} of ${formatNumber(maxTokens)} output tokens.`
+    : outputTokens !== null
+      ? `Output stopped after ${formatNumber(outputTokens)} output tokens.`
+      : maxTokens !== null
+        ? `Output stopped at the ${formatNumber(maxTokens)} output token limit.`
+        : 'Output stopped at the model output token limit.';
+  const detail = unclosed
+    ? `${tokenPart} The HTML or SVG deliverable was cut off before its closing tag or code fence.`
+    : `${tokenPart} The response may be incomplete.`;
+  return { label, detail, reason, outputTokens, maxTokens, unclosedDeliverable: unclosed };
+}
+
 export function duration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '—';
   if (ms < 1000) return `${formatNumber(ms)} ms`;

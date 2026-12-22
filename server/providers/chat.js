@@ -1,7 +1,9 @@
-import { normalUsage } from './shared.js';
+import { normalUsage, text } from './shared.js';
 
 function read(body, streaming) {
-  const message = streaming ? body.choices?.[0]?.delta : body.choices?.[0]?.message;
+  const choice = body.choices?.[0];
+  const message = streaming ? choice?.delta : choice?.message;
+  const finishReason = text(choice?.finish_reason);
   const usage = body.usage;
   return {
     responseModel: body.response_model ?? body.model,
@@ -15,6 +17,7 @@ function read(body, streaming) {
       cacheWriteTokens: usage?.prompt_tokens_details?.cache_write_tokens ?? usage?.input_tokens_details?.cache_write_tokens,
       reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? usage?.output_tokens_details?.reasoning_tokens,
     }),
+    ...(finishReason && { stopReason: finishReason }),
     error: Boolean(body.error),
   };
 }

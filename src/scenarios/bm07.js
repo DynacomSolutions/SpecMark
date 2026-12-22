@@ -1,4 +1,4 @@
-import { cloneScenario, jsonBlock } from './common.js';
+import { cloneScenario, jsonBlock, withMandatoryQaPass } from './common.js';
 import { check, scoreStructured } from './plan-validation.js';
 
 const capture = {
@@ -29,7 +29,7 @@ const replay = {
 };
 
 function buildPrompt({ capture, sha256, limits }) {
-  return `A synthetic audit pipeline deduplicates events, aggregates counts, writes a summary and cleans scratch files. The collector saved this pre-recorded cgroup v2 trace and accompanying network, latency and scratch observations.
+  return withMandatoryQaPass(`A synthetic audit pipeline deduplicates events, aggregates counts, writes a summary and cleans scratch files. The collector saved this pre-recorded cgroup v2 trace and accompanying network, latency and scratch observations.
 
 Trace JSON:
 ${JSON.stringify(capture)}
@@ -46,7 +46,7 @@ Return one JSON object with the following fields and no additional claims.
 - io_write_bytes: end minus start. write_amplification: IO write delta divided by logical output bytes. io_within_budget: boolean.
 - cpu_psi_some_usec, memory_psi_some_usec, io_psi_some_usec, network_rx_bytes and network_tx_bytes: end minus start for each.
 - latency_p95_ms: nearest-rank P95 of step latencies, using ascending order and rank ceil(0.95 × sample count). latency_within_slo: boolean.
-- scratch_residual_bytes: bytes remaining after cleanup. scratch_clean: whether zero bytes remain.`;
+- scratch_residual_bytes: bytes remaining after cleanup. scratch_clean: whether zero bytes remain.`);
 }
 
 export const scenario = {
