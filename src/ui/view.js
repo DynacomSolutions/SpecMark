@@ -1,3 +1,4 @@
+import { creativeBriefs } from '../scenarios/creative-briefs.js';
 import {
   checkSummary, costText, duration, firstPassClean, formatNumber, isActive, modeLabel, money,
   rankedLanes, ratingLabels, resourceRows, runTotals, sumIfKnown, timeline, wallMs,
@@ -518,6 +519,24 @@ function compactCost(metrics) {
   return formatNumber(null);
 }
 
+function scoreColumn(score) {
+  return Number.isFinite(score) ? `${formatNumber(score)}/100` : '—';
+}
+
+function summaryLink(label, panel) {
+  const link = reviewControl(element('a', '', label), `jump:${panel.id}`);
+  link.href = `#${panel.id}`;
+  panel.tabIndex = -1;
+  panel.setAttribute('aria-label', label);
+  reviewControl(panel, panel.id);
+  link.addEventListener('click', event => {
+    event.preventDefault();
+    panel.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: 'start' });
+  });
+  return link;
+}
+
 function benchmark(run, modelFor, review, saveReview, state) {
   const rows = rankedLanes(run);
   if (!rows.some(lane => lane.modelId === state.selectedId)) {
@@ -540,14 +559,24 @@ function benchmark(run, modelFor, review, saveReview, state) {
   summary.open = state.open;
   reviewControl(summary.querySelector('summary'), 'summary');
   const product = element('section', 'final-product-panel');
+  product.id = 'summary-product';
   const assessor = element('section', 'review-panel');
+  assessor.id = 'summary-score';
+  const scoreLink = summaryLink('Your score', assessor);
   const evidence = element('div', 'selected-evidence');
   const liveStatus = element('span', 'sr-only');
   liveStatus.setAttribute('role', 'status');
   const table = element('table', 'benchmark-table');
   table.setAttribute('aria-label', run.example ? 'Simulated benchmark scores' : 'Benchmark scores');
+  const note = run.example && element('p', 'subtle benchmark-note', creativeBriefs.some(brief => brief.id === run.scenario?.id)
+    ? 'Auto scores measure simulated fixtures. The concepts, usage and prices are illustrative.'
+    : 'Simulated usage and rates.');
+  if (note) {
+    note.id = 'benchmark-note';
+    table.setAttribute('aria-describedby', note.id);
+  }
   const head = element('tr', '');
-  for (const label of ['Model', 'Active / wall', 'Tokens', 'Cost', 'Auto /100', 'Reviewer /100']) {
+  for (const label of ['Model', 'Active / wall', 'Tokens', 'Cost', 'Auto', 'Your score']) {
     const column = element('th', '', label);
     column.scope = 'col';
     head.append(column);
@@ -583,6 +612,7 @@ function benchmark(run, modelFor, review, saveReview, state) {
       assessor.replaceChildren();
     }
     assessor.hidden = !assessor.childElementCount;
+    scoreLink.hidden = assessor.hidden;
     const { expanded } = modelDraft(state, lane.modelId);
     for (const panel of [product, evidence, assessor]) restoreDisclosures(panel, expanded);
     for (const button of tbody.querySelectorAll('button[data-model-id]')) {
@@ -600,8 +630,8 @@ function benchmark(run, modelFor, review, saveReview, state) {
     pick.type = 'button';
     const modelCell = element('th', '', pick);
     modelCell.scope = 'row';
-    const auto = element('td', 'score auto-score', formatNumber(lane.evaluation?.score));
-    const reviewer = element('td', 'score reviewer-score', formatNumber(lane.reviewedScore));
+    const auto = element('td', 'score auto-score', scoreColumn(lane.evaluation?.score));
+    const reviewer = element('td', 'score reviewer-score', scoreColumn(lane.reviewedScore));
     const row = element('tr', '', modelCell,
       element('td', '', activeTime(lane)),
       element('td', '', formatNumber(sumIfKnown([metrics.inputTokens, metrics.outputTokens]))),
@@ -625,12 +655,14 @@ function benchmark(run, modelFor, review, saveReview, state) {
   const comparison = element('section', 'benchmark-comparison',
     element('div', 'benchmark-heading', element('h3', '', 'Benchmark')),
     rows.length ? scroller : element('p', 'subtle', 'No model results.'),
-    run.example && element('p', 'subtle benchmark-note', run.scenario?.reviewCriteria?.length
-      ? 'Auto scores use sample product data. The displayed concepts, usage and prices are illustrative.'
-      : 'Simulated usage and rates.'),
-    evidence, totals, run.resources && resourcePanel(run.resources),
+    note, evidence, totals, run.resources && resourcePanel(run.resources),
     blind && element('div', 'answer-review', blind));
-  const content = element('div', 'review-workspace', comparison, product, assessor, liveStatus);
+  comparison.id = 'summary-benchmark';
+  const navigation = element('nav', 'summary-nav',
+    summaryLink('Benchmark', comparison), summaryLink('Final product', product), scoreLink);
+  navigation.setAttribute('aria-label', 'Summary sections');
+  navigation.hidden = !rows.length;
+  const content = element('div', 'review-workspace', navigation, comparison, product, assessor, liveStatus);
   if (!rows.length) product.hidden = assessor.hidden = true;
   summary.append(content);
   return summary;

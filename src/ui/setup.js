@@ -169,7 +169,7 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary }, c
         effort.disabled = locked || !checked;
       }
       advanced.disabled = locked || !checked;
-      const state = reasoning?.status ? `${reasoning.status} · unconfirmed` : '';
+      const state = reasoning?.status ?? '';
       if (status.textContent !== state) status.textContent = state;
       status.hidden = !state;
       row.classList.toggle('reasoning-mismatch', comparison.mixed && Boolean(reasoning?.level));

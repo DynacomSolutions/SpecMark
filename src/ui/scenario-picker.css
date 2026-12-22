@@ -3,12 +3,12 @@
 .scenario-feature { margin: .65rem 0 .9rem; }
 .browse-scenarios { padding: .2rem 0; border: 0; background: transparent; color: var(--accent); font-size: .78rem; }
 .scenario-feature-button {
-  display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); align-items: stretch; gap: .9rem;
+  display: grid; grid-template-columns: minmax(8rem, 30%) minmax(0, 1fr); align-items: stretch; gap: .9rem;
   width: 100%; padding: 0; overflow: hidden; text-align: start; border: 1px solid var(--line-strong); border-radius: .7rem; background: var(--surface);
 }
 .scenario-feature-button:hover:enabled { background: var(--raised); }
 .scenario-art { display: block; flex: none; min-width: 0; min-height: 0; }
-.scenario-feature-button > .scenario-art { min-height: 7rem; }
+.scenario-feature-button > .scenario-art { min-height: 0; aspect-ratio: 3 / 2; align-self: center; }
 .scenario-art-image { background-image: url('/src/ui/kestrel-r1.webp'); background-size: 200% 300%; background-repeat: no-repeat; }
 .scenario-art-image.scenario-art-left-top { background-position: left top; }
 .scenario-art-image.scenario-art-right-top { background-position: right top; }
@@ -25,14 +25,14 @@
 .scenario-art-clock::after { content: '◷'; }
 .scenario-art-chart::after { content: '▥'; }
 .scenario-art-shield::after { content: '⬢'; }
-.scenario-card-copy { display: grid; align-content: center; gap: .22rem; min-width: 0; padding: .8rem .8rem .8rem 0; }
+.scenario-card-copy { display: grid; align-content: center; gap: .18rem; min-width: 0; padding: .65rem .8rem .65rem 0; }
 .scenario-card-copy small { color: var(--accent); font-size: .72rem; letter-spacing: .02em; }
 .scenario-card-copy strong { color: var(--text); font-size: .95rem; font-weight: 650; }
 .scenario-card-copy span { color: var(--muted); font-size: .8rem; line-height: 1.4; }
 .scenario-step-heading { display: flex; align-items: center; gap: .6rem; margin: .25rem 0 .45rem; }
 .scenario-step-heading h4 { font-size: .875rem; }
 .scenario-step-heading button { margin-left: auto; padding: .2rem .4rem; font-size: .78rem; }
-.scenario-parts { display: grid; gap: .12rem; }
+.scenario-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .08rem .8rem; }
 .scenario-part { display: flex; align-items: center; gap: .6rem; min-width: 0; padding: .38rem .45rem; border-radius: .45rem; cursor: pointer; color: var(--muted); font-size: .84rem; }
 .scenario-part:hover { background: var(--surface); color: var(--text); }
 .scenario-part input { flex: none; width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent-fill); }
@@ -56,6 +56,9 @@
 .scenario-choices .scenario-card-copy { padding-block: .65rem; }
 .scenario-library-empty { padding: 1rem; color: var(--subtle); }
 @media (max-width: 52rem) {
-  .scenario-feature-button { grid-template-columns: 5.5rem minmax(0, 1fr); }
-  .scenario-feature-button > .scenario-art { min-height: 5.7rem; }
+  .scenario-feature-button { grid-template-columns: minmax(6rem, 34%) minmax(0, 1fr); }
+}
+@media (max-width: 37rem) {
+  .scenario-parts { grid-template-columns: minmax(0, 1fr); }
+  .scenario-feature-button > .scenario-art { aspect-ratio: 3 / 2; }
 }
