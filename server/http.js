@@ -3,6 +3,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { extractProductArtifacts } from '../src/scenarios/product-parser.js';
 import { RequestError } from './runner.js';
 import { createTailscaleAuthenticator } from './tailscale.js';
 
@@ -14,6 +15,8 @@ const entries = [
 const files = new Set([...entries, '/docs/benchmark-plan.md', '/docs/benchmark-catalog.md', '/docs/api.md']);
 const clientModule = /^\/src\/(?:ui|scenarios)\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.js$/;
 const runPage = /^\/runs\/[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}$/;
+const artifactRoute = /^\/runs\/([\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12})\/artifacts\/([^/]+)$/;
+const artifactCsp = "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline' blob: https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; connect-src data: blob: https:; worker-src blob:; media-src data: blob: https:; object-src 'none'; base-uri 'none'";
 const mime = {
   html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', md: 'text/plain',
   webmanifest: 'application/manifest+json', png: 'image/png', webp: 'image/webp',
@@ -248,6 +251,35 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
         throw new RequestError(405, 'Method not allowed.');
       }
     } else if (read) {
+      const artifactMatch = artifactRoute.exec(path);
+      if (artifactMatch) {
+        if (authenticate && !authenticate.readSession(req)) {
+          try {
+            await authenticate(req);
+          } catch {
+            throw new RequestError(401, 'Sign in with Tailscale to continue.');
+          }
+        }
+        const runId = artifactMatch[1];
+        let modelId;
+        try {
+          modelId = decodeURIComponent(artifactMatch[2]);
+        } catch {
+          throw new RequestError(400, 'Invalid model identifier.');
+        }
+        const run = await runner.get(runId);
+        const lane = run?.lanes?.find(item => item.modelId === modelId);
+        if (!lane?.output?.trim()) throw new RequestError(404, 'Artifact not found.');
+        const { html, svg } = extractProductArtifacts(lane.output);
+        if (!html && !svg) throw new RequestError(404, 'Artifact not found.');
+        const body = (html ?? svg).toWellFormed();
+        const type = html ? 'text/html' : 'image/svg+xml';
+        return send(200, body, type, {
+          'Content-Security-Policy': artifactCsp,
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
+        });
+      }
       const assetPath = path === '/runs/example' || runPage.test(path) ? '/' : path;
       const file = warmed.get(assetPath) ?? await asset(assetPath);
       if (file) return send(200, file.body, file.type);

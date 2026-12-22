@@ -426,3 +426,31 @@ test('the optional archive receives a finished run and drains before shutdown', 
     .map(name => queued.id + '/' + name));
   assert.equal(JSON.parse(objects[1].body).status, 'completed');
 });
+
+test('artifact route serves extracted HTML with sandboxed CSP and returns 404 when missing', async t => {
+  const html = '<!doctype html><html><body>Playable scene</body></html>';
+  const api = await fixture(t, {
+    async run({ onEvent }) {
+      const output = '```html\n' + html + '\n```';
+      await onEvent({ type: 'output.delta', text: output });
+      return { output, usage: { inputTokens: 10, outputTokens: 20, costUsd: 0.01 } };
+    },
+  });
+  const queued = await api.start();
+  const completed = await api.finish(queued.id);
+  const modelId = completed.lanes[0].modelId;
+
+  const found = await api.get('/runs/' + queued.id + '/artifacts/' + encodeURIComponent(modelId));
+  assert.equal(found.status, 200);
+  assert.equal(found.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(found.headers.get('content-security-policy'), /sandbox allow-scripts allow-downloads/);
+  assert.equal(found.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(found.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(await found.text(), html + '\n');
+
+  const missingLane = await api.get('/runs/' + queued.id + '/artifacts/does-not-exist');
+  assert.equal(missingLane.status, 404);
+
+  const missingRun = await api.get('/runs/00000000-0000-4000-8000-000000000000/artifacts/' + encodeURIComponent(modelId));
+  assert.equal(missingRun.status, 404);
+});

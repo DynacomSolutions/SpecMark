@@ -863,7 +863,25 @@ dialog textarea { resize: vertical; }
   border-radius: var(--panel-radius);
   background: #06080d;
 }
-.product-download { margin-top: .5rem; border-color: var(--line-strong); }
+.product-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin-top: .5rem;
+}
+.product-open-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: .45rem .75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--control-radius);
+  color: var(--ink);
+  font-size: .875rem;
+  text-decoration: none;
+}
+.product-open-tab:hover { border-color: var(--accent); color: var(--accent); }
+.product-download { border-color: var(--line-strong); }
 .product-source > summary::before { content: '▸'; }
 .product-source[open] > summary::before { content: '▾'; }
 
