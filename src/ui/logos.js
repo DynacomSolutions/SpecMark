@@ -61,13 +61,6 @@ function xaiLogo() {
   ]);
 }
 
-function kimiLogo() {
-  return monochromeLogo('Kimi', [
-    'M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z',
-    'M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z',
-  ]);
-}
-
 function zaiLogo() {
   return monochromeLogo('Z.ai', [
     'M12.105 2L9.927 4.953H.653L2.83 2h9.276zM23.254 19.048L21.078 22h-9.242l2.174-2.952h9.244zM24 2L9.264 22H0L14.736 2H24z',
@@ -117,7 +110,6 @@ const geminiModel = /^(?:(?:google[/:])?gemini(?=$|[-_.\s])|helium$|neon$)/i;
 const openAiModel = /^(?:openai$|(?:openai[/:])?(?:gpt(?=\d)|(?:codex|chatgpt|gpt)(?=$|[-_.\s]))|astra$)/i;
 const grokModel = /^(?:x\.?ai[/:])?grok(?=$|[-_.\s])/i;
 const xaiModel = /^x\.?ai$/i;
-const kimiModel = /^(?:(?:moonshot(?:ai)?|kimi)[/:])?kimi(?=$|[-_.\s])/i;
 const zaiModel = /^(?:(?:z\.?ai|zhipu)[/:])?(?:glm[-_.]\d|z\.?ai(?=$|[-_.\s]))/i;
 const opencodeModel = /^opencode(?=$|[-_./:\s])/i;
 const bedrockModel = /^(?:(?:amazon|aws)[ /:])?bedrock(?=$|[-_./:\s])/i;
@@ -130,7 +122,6 @@ export function providerLogo(model) {
   if (provider === 'google gemini' || provider === 'gemini') return geminiLogo();
   if (provider === 'xai' || provider === 'x.ai') return xaiLogo();
   if (provider === 'grok') return grokLogo();
-  if (['kimi', 'moonshot', 'moonshot ai', 'moonshotai'].includes(provider)) return kimiLogo();
   if (provider === 'z.ai' || provider === 'zai' || provider === 'zhipu') return zaiLogo();
   if (provider === 'opencode') return opencodeLogo();
   if (provider === 'bedrock' || provider === 'amazon bedrock' || provider === 'aws bedrock') return bedrockLogo();
@@ -146,7 +137,6 @@ export function providerLogo(model) {
     if (provider && provider !== 'gateway') continue;
     if (grokModel.test(text)) return grokLogo();
     if (xaiModel.test(text)) return xaiLogo();
-    if (kimiModel.test(text)) return kimiLogo();
     if (zaiModel.test(text)) return zaiLogo();
     if (opencodeModel.test(text)) return opencodeLogo();
     if (bedrockModel.test(text)) return bedrockLogo();

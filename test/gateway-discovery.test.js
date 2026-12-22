@@ -15,7 +15,6 @@ const baseEnv = {
   SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
   SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
   SPECMARK_GATEWAY_KEY_GROK: 'grok-key',
-  SPECMARK_GATEWAY_KEY_KIMI: 'kimi-key',
   SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
   SPECMARK_GATEWAY_KEY_OPENCODE: 'opencode-key',
   SPECMARK_GATEWAY_KEY_SUBQ: 'subq-key',
@@ -45,7 +44,6 @@ test('discovers models across all SPECMARK_GATEWAY_KEY_* providers using exact A
       ],
     },
     '/gateway/specmark-grok/xai/v1/models': { data: [{ id: 'grok-4-reasoning' }] },
-    '/gateway/specmark-kimi/v1/models': { data: [{ id: 'kimi-k2-thinking' }] },
     '/gateway/specmark-zai/v1/models': { data: [{ id: 'glm-4.7' }] },
     '/gateway/specmark-opencode/v1/models': { data: [{ id: 'opencode-reasoner' }] },
     '/gateway/specmark-subq/v1/models': { data: [{ id: 'subq-alpha' }] },
@@ -84,7 +82,6 @@ test('discovers models across all SPECMARK_GATEWAY_KEY_* providers using exact A
   assert.equal(byId.get('gemini-4-neon').label, 'Gemini 4 Neon');
   assert.equal(byId.get('gemini-4-neon').provider, 'Google');
   assert.deepEqual(byId.get('grok-4-reasoning').efforts, ['low', 'medium', 'high']);
-  assert.deepEqual(byId.get('kimi-k2-thinking').efforts, ['low', 'medium', 'high']);
   assert.deepEqual(byId.get('glm-4.7').efforts, ['low', 'medium', 'high']);
   assert.deepEqual(byId.get('deepseek-r1-local').efforts, ['low', 'medium', 'high']);
   assert.deepEqual(byId.get('bedrock-claude-sonnet').efforts, ['low', 'medium', 'high', 'max']);
@@ -276,13 +273,12 @@ test('discovers Codex slug models with supported_reasoning_levels, skips hidden 
   assert.deepEqual(fallbackGateway.models[0].efforts, ['medium', 'high']);
 });
 
-test('discovers OpenCode, Kimi, Grok, Z.ai, and GrokBuild models across /v1/models fallback paths and items[] payloads', async () => {
+test('discovers OpenCode, Grok, Z.ai, and GrokBuild models across /v1/models fallback paths and items[] payloads', async () => {
   const seen = [];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
     SPECMARK_GATEWAY_KEY_OPENCODE: 'opencode-key',
-    SPECMARK_GATEWAY_KEY_KIMI: 'kimi-key',
     SPECMARK_GATEWAY_KEY_GROK: 'grok-key',
     SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
     SPECMARK_GATEWAY_KEY_GROKBUILD: 'grokbuild-key',
@@ -294,9 +290,6 @@ test('discovers OpenCode, Kimi, Grok, Z.ai, and GrokBuild models across /v1/mode
     if (pathname === '/gateway/specmark-opencode/v1/models') return new Response('not found', { status: 404 });
     if (pathname === '/gateway/specmark-opencode/models') {
       return Response.json({ data: [{ id: 'opencode-go-1', display_name: 'OpenCode Go 1', efforts: ['low', 'high'] }] });
-    }
-    if (pathname === '/gateway/specmark-kimi/v1/models') {
-      return Response.json({ data: [{ id: 'kimi-for-coding', display_name: 'Kimi for Coding' }] });
     }
     if (pathname === '/gateway/specmark-grok/xai/v1/models') return new Response('not found', { status: 404 });
     if (pathname === '/gateway/specmark-grok/xai/models') {
@@ -316,8 +309,6 @@ test('discovers OpenCode, Kimi, Grok, Z.ai, and GrokBuild models across /v1/mode
   const byId = new Map(gateway.models.map(model => [model.id, model]));
   assert.equal(byId.get('opencode-go-1').label, 'OpenCode Go 1');
   assert.deepEqual(byId.get('opencode-go-1').efforts, ['low', 'high']);
-  assert.equal(byId.get('kimi-for-coding').label, 'Kimi for Coding');
-  assert.deepEqual(byId.get('kimi-for-coding').efforts, ['low', 'medium', 'high']);
   assert.equal(byId.get('grok-4.1-fast').label, 'Grok 4.1 Fast');
   assert.deepEqual(byId.get('grok-4.1-fast').efforts, ['low', 'medium', 'high']);
   assert.equal(byId.get('glm-5-turbo').label, 'GLM-5 Turbo');

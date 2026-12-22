@@ -9,7 +9,6 @@ SpecMark uses the following SVG artwork from `@lobehub/icons-static-svg@1.107.0`
 - Google Gemini in `package/icons/gemini-color.svg`.
 - Grok in `package/icons/grok.svg`.
 - xAI in `package/icons/xai.svg`.
-- Kimi in `package/icons/kimi.svg`.
 - Z.ai in `package/icons/zai.svg`.
 - OpenCode in `package/icons/opencode.svg`.
 - Amazon Bedrock in `package/icons/bedrock.svg`.

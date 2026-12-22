@@ -75,7 +75,6 @@ const providerSpecs = new Map([
   ['gemini', { label: 'Google', protocol: 'agy-cli', directHttpProtocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
   ['grok', { label: 'xAI', protocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
   ['grokbuild', { label: 'Grok', protocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
-  ['kimi', { label: 'Kimi', protocol: 'chat-completions', route: '/gateway/specmark-kimi/v1', modelsPath: '/gateway/specmark-kimi/v1/models', fallbackModelsPaths: ['/gateway/specmark-kimi/models'] }],
   ['zai', { label: 'Z.ai', protocol: 'chat-completions', route: '/gateway/specmark-zai/v1', modelsPath: '/gateway/specmark-zai/v1/models', fallbackModelsPaths: ['/gateway/specmark-zai/models'] }],
   ['opencode', { label: 'OpenCode', protocol: 'chat-completions', route: '/gateway/specmark-opencode/v1', modelsPath: '/gateway/specmark-opencode/v1/models', fallbackModelsPaths: ['/gateway/specmark-opencode/models'] }],
   ['subq', { label: 'SubQ', protocol: 'chat-completions', route: '/gateway/specmark-subq/v1', modelsPath: '/gateway/specmark-subq/v1/models', fallbackModelsPaths: ['/gateway/specmark-subq/models'] }],
@@ -403,9 +402,6 @@ function inferEfforts(slug, modelId, rawItem) {
   }
   if (slug === 'gemini' || /(?:^|[/:_-])(?:gemini|carbon|neon|helium)/i.test(lower)) {
     return ['minimal', 'low', 'medium', 'high'];
-  }
-  if (slug === 'kimi' || /(?:^|[/:_-])(?:kimi|moonshot)/i.test(lower)) {
-    return ['low', 'medium', 'high'];
   }
   if (slug === 'grok' || slug === 'grokbuild' || /(?:^|[/:_-])grok/i.test(lower)) {
     return ['low', 'medium', 'high'];
