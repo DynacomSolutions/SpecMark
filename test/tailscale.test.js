@@ -22,11 +22,21 @@ function call(port, path, options = {}) {
   });
 }
 
-async function whoisSocket(t, response) {
+async function localApiSocket(t, response, checkPrefs) {
   const dir = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'ts-'));
   const socket = join(dir, 'whois.sock');
   const server = createServer((req, res) => {
     assert.equal(req.headers.host, 'local-tailscaled.sock');
+    if (req.url === '/localapi/v0/check-prefs' && checkPrefs) {
+      assert.equal(req.method, 'HEAD');
+      assert.equal(req.headers.authorization, undefined);
+      assert.equal(req.headers.origin, undefined);
+      assert.equal(req.headers.referer, undefined);
+      assert.equal(req.headers['content-length'], undefined);
+      assert.equal(req.headers['transfer-encoding'], undefined);
+      checkPrefs(res);
+      return;
+    }
     assert.equal(req.method, 'GET');
     assert.match(req.url, /^\/localapi\/v0\/whois\?addr=/);
     res.setHeader('content-type', 'application/json');
@@ -60,8 +70,8 @@ const config = {
 const clientHeaders = { Host: 'bench.example', 'X-Forwarded-For': '100.64.0.5' };
 
 test('tailscale guard protects static and API routes and retains minimal probes', async t => {
-  const socket = await whoisSocket(t, user);
-  const app = await fixture(t, { ...config, SPECMARK_TAILSCALE_SOCKET: socket, SPECMARK_METRICS_PORT: '0' });
+  const socket = await localApiSocket(t, user);
+  const app = await fixture(t, { ...config, NODE_ENV: 'development', SPECMARK_TAILSCALE_SOCKET: socket, SPECMARK_METRICS_PORT: '0' });
   const { port } = await app.listen();
   assert.equal((await call(port, '/healthz')).status, 200);
   assert.equal((await call(port, '/readyz', { method: 'HEAD' })).status, 200);
@@ -75,8 +85,64 @@ test('tailscale guard protects static and API routes and retains minimal probes'
   }
 });
 
+const production = { ...config, NODE_ENV: 'production', SPECMARK_METRICS_PORT: '0' };
+
+test('production waits for the read-only LocalAPI check before binding either listener', async t => {
+  const probe = Promise.withResolvers();
+  let checks = 0;
+  let lookups = 0;
+  const socket = await localApiSocket(t, () => { lookups++; return user; }, res => {
+    checks++;
+    probe.resolve(res);
+  });
+  const app = await fixture(t, { ...production, SPECMARK_TAILSCALE_SOCKET: socket });
+  const listening = app.listen();
+  const response = await Promise.race([probe.promise, listening.then(() => assert.fail('App bound before the probe'))]);
+  assert.equal(app.server.address(), null);
+  assert.equal(app.metricsServer.address(), null);
+  assert.equal(lookups, 0);
+  response.writeHead(403, { 'Tailscale-Version': 'synthetic' }).end();
+
+  const { port } = await listening;
+  for (const path of ['/', '/api/config', '/']) {
+    assert.equal((await call(port, path, { headers: clientHeaders })).status, 200);
+  }
+  assert.equal(lookups, 3);
+  assert.equal(checks, 1);
+});
+
+test('production leaves both listeners closed when LocalAPI write permission is unverified', async t => {
+  for (const [name, status, headers] of [
+    ['write-capable', 405, { 'Tailscale-Version': 'synthetic' }],
+    ['forbidden before LocalAPI validation', 403, {}],
+    ['unexpected success', 200, { 'Tailscale-Version': 'synthetic' }],
+    ['redirect', 302, { Location: '/localapi/v0/prefs' }],
+    ['authentication required', 401, { 'Tailscale-Version': 'synthetic' }],
+    ['unsupported endpoint', 404, { 'Tailscale-Version': 'synthetic' }],
+    ['daemon error', 500, {}],
+    ['no response'],
+    ['missing socket'],
+  ]) {
+    await t.test(name, async t => {
+      let checks = 0;
+      const socket = await localApiSocket(t, () => assert.fail('Unexpected WhoIs request'), res => {
+        checks++;
+        if (status) res.writeHead(status, headers).end();
+      });
+      const missing = name === 'missing socket';
+      const app = await fixture(t, { ...production, SPECMARK_TAILSCALE_SOCKET: missing ? socket + '.missing' : socket });
+      app.server.on('listening', () => assert.fail('Application listener started'));
+      app.metricsServer.on('listening', () => assert.fail('Metrics listener started'));
+      await assert.rejects(app.listen(), /^Error: Could not verify read-only access to the Tailscale LocalAPI\.$/);
+      assert.equal(app.server.address(), null);
+      assert.equal(app.metricsServer.address(), null);
+      assert.equal(checks, missing ? 0 : 1);
+    });
+  }
+});
+
 test('app accepts canonical POST origins and rejects null or foreign origins', async t => {
-  const socket = await whoisSocket(t, user);
+  const socket = await localApiSocket(t, user);
   const app = await fixture(t, { ...config, SPECMARK_TAILSCALE_SOCKET: socket });
   const { port } = await app.listen();
   const post = Origin => call(port, '/api/config', {
@@ -93,7 +159,7 @@ test('app accepts canonical POST origins and rejects null or foreign origins', a
 
 test('tailscale guard checks only the final address added by the trusted gateway', async t => {
   const lookups = [];
-  const socket = await whoisSocket(t, req => {
+  const socket = await localApiSocket(t, req => {
     lookups.push(new URL(req.url, 'http://local-tailscaled.sock').searchParams.get('addr'));
     return user;
   });
@@ -122,7 +188,7 @@ test('tailscale guard checks only the final address added by the trusted gateway
 
 test('untagged infrastructure NAT addresses are denied before WhoIs', async t => {
   let lookups = 0;
-  const socket = await whoisSocket(t, () => { lookups++; return user; });
+  const socket = await localApiSocket(t, () => { lookups++; return user; });
   const app = await fixture(t, {
     ...config,
     SPECMARK_TAILSCALE_SOCKET: socket,
@@ -153,7 +219,7 @@ test('partial or malformed tailscale settings fail closed at startup', async () 
 
 test('WhoIs requires a matching untagged user, direct IP, and correct node DNS suffix', async t => {
   let identity = user;
-  const socket = await whoisSocket(t, () => identity);
+  const socket = await localApiSocket(t, () => identity);
   const app = await fixture(t, {
     ...config, SPECMARK_TAILSCALE_SOCKET: socket, SPECMARK_TAILSCALE_USERS: 'alice@example.com',
   });
