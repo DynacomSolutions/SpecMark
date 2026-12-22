@@ -103,9 +103,9 @@ test('routes Responses to Messages with separate app credentials and private rou
   assert.deepEqual(result.metrics.models.map(model => model.effectiveSettings.stream), [true, false]);
   assert.ok(result.metrics.latencyMs >= result.metrics.ttftMs && result.metrics.ttftMs >= 0);
   assert.deepEqual(events.filter(event => event.type === 'output.delta').map(event => event.text), ['Draft: café']);
-  assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['Public summary.']);
+  assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['Public summary.', 'raw Anthropic thought']);
   assert.deepEqual(events.filter(event => event.type === 'tool.called').map(event => [event.tool, event.toolCallId]), [['lookup', 'safe-call']]);
-  assert.doesNotMatch(JSON.stringify({ result, events, models: gateway.models }), /private|raw .*thought|example-key|sample-writer|sample-reviewer/);
+  assert.doesNotMatch(JSON.stringify({ result, events, models: gateway.models }), /private|raw thought|example-key|sample-writer|sample-reviewer/);
   assert.doesNotMatch(JSON.stringify(gateway.models), /imaginary/);
 });
 
@@ -146,7 +146,7 @@ test('uses an explicitly configured versioned Responses route for legacy gateway
   assert.deepEqual(calls, ['https://legacy.example/legacy/writer/v1/responses']);
 });
 
-test('combines split Messages usage and keeps thinking, tool arguments and split credentials private', async () => {
+test('combines split Messages usage, streams thinking as reasoning.summary, and keeps tool arguments and credentials private', async () => {
   const events = [];
   const gateway = createGateway(env([reviewer]), async (_url, { body }) => {
     const request = JSON.parse(body);
@@ -156,7 +156,7 @@ test('combines split Messages usage and keeps thinking, tool arguments and split
       frame({ type: 'message_start', message: { model: 'imaginary-reviewer-stream', usage: {
         input_tokens: 4, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 1,
       } } }),
-      frame({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'raw thought' } }),
+      frame({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'live thinking chunk' } }),
       frame({ type: 'content_block_start', content_block: { type: 'tool_use', id: 'call-1', name: 'lookup', input: { hidden: true } } }),
       frame({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: 'private tool arguments' } }),
       frame({ type: 'content_block_start', content_block: { type: 'text', text: 'Answer ' } }),
@@ -177,7 +177,8 @@ test('combines split Messages usage and keeps thinking, tool arguments and split
   assert.equal(result.metrics.models[0].responseModel, 'imaginary-reviewer-stream');
   assert.equal(result.metrics.models[0].modelSource, 'stream_start');
   assert.equal(events.find(event => event.type === 'tool.called').tool, 'lookup');
-  assert.doesNotMatch(JSON.stringify(events), /hidden|private tool|raw thought|reviewer-exam/);
+  assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['live thinking chunk']);
+  assert.doesNotMatch(JSON.stringify(events), /hidden|private tool|reviewer-exam/);
 });
 
 test('uses Gemini generateContent JSON and streams through the last usage frame', async () => {
@@ -205,9 +206,9 @@ test('uses Gemini generateContent JSON and streams through the last usage frame'
   ]);
   assert.deepEqual(calls[0].body, {
     contents: [{ role: 'user', parts: [{ text: 'Question' }] }],
-    generationConfig: { responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 32 }, maxOutputTokens: 100, temperature: 0 },
+    generationConfig: { responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 32, includeThoughts: true }, maxOutputTokens: 100, temperature: 0 },
   });
-  assert.deepEqual(calls[1].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH' });
+  assert.deepEqual(calls[1].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH', includeThoughts: true });
   assert.equal(calls[0].headers.authorization, 'Bearer default-example-key');
   assert.equal(buffered.output, '{"ok":true}');
   assert.equal(buffered.metrics.ttftMs, null);
@@ -222,7 +223,8 @@ test('uses Gemini generateContent JSON and streams through the last usage frame'
     assert.equal(run.metrics.models[0].responseModel, 'imaginary-generator-effective');
   }
   assert.equal(events.filter(event => event.type === 'tool.called').length, 2);
-  assert.doesNotMatch(JSON.stringify(events), /raw thought|hidden signature|private/);
+  assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['raw thought', 'raw thought']);
+  assert.doesNotMatch(JSON.stringify(events), /hidden signature|private/);
 });
 
 test('handles Responses JSON and rejects a partial typed stream without leaking error details', async () => {
@@ -458,5 +460,74 @@ test('Anthropic messages handles thinking_delta, stop_reason, and raises default
     },
   );
   assert.equal(requests[0].max_tokens, 64000);
-  assert.doesNotMatch(JSON.stringify(events), /secret chain of thought/);
+  assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['secret chain of thought']);
+});
+
+test('streams reasoning.summary across responses (default on), messages, gemini, and chat adapters', async () => {
+  const responsesDefault = {
+    id: 'codex-default', protocol: 'responses', route: '/gateway/codex-default/v1',
+    upstreamModel: 'gpt-6.2-sol', efforts: ['low', 'high'],
+  };
+  const responsesOptOut = {
+    id: 'codex-optout', protocol: 'responses', route: '/gateway/codex-optout/v1',
+    upstreamModel: 'gpt-6.2-sol', reasoningSummaries: false,
+  };
+  const chatReasoning = {
+    id: 'grok-reason', protocol: 'chat-completions', route: '/gateway/grok-reason/v1',
+    upstreamModel: 'grok-4', efforts: ['low', 'high'],
+  };
+  const geminiZero = {
+    id: 'gemini-zero', protocol: 'gemini-generate-content', route: '/gateway/gemini-zero/v1beta',
+    upstreamModel: 'gemini-4-neon', efforts: ['off', 'high'], effortMap: { off: 0, high: 'high' },
+  };
+  const calls = [];
+  const gateway = createGateway(env([responsesDefault, responsesOptOut, chatReasoning, geminiZero]), async (url, { body }) => {
+    const parsed = JSON.parse(body);
+    calls.push({ url: String(url), body: parsed });
+    if (String(url).includes('/codex-default/')) {
+      return sse([
+        frame({ type: 'response.reasoning_summary_text.delta', delta: 'Planning ' }),
+        frame({ type: 'response.reasoning_summary_text.delta', delta: 'steps.' }),
+        frame({ type: 'response.output_text.delta', delta: 'Done.' }),
+        frame({ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] }] } }),
+      ]);
+    }
+    if (String(url).includes('/codex-optout/')) {
+      return json({ status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Quiet.' }] }] });
+    }
+    if (String(url).includes('/grok-reason/')) {
+      return sse([
+        frame({ choices: [{ delta: { reasoning_content: 'Checking ' } }] }),
+        frame({ choices: [{ delta: { reasoning: 'options.' } }] }),
+        frame({ choices: [{ delta: { content: 'Chat answer.' } }] }),
+        'data: [DONE]\r\n\r\n',
+      ], 'text/event-stream');
+    }
+    return sse([
+      frame({ candidates: [{ content: { parts: [{ thought: true, text: 'Gemini thinking...' }] } }] }),
+      frame({ candidates: [{ content: { parts: [{ text: 'Gemini answer.' }] }, finishReason: 'STOP' }] }),
+    ], 'text/event-stream');
+  });
+
+  const responsesEvents = [];
+  await gateway.run({ modelId: 'codex-default', prompt: 'Hi', onEvent: e => responsesEvents.push(e) });
+  assert.deepEqual(calls[0].body.reasoning, { summary: 'auto' });
+  assert.equal(responsesEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text).join(''), 'Planning steps.');
+
+  await gateway.run({ modelId: 'codex-optout', prompt: 'Hi', settings: { stream: false } });
+  assert.equal(calls[1].body.reasoning, undefined);
+
+  const chatEvents = [];
+  const chatResult = await gateway.run({ modelId: 'grok-reason', prompt: 'Hi', onEvent: e => chatEvents.push(e) });
+  assert.equal(chatResult.output, 'Chat answer.');
+  assert.equal(chatEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text).join(''), 'Checking options.');
+
+  const geminiEvents = [];
+  const geminiResult = await gateway.run({ modelId: 'gemini-zero', prompt: 'Hi', settings: { effort: 'high' }, onEvent: e => geminiEvents.push(e) });
+  assert.equal(geminiResult.output, 'Gemini answer.');
+  assert.deepEqual(calls[3].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH', includeThoughts: true });
+  assert.deepEqual(geminiEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text), ['Gemini thinking...']);
+
+  await gateway.run({ modelId: 'gemini-zero', prompt: 'Hi', settings: { effort: 'off' } });
+  assert.deepEqual(calls[4].body.generationConfig.thinkingConfig, { thinkingBudget: 0 });
 });
