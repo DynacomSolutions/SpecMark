@@ -52,7 +52,7 @@ export function openSQLite(env) {
   }
 
   try {
-    db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
+    db.exec('PRAGMA busy_timeout = 15000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
     transaction('BEGIN IMMEDIATE', () => db.exec(schema));
     const sql = Object.fromEntries(Object.entries(queries).map(([name, query]) => [name, db.prepare(query)]));
     const bind = (...values) => Object.fromEntries(values.map((value, i) => [`$${i + 1}`, value]));
