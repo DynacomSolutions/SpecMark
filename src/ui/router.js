@@ -10,7 +10,6 @@ export function normalizeProviderKey(raw) {
   if (lower === 'openai' || lower === 'codex') return 'openai';
   if (lower === 'anthropic' || lower === 'anthropic claude' || lower === 'claude') return 'anthropic';
   if (lower === 'google gemini' || lower === 'gemini' || lower === 'google') return 'google';
-  if (['kimi', 'moonshot', 'moonshot ai', 'moonshotai'].includes(lower)) return 'kimi';
   if (lower === 'xai' || lower === 'x.ai' || lower === 'grok') return 'xai';
   if (lower === 'z.ai' || lower === 'zai' || lower === 'zhipu') return 'zai';
   if (['amazon bedrock', 'aws bedrock', 'bedrock'].includes(lower)) return 'bedrock';

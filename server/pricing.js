@@ -89,14 +89,6 @@ export const MODEL_PRICES = Object.freeze({
   'glm-4.5-air': rates(0.2, 1.1, 0.03),
   'glm-4.5v': rates(0.6, 1.8, 0.11),
 
-  // Moonshot / Kimi
-  'kimi-k3.1-pro': rates(2, 10, 0.2),
-  'kimi-k3.1-pro-highspeed': rates(4, 20, 0.2),
-  'kimi-k3': rates(3, 15, 0.3),
-  'kimi-k2.7-code': rates(0.95, 4, 0.19),
-  'kimi-k2.6': rates(0.95, 4, 0.16),
-  'kimi-k2.5': rates(0.6, 3, 0.1),
-
   // OpenCode Go / DeepSeek / Qwen / MiniMax / MiMo / LongCat / SubQ / LocalLLM
   'deepseek-v4.1-flash': rates(0.3, 1.2, 0.006),
   'deepseek-v4-pro': rates(0.66, 1.98, 0.022),
@@ -135,13 +127,6 @@ export const MODEL_PRICES = Object.freeze({
 });
 
 export const MODEL_PRICE_ALIASES = Object.freeze({
-  'k3': 'kimi-k3',
-  'k3-256k': 'kimi-k3',
-  'k3-high': 'kimi-k3',
-  'k3-low': 'kimi-k3',
-  'k3.1-pro': 'kimi-k3.1-pro',
-  'k3.1-pro-highspeed': 'kimi-k3.1-pro-highspeed',
-  'kimi-for-coding': 'kimi-k3.1-pro',
   'glm-5.3-highspeed': 'glm-5.3',
   'ox-alpha': 'glm-5.3-flash',
   'ox-alpha-free': 'glm-5.3-flash',

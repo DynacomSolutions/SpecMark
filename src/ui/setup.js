@@ -42,7 +42,6 @@ export function providerGroup(model) {
   if (lower === 'google gemini' || lower === 'gemini' || lower === 'google') {
     return { key: 'google', label: 'Google' };
   }
-  if (['kimi', 'moonshot', 'moonshot ai', 'moonshotai'].includes(lower)) return { key: 'kimi', label: 'Kimi' };
   if (lower === 'xai' || lower === 'x.ai' || lower === 'grok') return { key: 'xai', label: 'xAI' };
   if (lower === 'z.ai' || lower === 'zai' || lower === 'zhipu') return { key: 'zai', label: 'Z.ai' };
   if (lower === 'opencode') return { key: 'opencode', label: 'OpenCode' };

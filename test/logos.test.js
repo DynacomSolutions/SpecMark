@@ -37,9 +37,6 @@ const modelsByProvider = [
   ['xAI', [
     { provider: 'xAI', id: 'grok' }, { provider: 'x.ai', id: 'grok' }, 'xai',
   ]],
-  ['Kimi', [
-    { provider: 'Kimi', id: 'kimi-k2' }, 'kimi-k2', 'moonshot/kimi-k2',
-  ]],
   ['Z.ai', [
     { provider: 'Z.ai', id: 'glm-4.5' }, 'zai/glm-4.5', 'z.ai/glm-4.5',
   ]],
@@ -78,7 +75,7 @@ test('reserves provider marks for identifiable providers and direct models', () 
     { provider: 'Local', id: 'bedrock-test' },
     { provider: 'SubQ', id: 'subq' },
     'paraneon', 'neon-database', 'helium-3', 'octopus', 'codexsmith', 'geminiature',
-    'grokking', 'kimiko', 'glm-forecast', 'opencoder', 'bedrocks', 'subq',
+    'grokking', 'glm-forecast', 'opencoder', 'bedrocks', 'subq',
     'test uses claude', { id: 1 }, null,
   ]) {
     assert.equal(providerLogo(model), null, JSON.stringify(model));
@@ -95,7 +92,6 @@ test('matches the upstream SVG path data in rendering order', () => {
     ['gemini', 'gemini-color.svg', '46e4b560d21b31d5231d36c9f6524ff5a9a1befafb97f1733696ecd2e6c05eff'],
     ['grok', 'grok.svg', 'b1c7535771ab4ca56c3678ac60cdbaccbcf7f7e53c6343717332e20bbb0c546b'],
     ['xai', 'xai.svg', '87ae7fb842f7b61b028a686ea7d4b6ae659058a5859c2959b96a9f773c38fd5f'],
-    ['kimi', 'kimi.svg', 'd0f62b661c08ea23f6b5659205d665509f92dce9d9cf9ff95a7173a7a12be7d6'],
     ['zai', 'zai.svg', 'e603b9fb0a3fd702422c35e7f73353f3811b57a9bcf97885565ae49d6e3129a1'],
     ['opencode', 'opencode.svg', 'c78b291d345c6e9cb7e97b85d399c5c4b7e543377cc0b9e0a570b90f182f72e1'],
     ['bedrock', 'bedrock.svg', '2d61a5d29ccc202f5926a69646a4b7e108f8652eba04516f0edd4253be8841df'],
@@ -124,7 +120,7 @@ test('preserves the OpenAI and Claude upstream paints', () => {
 });
 
 test('preserves the additional monochrome paints', () => {
-  for (const model of ['grok', 'xai', 'kimi', 'zai', 'opencode', 'bedrock']) {
+  for (const model of ['grok', 'xai', 'zai', 'opencode', 'bedrock']) {
     const svg = providerLogo(model);
     assert.equal(svg.attributes.fill, 'currentColor');
     assert.equal(svg.attributes['fill-rule'], 'evenodd');
@@ -174,7 +170,7 @@ test('builds only static SVG nodes with local paint references', () => {
     }
     node.children.forEach(checkNode);
   }
-  for (const provider of ['claude', 'openai', 'gemini', 'grok', 'xai', 'kimi', 'zai', 'opencode', 'bedrock']) {
+  for (const provider of ['claude', 'openai', 'gemini', 'grok', 'xai', 'zai', 'opencode', 'bedrock']) {
     checkNode(providerLogo(provider));
   }
 });
