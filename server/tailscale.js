@@ -88,12 +88,37 @@ function immediatePeer(req, config) {
   return client;
 }
 
+function localApiOptions(socketPath) {
+  return {
+    socketPath,
+    headers: { Host: 'local-tailscaled.sock' },
+    signal: AbortSignal.timeout(2000),
+  };
+}
+
+export function verifyReadOnlyLocalAPI(socket) {
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(new Error('Could not verify read-only access to the Tailscale LocalAPI.'));
+    const req = httpRequest({ ...localApiOptions(socket), agent: false,
+      method: 'HEAD', path: '/localapi/v0/check-prefs' }, response => {
+      response.on('error', fail);
+      response.on('end', () => {
+        // LocalAPI rejects invalid hosts before adding its version header.
+        // check-prefs then checks write permission before checking the method.
+        if (response.statusCode === 403 && response.headers['tailscale-version']) resolve();
+        else fail();
+      });
+      response.resume();
+    });
+    req.on('error', fail);
+    req.end();
+  });
+}
+
 function whois(socket, address) {
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ socketPath: socket,
-      path: WHOIS_PATH + encodeURIComponent(address),
-      headers: { Host: 'local-tailscaled.sock' },
-      signal: AbortSignal.timeout(2000) }, response => {
+    const req = httpRequest({ ...localApiOptions(socket),
+      path: WHOIS_PATH + encodeURIComponent(address) }, response => {
       const chunks = [];
       response.setEncoding('utf8');
       response.on('error', reject);

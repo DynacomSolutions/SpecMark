@@ -4,6 +4,7 @@ import { createGateway } from './gateway.js';
 import { createHttpServer, createMetricsServer } from './http.js';
 import { createRunner } from './runner.js';
 import { createStore } from './store.js';
+import { verifyReadOnlyLocalAPI } from './tailscale.js';
 import { startTelemetry } from './telemetry.js';
 
 function readMetricsPort(env) {
@@ -59,6 +60,10 @@ export async function createApplication(options = {}) {
   async function start() {
     const host = env.HOST || '127.0.0.1';
     const port = Number(env.PORT ?? 4173);
+    if (env.NODE_ENV === 'production' && env.SPECMARK_TAILSCALE_SOCKET) {
+      await verifyReadOnlyLocalAPI(env.SPECMARK_TAILSCALE_SOCKET);
+      if (closing) throw new Error('SpecMark is closing.');
+    }
     if (metricsServer) await bind(metricsServer, metricsPort, host);
     if (closing) throw new Error('SpecMark is closing.');
     const address = await bind(server, port, host);
