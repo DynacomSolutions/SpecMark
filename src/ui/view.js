@@ -578,7 +578,7 @@ function benchmark(run, modelFor, review, saveReview, state) {
     table.setAttribute('aria-describedby', note.id);
   }
   const head = element('tr', '');
-  for (const label of ['Model', 'Active / wall', 'Tokens', 'Cost', 'Auto', 'Your score']) {
+  for (const label of ['Model', 'Auto', 'Your score', 'Active / wall', 'Tokens', 'Cost']) {
     const column = element('th', '', label);
     column.scope = 'col';
     head.append(column);
@@ -634,10 +634,10 @@ function benchmark(run, modelFor, review, saveReview, state) {
     modelCell.scope = 'row';
     const auto = element('td', 'score auto-score', scoreColumn(lane.evaluation?.score));
     const reviewer = element('td', 'score reviewer-score', scoreColumn(lane.reviewedScore));
-    const row = element('tr', '', modelCell,
+    const row = element('tr', '', modelCell, auto, reviewer,
       element('td', '', activeTime(lane)),
       element('td', '', formatNumber(sumIfKnown([metrics.inputTokens, metrics.outputTokens]))),
-      element('td', '', compactCost(metrics)), auto, reviewer);
+      element('td', '', compactCost(metrics)));
     row.addEventListener('click', () => {
       if (state.selectedId === lane.modelId) return;
       const { expanded } = modelDraft(state, state.selectedId);

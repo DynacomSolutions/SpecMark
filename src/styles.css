@@ -551,14 +551,25 @@ dialog textarea { resize: vertical; }
 }
 .review-workspace :is(h3, .product-model) { margin-bottom: .35rem; }
 .benchmark-heading h3, .review-heading h3 { margin: 0; }
-.benchmark-table { width: 100%; min-width: 38rem; }
+.benchmark-comparison .table-scroll { container-type: inline-size; }
+.benchmark-table { border-collapse: separate; border-spacing: 0; }
 .benchmark-table :is(th, td) {
   padding: .35rem clamp(.2rem, .42vw, .45rem);
   white-space: nowrap;
 }
 .benchmark-table thead th { font-size: .78rem; font-weight: 500; }
-.benchmark-table th:first-child { width: 35%; text-align: start; }
-.benchmark-table tbody th:first-child { padding-block: 0; white-space: nowrap; }
+.benchmark-table tr { background: var(--bg); }
+.benchmark-table th:first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: inherit;
+  text-align: start;
+  white-space: normal;
+  min-inline-size: min(40cqi, 8rem);
+}
+.benchmark-table :is(th, td):not(:first-child) { width: 1%; }
+.benchmark-table tbody th:first-child { padding-block: 0; }
 .benchmark-table :is(.score, td) { white-space: nowrap; font-size: .8125rem; }
 .benchmark-table .auto-score { color: var(--text); }
 .benchmark-table tbody tr { cursor: pointer; }
@@ -674,6 +685,9 @@ dialog .criterion-review {
 }
 dialog .criterion-description { grid-column: 1 / -1; margin: 0; }
 
+@media (min-width: 68rem) {
+  .review-workspace:has(> .review-panel[hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 68rem) {
   .review-workspace { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .benchmark-comparison { grid-column: 1 / -1; }
