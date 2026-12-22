@@ -437,7 +437,7 @@ function settingsFor(settings, { entry, adapter }, isRoute, requestedMode) {
     effort,
     json: adapter !== messages && (format === 'json_object' || format?.type === 'json_object'),
     instructions: text(entry.instructions) ?? (adapter === messages ? defaultClaudeInstructions : undefined),
-    reasoningSummaries: adapter === responses && entry.reasoningSummaries === true,
+    reasoningSummaries: adapter === responses && entry.reasoningSummaries !== false,
   };
 }
 
@@ -652,7 +652,7 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
         cancellation(signal);
       }
       if (frame.error) throw new GatewayError('UPSTREAM_ERROR', 'Gateway returned an error');
-      if (text(frame.thinking)) seenThinking = true;
+      if (text(frame.thinking) || text(frame.reasoning)) seenThinking = true;
       if (text(frame.stopReason)) stopReason = redact.text(frame.stopReason);
       if (text(frame.output) && (!frame.snapshot || !seenOutput)) {
         if (streaming && ttftMs === null) ttftMs = elapsed(startedAt);
@@ -661,7 +661,12 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
         cancellation(signal);
       }
       if (!frame.snapshot || !seenSummary) {
-        for (const value of frame.summaries ?? []) {
+        const reasoningChunks = [
+          ...(frame.summaries ?? []),
+          ...(text(frame.thinking) ? [frame.thinking] : []),
+          ...(text(frame.reasoning) ? [frame.reasoning] : []),
+        ];
+        for (const value of reasoningChunks) {
           if (!text(value)) continue;
           seenSummary = true;
           await summary.add(value);

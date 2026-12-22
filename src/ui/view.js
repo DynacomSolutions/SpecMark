@@ -77,12 +77,26 @@ function metric(symbol, value, legend) {
   return cell;
 }
 
-function buildActivity(activity, run, editor, answer, busy) {
+function buildActivity(activity, run, lane, editor, answer, busy) {
   const thread = element('div', 'chat-activity');
-  const routine = item => item.type.startsWith('tool.') || item.type === 'reasoning.summary'
+  const routine = item => item.type.startsWith('tool.')
     || item.type.startsWith('lane.') || item.type === 'agent.started';
   for (let index = 0; index < activity.length; index += 1) {
     const item = activity[index];
+    if (item.type === 'reasoning.summary') {
+      if (!item.text?.trim()) continue;
+      const hasLaterOutput = activity.slice(index + 1)
+        .some(next => next.type === 'output.delta' || next.type === 'agent.completed');
+      const liveThinking = lane?.status === 'running' && !hasLaterOutput && !lane?.output?.trim();
+      const details = disclosure('thought', liveThinking ? 'Thinking…' : 'Thinking');
+      details.className = 'reasoning-block';
+      details.dataset.entry = `reasoning-${item.sequence ?? index}`;
+      details.dataset.type = 'reasoning.summary';
+      details.open = liveThinking;
+      details.append(element('div', 'reasoning-content', element('p', 'event-text', item.text)));
+      thread.append(details);
+      continue;
+    }
     if (item.type.startsWith('question.')) {
       const title = item.title;
       const context = item.type === 'question.asked' && [
@@ -243,13 +257,14 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   article.setAttribute('aria-label', model.label ?? model.id);
   article.append(element('header', 'lane-header', heading, stateLabel(status)));
   const activity = timeline(run, lane);
-  const body = element('div', 'transcript', buildActivity(activity, run, editor, answer, busy));
+  const body = element('div', 'transcript', buildActivity(activity, run, lane, editor, answer, busy));
   if (run.id) {
     body.tabIndex = 0;
     body.setAttribute('role', 'region');
     body.setAttribute('aria-label', `${model.label ?? model.id} transcript`);
   }
   const hasStream = activity.some(item => item.type === 'output.delta' || item.type === 'agent.completed');
+  const hasThinking = activity.some(item => item.type === 'reasoning.summary' && item.text?.trim());
   const completed = lane.status === 'completed';
   if (lane.output?.trim() && (completed || !hasStream)) {
     const response = renderAnswer(lane.output);
@@ -258,7 +273,7 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
       copyResponse(lane.output, response, announce)), response);
   } else if (completed) {
     body.append(element('p', 'subtle', 'No text returned.'));
-  } else if (lane.status === 'running' && !hasStream && !activity.some(item => item.question)) {
+  } else if (lane.status === 'running' && !hasStream && !hasThinking && !activity.some(item => item.question)) {
     body.append(element('p', 'pending', 'Waiting for output…'));
   }
   article.append(body);
@@ -421,6 +436,9 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
         if (!isSticky(laneId)) return;
         if (transcript.isConnected === false) return;
         transcript.scrollTop = transcript.scrollHeight;
+        const reasoningBlocks = transcript.querySelectorAll?.('.reasoning-block[open] .reasoning-content') ?? [];
+        const activeReasoning = reasoningBlocks[reasoningBlocks.length - 1];
+        if (activeReasoning) activeReasoning.scrollTop = activeReasoning.scrollHeight;
       };
       pinToBottom();
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(pinToBottom);

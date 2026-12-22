@@ -291,6 +291,40 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
 .activity-row[data-type^="tool."] strong { color: var(--tool); }
 .activity-row[data-type="reasoning.summary"] strong { color: var(--thought); }
 .activity-row[data-type$=".failed"] strong { color: var(--critical); }
+.reasoning-block {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid color-mix(in srgb, var(--thought) 22%, var(--line));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--thought) 6%, var(--inset));
+}
+.reasoning-block > summary {
+  width: 100%;
+  padding: .4rem .65rem;
+  color: var(--muted);
+  font-weight: 550;
+}
+.reasoning-block > summary > .icon:first-child { color: var(--thought); }
+.reasoning-block > summary > .icon:nth-child(3) { margin-left: auto; }
+.reasoning-content {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 16rem;
+  overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #505058 transparent;
+  padding: .35rem .65rem .55rem;
+  border-top: 1px solid var(--line);
+}
+.reasoning-content .event-text {
+  margin-block: 0;
+  font-size: .84rem;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 .chat-activity details > .answer { padding: .55rem .65rem; }
 summary, .event-line {
   display: flex;
@@ -332,7 +366,23 @@ details[open] > summary > .icon:nth-child(3) { transform: rotate(180deg); }
 .answer-quote { margin-inline: 0; padding-inline-start: .85rem; color: var(--muted); border-inline-start: 2px solid var(--line-strong); }
 .answer-quote p + p { margin-top: .35rem; }
 .answer-link { color: var(--tool); text-underline-offset: .18em; }
-.answer-code { background: var(--inset); border-radius: .6rem; }
+.answer-code {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  overflow: hidden;
+}
+.code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .25rem .55rem;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--raised) 55%, var(--inset));
+}
 .answer-table, .answer-code pre { min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
 .answer-table :is(th, td) {
   min-width: 7ch;
@@ -344,8 +394,35 @@ details[open] > summary > .icon:nth-child(3) { transform: rotate(180deg); }
 .answer-table th { background: transparent; color: var(--muted); font-weight: 500; }
 .answer-table .align-center { text-align: center; }
 .answer-table .align-end { text-align: end; }
-.code-language { padding: .15rem .5rem; border-bottom: 1px solid var(--line); color: var(--subtle); font: .8rem/1.5 var(--mono); }
-.answer-code pre { margin: 0; padding: .55rem .65rem; tab-size: 2; white-space: pre; overflow-wrap: normal; }
+.code-language {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--subtle);
+  font: .75rem/1.4 var(--mono);
+}
+.code-toggle {
+  flex: none;
+  min-height: 1.5rem;
+  padding: .1rem .45rem;
+  border-radius: .35rem;
+  color: var(--subtle);
+  font-size: .75rem;
+  font-weight: 500;
+}
+.answer-code pre {
+  margin: 0;
+  padding: .55rem .65rem;
+  max-height: 22rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #505058 transparent;
+  tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.answer-code.expanded pre { max-height: none; }
 .answer code { font: .9em/1.55 var(--mono); }
 .answer :not(pre) > code { padding: .12em .3em; border-radius: .25rem; background: var(--raised); color: #e1d5f9; }
 .syntax-key { color: #a9c7ff; }
@@ -777,6 +854,15 @@ dialog textarea { resize: vertical; }
 .product-concept, .product-guidance, .product-source { margin-block: .6rem; }
 .product-guidance { color: var(--subtle); font-size: .8125rem; }
 .product-preview { display: block; width: 100%; height: auto; border-radius: var(--panel-radius); }
+.product-frame {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  min-height: 22rem;
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  background: #06080d;
+}
 .product-download { margin-top: .5rem; border-color: var(--line-strong); }
 .product-source > summary::before { content: '▸'; }
 .product-source[open] > summary::before { content: '▾'; }

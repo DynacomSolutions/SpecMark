@@ -163,17 +163,17 @@ test('forwards only a server-shaped run UUID as x-session-id', async () => {
   assert.equal(headers[1]['x-session-id'], undefined);
 });
 
-test('supports non-stream JSON responses and does not expose hidden reasoning', async () => {
+test('supports non-stream JSON responses and emits reasoning as reasoning.summary', async () => {
   const events = [];
   const gateway = createGateway(env(), async () => ({
     ok: true,
     status: 200,
-    async json() { return { choices: [{ message: { content: '{"ok":true}', reasoning: 'secret chain' } }], usage: { input_tokens: 2, output_tokens: 4, cost_usd: 0.7 } }; },
+    async json() { return { choices: [{ message: { content: '{"ok":true}', reasoning: 'step by step' } }], usage: { input_tokens: 2, output_tokens: 4, cost_usd: 0.7 } }; },
   }));
   const result = await gateway.run({ modelId: 'draft', prompt: 'JSON', settings: { stream: false, responseFormat: { type: 'json_object' } }, onEvent: (event) => events.push(event) });
   assert.equal(result.output, '{"ok":true}');
   assert.equal(result.metrics.costUsd, 0.7);
-  assert.equal(events.some((event) => event.text?.includes('secret')), false);
+  assert.deepEqual(events.filter((event) => event.type === 'reasoning.summary').map((event) => event.text), ['step by step']);
 });
 
 test('uses JSON fallback from Content-Type, emits safe tool metadata and keeps unknown cost null', async () => {

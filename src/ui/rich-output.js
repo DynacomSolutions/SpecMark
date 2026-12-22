@@ -171,7 +171,21 @@ function appendCode(code, text, language) {
 
 function appendCodeBlock(answer, block) {
   const wrapper = node('div', 'answer-code');
-  if (block.language) wrapper.append(node('div', 'code-language', block.language));
+  const header = node('div', 'code-header');
+  header.append(node('span', 'code-language', block.language || 'code'));
+  const lineCount = block.text.split(/\r\n?|\n/).length;
+  if (lineCount > 12) {
+    const toggle = node('button', 'code-toggle', 'Expand');
+    toggle.setAttribute('type', 'button');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.addEventListener?.('click', () => {
+      const expanded = wrapper.classList?.toggle('expanded') ?? false;
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.textContent = expanded ? 'Collapse' : 'Expand';
+    });
+    header.append(toggle);
+  }
+  wrapper.append(header);
   const pre = node('pre');
   pre.setAttribute('tabindex', '0');
   const code = node('code');

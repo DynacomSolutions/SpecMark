@@ -596,7 +596,7 @@ test('sends thinkingConfig.thinkingLevel on collapsed Gemini base model requests
   assert.equal(result.output, 'Gemini answer');
   assert.equal(requests.length, 1);
   assert.equal(requests[0].pathname, '/gateway/specmark-gemini/v1beta/models/gemini-4-neon:generateContent');
-  assert.deepEqual(requests[0].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH' });
+  assert.deepEqual(requests[0].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH', includeThoughts: true });
 });
 
 test('discovered Claude and Codex models inherit baseline instructions while explicit per-model instructions take precedence', async () => {

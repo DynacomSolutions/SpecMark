@@ -3,8 +3,20 @@ import { checkCreativeProduct, extractCreativeData } from './creative-checks.js'
 
 // Creative work is assessed from the submitted deliverable. Source structure is
 // useful evidence for a reviewer, but cannot establish visual or runtime quality.
-const context = 'Product brief. Kestrel R1 is a fictional compact racing drone. It has a glossy orange shell, carbon frame, four guarded rotors and a recessed camera. The flight kit adds a two-stick controller and FPV goggles. The setting is a coastal circuit with stone arches and blue water. Use original work and avoid unverifiable specifications.';
-const delivery = 'Return the working product as one complete, offline HTML document in a fenced html block. Embed all styles, scripts and assets. Include a separate static view of the final result in a fenced svg block with an SVG namespace and viewBox. Use only inline vector shapes, paths and text for that view. Embed exactly one script with id="specmark-product" and type="application/json". Its JSON must contain the real product data, timeline, geometry or replay trace used by the finished product. Do not add pass flags, keyword lists or claims without the underlying observations. After the blocks, list the controls, how to test each selected task and any limitations. Distinguish tests actually performed from suggested checks.';
+const context = 'Product brief. Kestrel R1 is a fictional flagship compact racing drone with a clearcoat glossy orange sculpted shell, woven carbon-fibre chassis, four ducted/guarded rotors with brushed-metal motor bells and a recessed optical camera lens. The matched flight kit adds an ergonomic two-stick controller and fitted FPV goggles. The setting is Tidal Circuit: a dramatic golden-hour coastal canyon with weathered sea stacks, a stone arch and reflective blue ocean water. Use original procedural/3D work and avoid unverifiable real-world specifications.';
+const craftBar = [
+  'Visual craft standard (AAA / flagship bar).',
+  'You MAY load Three.js and official addons via ES module importmap from https://esm.sh/three@0.170.0 (or https://cdn.jsdelivr.net/npm/three@0.170.0/+esm and three/addons/ such as RoomEnvironment, OrbitControls, EffectComposer, UnrealBloomPass, GLTFExporter) OR write bespoke WebGL2/GLSL PBR and raymarching shaders.',
+  'Deliver genuine AAA visual quality: physically based materials (MeshPhysicalMaterial / MeshStandardMaterial with procedural canvas bump, normal and roughness textures), PMREMGenerator + RoomEnvironment or custom HDRI studio reflections, ACESFilmicToneMapping, real key/rim/fill lighting and shadows, selective post-processing bloom, smooth easing and camera choreography, and refined dark editorial/frosted-glass UI.',
+  'STRICTLY FORBIDDEN: crude low-poly primitive placeholders (flat unlit cubes/boxes, raw wireframes, generic Bootstrap templates or stub canvases).',
+].join(' ');
+const delivery = [
+  'Return the working product as ONE complete, self-contained HTML document in a single fenced html block.',
+  'Spend 95%+ of your code and token budget on the actual high-fidelity 3D scene, shaders, lighting, animation, interactivity and UI craft.',
+  'Do NOT waste tokens on a separate static SVG poster block (an SVG block is NOT required).',
+  'At the very end of <body>, embed exactly one compact (~10-line) <script id="specmark-product" type="application/json"> metadata block containing the real product data, timeline, geometry or replay trace used by the finished product. Keep that JSON minimal and strictly accurate — do not add pass flags, keyword lists or unbacked claims.',
+  'After the html block, briefly list the controls, how to test each selected task and any limitations.',
+].join(' ');
 
 const objectiveTargets = {
   site: {
@@ -51,7 +63,7 @@ function createCreative(brief) {
     return {
       id: brief.id, version: '1', title: brief.title,
       prompt: [
-        brief.brief, context,
+        brief.brief, context, craftBar,
         focused ? 'Selected tasks for this run. Build only the following parts and the supporting features they need.' : 'Tasks for this run.',
         selected.map(part => `- ${part.id} ${part.description}`).join('\n'),
         delivery, selected.map(part => objectiveTargets[brief.type][part.id]).join(' '), 'Review criteria. ' + rubric.map(item => item.label).join(', ') + '.',
@@ -118,7 +130,7 @@ function createCreative(brief) {
       game: '<main data-type="game"><canvas aria-label="Tidal Circuit race"></canvas><nav><button type="button">Pause</button><button type="button">Restart</button></nav></main>',
       models: '<main data-type="models"><canvas aria-label="Kestrel R1 model viewer"></canvas><nav><button type="button">Orbit</button><button type="button">Reset</button></nav></main>',
     };
-    return '\x60\x60\x60html\n<html><body>' + scenes[brief.type] + '<script id="specmark-product" type="application/json">' + JSON.stringify(data) + '</script></body></html>\n\x60\x60\x60\n\x60\x60\x60svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><path d="M5 50 L50 5 L95 50 Z"/></svg>\n\x60\x60\x60';
+    return '\x60\x60\x60html\n<html><body>' + scenes[brief.type] + '<script id="specmark-product" type="application/json">' + JSON.stringify(data) + '</script></body></html>\n\x60\x60\x60';
   }
 
   function evaluateExample(index = 0, provided = materialize()) {

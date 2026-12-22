@@ -70,9 +70,12 @@ test('live product downloads the entire HTML fence as inert plain text and uses 
   ].join('\n\n');
   const product = finalProduct(live, { output, modelId: 'hidden-provider' });
   const [preview] = product.querySelectorAll('img');
+  const [frame] = product.querySelectorAll('iframe');
   const [button] = product.querySelectorAll('button');
   const [details] = product.querySelectorAll('details');
   assert.equal(preview.src, 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg));
+  assert.equal(frame.attributes.get('sandbox'), 'allow-scripts allow-downloads');
+  assert.equal(frame.srcdoc, html + '\n');
   assert.equal(button.type, 'button');
   assert.equal(button.textContent, 'Download HTML as text');
   assert.match(product.textContent, /text editor/);

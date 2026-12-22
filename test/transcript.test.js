@@ -127,4 +127,17 @@ test('sticky transcript auto-scroll follows output at bottom, pauses on manual s
   assert.equal(tracker.isSticky('claude'), false);
   tracker.syncRun('run-2');
   assert.equal(tracker.isSticky('claude'), true);
+
+  // Sticky auto-scroll also pins active open reasoning-content container to bottom.
+  const reasoningContent = { scrollHeight: 600, scrollTop: 0 };
+  const withReasoning = {
+    ...fakeTranscript({ scrollHeight: 900, clientHeight: 400, scrollTop: 0 }),
+    querySelectorAll(selector) {
+      return selector === '.reasoning-block[open] .reasoning-content' ? [reasoningContent] : [];
+    },
+  };
+  tracker.bind('gemini', withReasoning);
+  tracker.apply('gemini', withReasoning, undefined, { follow: true });
+  assert.equal(withReasoning.scrollTop, 900);
+  assert.equal(reasoningContent.scrollTop, 600);
 });
