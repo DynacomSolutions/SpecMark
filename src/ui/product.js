@@ -70,8 +70,13 @@ export function finalProduct(run, lane) {
     section.append(image);
   }
   if (html) {
-    section.append(downloadHtml(html), node('p', 'product-guidance',
-      'Open the .html.txt file in a text editor. Check scripts and external references before any isolated offline test.'));
+    const frame = node('iframe', 'product-frame');
+    frame.title = brief.title + ' interactive preview';
+    frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
+    frame.setAttribute('loading', 'lazy');
+    frame.srcdoc = html.toWellFormed();
+    section.append(frame, downloadHtml(html), node('p', 'product-guidance',
+      'Live preview runs in a sandboxed iframe with Three.js and WebGL2 support. Open the .html.txt file in a text editor to inspect the source.'));
   }
   section.append(details);
   return section;

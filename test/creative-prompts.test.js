@@ -20,8 +20,19 @@ test('creative fixtures include inert type-specific markup and preserve product 
     const type = { 'BM-09': 'site', 'BM-10': 'promo', 'BM-11': 'cinematic', 'BM-12': 'game', 'BM-13': 'models' }[module.scenario.id];
     assert.match(fixture, new RegExp(`data-type="${type}"`));
     assert.equal((fixture.match(/<script\b/gi) ?? []).length, 1);
-    assert.match(fixture, /<svg\b[^>]*viewBox=/i);
     assert.equal(module.evaluateExample(0).score, 100);
+  }
+});
+
+test('creative prompts specify AAA visual craft, allow Three.js CDNs, and do not require an SVG poster', () => {
+  for (const module of creativeBenchmarks) {
+    const { prompt } = module.scenario;
+    assert.match(prompt, /Three\.js/i);
+    assert.match(prompt, /https:\/\/esm\.sh\/three/);
+    assert.match(prompt, /https:\/\/cdn\.jsdelivr\.net\/npm\/three/);
+    assert.match(prompt, /ACESFilmicToneMapping/);
+    assert.match(prompt, /SVG block is NOT required/);
+    assert.doesNotMatch(prompt, /offline HTML document/i);
   }
 });
 
