@@ -399,12 +399,18 @@ function settingsFor(settings, { entry, adapter }, isRoute, requestedMode) {
     if (adapter === gemini && typeof effort === 'string') effort = effort.toUpperCase();
   }
   const format = settings.responseFormat ?? (settings.json ? 'json_object' : undefined);
+  const explicitMaxTokens = numberOrUndefined(settings.maxTokens) !== undefined;
+  const rawMaxTokens = entry.allowMaxTokens === false ? undefined : numberOrUndefined(settings.maxTokens ?? entry.maxTokens);
+  const maxTokens = rawMaxTokens !== undefined && typeof adapter.resolveMaxTokens === 'function'
+    ? adapter.resolveMaxTokens(rawMaxTokens, effort, explicitMaxTokens)
+    : rawMaxTokens;
   return {
     requestedEffort,
     model: typeof modeMapping === 'string' ? modeMapping : undefined,
     nativeMode,
     temperature: entry.allowTemperature === false ? undefined : numberOrUndefined(settings.temperature ?? entry.temperature),
-    maxTokens: entry.allowMaxTokens === false ? undefined : numberOrUndefined(settings.maxTokens ?? entry.maxTokens),
+    maxTokens,
+    explicitMaxTokens,
     effort,
     json: adapter !== messages && (format === 'json_object' || format?.type === 'json_object'),
     instructions: text(entry.instructions),
@@ -581,6 +587,8 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
   let output = '';
   let seenOutput = false;
   let seenSummary = false;
+  let seenThinking = false;
+  let stopReason = null;
   let ttftMs = null;
   let responseModel = null;
   let modelSource = 'missing';
@@ -621,6 +629,8 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
         cancellation(signal);
       }
       if (frame.error) throw new GatewayError('UPSTREAM_ERROR', 'Gateway returned an error');
+      if (text(frame.thinking)) seenThinking = true;
+      if (text(frame.stopReason)) stopReason = redact.text(frame.stopReason);
       if (text(frame.output) && (!frame.snapshot || !seenOutput)) {
         if (streaming && ttftMs === null) ttftMs = elapsed(startedAt);
         seenOutput = true;
@@ -651,7 +661,17 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
       cancellation(signal);
       await summary.add('', true);
       if (question) return { question, metrics: metrics() };
-      if (!output) throw new GatewayError('EMPTY_RESPONSE', 'Gateway returned an empty assistant answer');
+      if (!output) {
+        if (stopReason === 'max_tokens') {
+          throw new GatewayError('MAX_TOKENS_EXHAUSTED',
+            seenThinking
+              ? 'Model exhausted max_tokens during thinking before emitting text'
+              : 'Model exhausted max_tokens before emitting text',
+            { stopReason, thinkingExhausted: seenThinking });
+        }
+        throw new GatewayError('EMPTY_RESPONSE', 'Gateway returned an empty assistant answer',
+          { ...(stopReason && { stopReason }) });
+      }
       return { output, metrics: metrics() };
     },
   };

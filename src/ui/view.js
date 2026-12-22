@@ -384,6 +384,64 @@ function resourcePanel(resources) {
 }
 
 const summaryStates = new WeakMap();
+const transcriptScrollStates = new WeakMap();
+export const STICKY_SCROLL_THRESHOLD_PX = 48;
+
+export function isNearBottom(element, threshold = STICKY_SCROLL_THRESHOLD_PX) {
+  if (!element) return true;
+  const { scrollHeight = 0, scrollTop = 0, clientHeight = 0 } = element;
+  return scrollHeight - scrollTop - clientHeight <= threshold;
+}
+
+export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX) {
+  const stickyByLane = new Map();
+  let runId = null;
+
+  function syncRun(nextRunId) {
+    if (runId !== nextRunId) {
+      runId = nextRunId ?? null;
+      stickyByLane.clear();
+    }
+  }
+
+  function isSticky(laneId) {
+    return stickyByLane.has(laneId) ? stickyByLane.get(laneId) : true;
+  }
+
+  function bind(laneId, transcript) {
+    if (!stickyByLane.has(laneId)) stickyByLane.set(laneId, true);
+    transcript.addEventListener?.('scroll', () => {
+      stickyByLane.set(laneId, isNearBottom(transcript, threshold));
+    }, { passive: true });
+  }
+
+  function apply(laneId, transcript, previousScrollTop, { follow = true } = {}) {
+    if (follow && isSticky(laneId)) {
+      const pinToBottom = () => {
+        if (!isSticky(laneId)) return;
+        if (transcript.isConnected === false) return;
+        transcript.scrollTop = transcript.scrollHeight;
+      };
+      pinToBottom();
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(pinToBottom);
+      return;
+    }
+    if (typeof previousScrollTop === 'number') {
+      transcript.scrollTop = previousScrollTop;
+    }
+  }
+
+  return { syncRun, isSticky, bind, apply };
+}
+
+function scrollTrackerFor(lanes) {
+  let tracker = transcriptScrollStates.get(lanes);
+  if (!tracker) {
+    tracker = createStickyScrollTracker();
+    transcriptScrollStates.set(lanes, tracker);
+  }
+  return tracker;
+}
 
 function reviewControl(node, key) {
   node.dataset.reviewControl = key;
@@ -751,6 +809,8 @@ function showBenchmark(panel, run, modelFor, review, saveReview, lanes) {
 export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review, saveReview, announce, editor, answer, busy }) {
   const snapshot = run || { lanes: selected.map(modelId => ({ modelId, status: 'ready' })) };
   const sameRun = run && lanes.dataset.run === run.id;
+  const scrollTracker = scrollTrackerFor(lanes);
+  scrollTracker.syncRun(run?.id ?? null);
   if (sameRun && !isActive(run) && lanes.closest('main')?.hidden) {
     showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes);
     return;
@@ -759,16 +819,17 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   editor.sync(run);
   const previous = new Map([...lanes.children].map(node => [node.dataset.lane, node]));
   const fragment = document.createDocumentFragment();
-  const scrollPositions = [];
+  const scrollTargets = [];
   let focus;
   for (const lane of snapshot.lanes) {
     const model = modelFor(lane.modelId);
     const node = buildLane(snapshot, lane, model, announce, editor, answer, busy);
+    const transcript = node.querySelector('.transcript');
     const old = previous.get(lane.modelId);
+    let previousScrollTop;
     if (sameRun && old) {
       const previousTranscript = old.querySelector('.transcript');
-      const transcript = node.querySelector('.transcript');
-      scrollPositions.push([transcript, previousTranscript.scrollTop]);
+      previousScrollTop = previousTranscript?.scrollTop;
       if (previousTranscript === document.activeElement) focus = transcript;
       if (questionFocus && old.contains(document.activeElement)) focus = transcript;
       if (old.querySelector('.copy-response') === document.activeElement) {
@@ -780,6 +841,10 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
         if (expanded.has(details.dataset.entry)) details.open = expanded.get(details.dataset.entry);
         if (details.dataset.entry === active) focus = details.querySelector('summary');
       }
+    }
+    if (transcript) {
+      scrollTracker.bind(lane.modelId, transcript);
+      scrollTargets.push([lane.modelId, transcript, previousScrollTop]);
     }
     fragment.append(node);
   }
@@ -795,7 +860,10 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   lanes.replaceChildren(fragment);
   showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes);
   lanes.scrollLeft = sameRun ? left : 0;
-  for (const [transcript, top] of scrollPositions) transcript.scrollTop = top;
+  const follow = Boolean(run && (isActive(run) || sameRun));
+  for (const [laneId, transcript, previousScrollTop] of scrollTargets) {
+    scrollTracker.apply(laneId, transcript, previousScrollTop, { follow });
+  }
   focus?.focus({ preventScroll: true });
   editor.restore(lanes, questionFocus);
 }

@@ -271,8 +271,12 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
 .provider-logo { flex: none; width: 1.2rem; height: 1.2rem; object-fit: contain; }
 .transcript {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
-  overflow: hidden auto;
+  overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  overflow-wrap: anywhere;
   scrollbar-width: thin;
   padding: .9rem 1.1rem 1.15rem;
   border-radius: 0 0 var(--panel-radius) var(--panel-radius);
@@ -280,10 +284,10 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
 .lanes[data-run=""] .transcript { min-height: 7rem; }
 .timeline, .checks { list-style: none; padding: 0; }
 .timeline li { padding-block: .15rem; }
-.chat-activity { display: grid; gap: .5rem; }
+.chat-activity { display: grid; gap: .5rem; min-width: 0; }
 .chat-activity:empty { display: none; }
 .transcript-status { margin-bottom: .5rem; font-size: .8125rem; }
-.activity-row { padding: .4rem .65rem 0; font-size: .875rem; }
+.activity-row { min-width: 0; padding: .4rem .65rem 0; font-size: .875rem; overflow-wrap: anywhere; }
 .activity-row[data-type^="tool."] strong { color: var(--tool); }
 .activity-row[data-type="reasoning.summary"] strong { color: var(--thought); }
 .activity-row[data-type$=".failed"] strong { color: var(--critical); }
