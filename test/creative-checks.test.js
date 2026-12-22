@@ -6,6 +6,13 @@ import { evaluateScenario, exampleOutput, materializeScenario } from '../src/sce
 
 const modules = new Map(creativeBenchmarks.map(module => [module.scenario.id, module]));
 
+function withProductData(fixture, update) {
+  const match = /(<script id="specmark-product" type="application\/json">)([\s\S]*?)(<\/script>)/.exec(fixture);
+  const data = JSON.parse(match[2]);
+  update(data);
+  return fixture.replace(match[0], `${match[1]}${JSON.stringify(data)}${match[3]}`);
+}
+
 test('objective fixtures pass every creative product without executing submitted code', () => {
   for (const module of creativeBenchmarks) {
     const evaluation = module.evaluateExample(0);
@@ -110,4 +117,51 @@ test('cinematic checks require independent motion and tolerate malformed tracks'
   const sameSpeed = fixture.replace('"speed":2,"acceleration":0.3', '"speed":1,"acceleration":0.3').replace('"speed":2,"acceleration":0.2', '"speed":1,"acceleration":0.2');
   assert.equal(checkCreativeProduct('cinematic', sameSpeed)['AC-11.2'].passed, false);
   assert.doesNotThrow(() => checkCreativeProduct('cinematic', fixture.replace('"samples":[', '"samples":null')));
+});
+
+test('cinematic checks reject constant tracks even when tracks differ', () => {
+  const module = modules.get('BM-11');
+  const fixture = withProductData(module.fixtureFor(), data => {
+    data.chase.tracks[0].samples = [
+      { t: 0, speed: 1, acceleration: 0, bankRadians: 0.1, rotorRpm: 1000 },
+      { t: 4, speed: 1, acceleration: 0, bankRadians: 0.2, rotorRpm: 1000 },
+    ];
+    data.chase.tracks[1].samples = [
+      { t: 0, speed: 2, acceleration: 0, bankRadians: 0.1, rotorRpm: 1200 },
+      { t: 4, speed: 2, acceleration: 0, bankRadians: 0.2, rotorRpm: 1200 },
+    ];
+  });
+  assert.equal(checkCreativeProduct('cinematic', fixture)['AC-11.2'].passed, false);
+});
+
+test('game timing requires movement and a finish before restart', () => {
+  const module = modules.get('BM-12');
+  const noMoves = withProductData(module.fixtureFor(), data => {
+    data.replay.events = data.replay.events.filter(event => event.type !== 'move');
+    data.replay.elapsed = 0;
+    data.replay.bestFinish.elapsed = 0;
+    data.replay.events.find(event => event.type === 'finish').elapsed = 0;
+  });
+  assert.equal(checkCreativeProduct('game', noMoves)['AC-12.4'].passed, false);
+
+  const badOrder = withProductData(module.fixtureFor(), data => {
+    const restart = data.replay.events.find(event => event.type === 'restart');
+    const finish = data.replay.events.find(event => event.type === 'finish');
+    restart.t = finish.t - 1;
+  });
+  assert.equal(checkCreativeProduct('game', badOrder)['AC-12.4'].passed, false);
+});
+
+test('nested malformed members never throw across creative scenarios', () => {
+  for (const module of creativeBenchmarks) {
+    const type = { 'BM-09': 'site', 'BM-10': 'promo', 'BM-11': 'cinematic', 'BM-12': 'game', 'BM-13': 'models' }[module.scenario.id];
+    const malformed = withProductData(module.fixtureFor(), data => {
+      if (type === 'site') { data.explorer.hotspots[0] = null; data.kits.options[0] = null; }
+      if (type === 'promo') data.timeline[0] = null;
+      if (type === 'cinematic') { data.circuit.landmarks[0] = null; data.chase.tracks[0].samples[0] = null; }
+      if (type === 'game') { data.course.gates[0] = null; data.replay.events[0] = null; }
+      if (type === 'models') { data.meshes[0] = null; data.materials[0] = null; }
+    });
+    assert.doesNotThrow(() => checkCreativeProduct(type, malformed), module.scenario.id);
+  }
 });

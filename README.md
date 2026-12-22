@@ -21,7 +21,7 @@ Run `npm run check` for syntax checks and offline tests. Replay and tests contac
 2. Use the built-in prompt for automated benchmark scoring. Edit the shared prompt for a human-scored run. **Restore** reinstates the built-in prompt. An edited prompt is marked **Edited · Manual scoring**.
 3. Leave **Answer automatically** selected to let models resolve ambiguities independently. Clear it to answer clarification questions from the transcript. The affected lane waits while other lanes continue.
 4. Start the run. The run page shows status, timing and horizontally scrollable transcripts. Open **Checks and review history** for evidence, notes and usage.
-5. Compare the **Auto /100** benchmark score with the **Reviewer /100** personal score. Select a model row in the score table to show its final product, evidence and review form. Product selection uses the row, with no separate dropdown.
+5. Compare the **Auto** benchmark score with **Your score**. Each value shows /100. Select a model row in the score table to show its final product, evidence and review form. Product selection uses the row, with no separate dropdown.
 6. For a blind review, select **Start blind review**. Completed answers appear in random order with model metadata, scores and usage hidden. Rate each criterion from 1 to 5 and add an optional note for each score. Creative briefs also support a visible review in **Summary**.
 
 For a short first run, select **BM-08 Release handover brief** and one model. The answer includes a release decision and a Markdown handover table.

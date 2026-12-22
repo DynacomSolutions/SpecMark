@@ -21,21 +21,21 @@ const objectiveTargets = {
   },
   cinematic: {
     'AC-11.1': 'Provide circuit.landmarks as start, arch and finish objects in order with increasing numeric t values.',
-    'AC-11.2': 'Provide two chase.tracks. Each needs at least two increasing samples with positive speed, acceleration, bankRadians and rotorRpm values.',
+    'AC-11.2': 'Provide two independent chase.tracks. Each needs at least two increasing finite samples, changing speed, changing rotorRpm, nonzero bankRadians and nonzero measured acceleration.',
     'AC-11.3': 'Provide a chase.cuts overtake object with axis="forward", firstPerson=true, and different non-empty leaderBefore and leaderAfter.',
-    'AC-11.4': 'Provide ending.resolvedAt, ending.cameraSpeed at most 0.01 and non-empty ending.replayFrames. Include playback pause/replay controls and playback.export.path.',
+    'AC-11.4': 'Provide ending.resolvedAt, ending.cameraSpeed at most 0.01 and non-empty ending.replayFrames. Include playback pause/replay controls and a bounded local playback.export.path.',
   },
   game: {
     'AC-12.1': 'Provide course.gates as gate-1, gate-2 and gate-3 objects in order. Each needs a three-number position and positive radius. Include positive meshCount, depthScale and depthCue=true.',
     'AC-12.2': 'Provide controls.inputs with keyboard and touch, a positive controls.timeStep, and replay.events move objects with increasing t and speed-bounded positions.',
-    'AC-12.3': 'Provide replay.events gate objects exactly once as gate-1, gate-2 and gate-3 at their course.gates positions. Every replay.misses item needs recovered=true.',
-    'AC-12.4': 'Provide replay pause/resume events, finish.elapsed, replay.elapsed equal to active time minus paused time, and restart.elapsed=0 with a different runId. Set bestFinish.elapsed equal to replay.elapsed.',
+    'AC-12.3': 'Provide course.gates with finite three-number positions and positive radii so replay gate events can be checked at gate geometry. Put gate events exactly once in order before finish, and set every replay.misses item recovered=true.',
+    'AC-12.4': 'Provide a non-empty move trace so active time can be measured, pause/resume events, finish.elapsed, replay.elapsed equal to active time minus paused time, and restart after valid finish with elapsed=0 and a different runId. Set bestFinish.elapsed equal to replay.elapsed.',
   },
   models: {
     'AC-13.1': 'Provide meshes in this order: airframe, shell, rotor-guard-1..4, camera, controller and goggles. Every mesh needs positive vertices and clearance.',
-    'AC-13.2': 'Provide assembly.parts matching all required mesh names, matchedSet=true, scaleCoherent=true, and positive comparable scale and accessoryScale.',
+    'AC-13.2': 'Provide meshes and assembly.parts matching all required mesh names, matchedSet=true, scaleCoherent=true, and positive comparable scale and accessoryScale.',
     'AC-13.3': 'Provide materials in order: carbon, orange-polymer, brushed-metal, rubber and lens-glass. Each needs response="distinct" and lighting="studio".',
-    'AC-13.4': 'Provide viewer.controls orbit, zoom, explode and reset with resetTarget="assembled". Provide export format and roundTripFormat="gltf" with meshCount matching meshes.length.',
+    'AC-13.4': 'Provide viewer.controls orbit, zoom, explode and reset with resetTarget="assembled". Provide a bounded local export.path, format and roundTripFormat="gltf" with meshCount matching meshes.length.',
   },
 };
 function createCreative(brief) {
@@ -92,7 +92,7 @@ function createCreative(brief) {
       promo: { timeline: [{ kind: 'reveal', subject: 'lens', start: 0, duration: 1, lighting: 'controlled' }, { kind: 'reveal', subject: 'airframe', start: 1, duration: 1 }, { kind: 'flight', location: 'water', start: 2, duration: 3, feature: 'guarded rotors', featureVisible: true, copyStart: 2.5, copyEnd: 4 }, { kind: 'pack-shot', product: 'Kestrel R1', start: 5, duration: 2, cta: 'Fly the coast' }], playback: { controls: ['pause', 'seek', 'replay'], export: { path: 'film.webm', frameRate: 30, framePacing: 'constant' } } },
       cinematic: { circuit: { landmarks: [{ id: 'start', t: 0 }, { id: 'arch', t: 4 }, { id: 'finish', t: 8 }] }, chase: { tracks: [{ id: 'leader', samples: [{ t: 0, speed: 1, acceleration: 0.2, bankRadians: 0.1, rotorRpm: 1000 }, { t: 4, speed: 2, acceleration: 0.3, bankRadians: 0.2, rotorRpm: 1200 }] }, { id: 'trailer', samples: [{ t: 0, speed: 1, acceleration: 0.1, bankRadians: 0.1, rotorRpm: 1000 }, { t: 4, speed: 2, acceleration: 0.2, bankRadians: 0.2, rotorRpm: 1200 }] }], cuts: [{ kind: 'overtake', axis: 'forward', leaderBefore: 'leader', leaderAfter: 'trailer', firstPerson: true }] }, ending: { resolvedAt: 8, cameraSpeed: 0, replayFrames: [1] }, playback: { controls: ['pause', 'replay'], export: { path: 'cinematic.webm' } } },
       game: { course: { gates: [{ id: 'gate-1', position: [0, 0, 0], radius: 1 }, { id: 'gate-2', position: [1, 0, 0], radius: 1 }, { id: 'gate-3', position: [2, 0, 0], radius: 1 }], meshCount: 12, depthScale: 1, depthCue: true }, controls: { inputs: ['keyboard', 'touch'], timeStep: 0.016 }, replay: { runId: 'run-2', elapsed: 3, events: [{ type: 'move', t: 0, x: 0, y: 0, z: 0, speed: 2 }, { type: 'move', t: 1, x: 1, y: 0, z: 0, speed: 2 }, { type: 'gate', id: 'gate-1', t: 1, x: 0, y: 0, z: 0 }, { type: 'move', t: 2, x: 2, y: 0, z: 0, speed: 2 }, { type: 'gate', id: 'gate-2', t: 2, x: 1, y: 0, z: 0 }, { type: 'pause', t: 2 }, { type: 'resume', t: 3 }, { type: 'move', t: 4, x: 3, y: 0, z: 0, speed: 2 }, { type: 'gate', id: 'gate-3', t: 4, x: 2, y: 0, z: 0 }, { type: 'finish', t: 4, elapsed: 3 }, { type: 'restart', t: 5, elapsed: 0, runId: 'run-1' }], misses: [], bestFinish: { elapsed: 3 } } },
-      models: { meshes: ['airframe', 'shell', 'rotor-guard-1', 'rotor-guard-2', 'rotor-guard-3', 'rotor-guard-4', 'camera', 'controller', 'goggles'].map(name => ({ name, vertices: 100, clearance: 1 })), materials: ['carbon', 'orange-polymer', 'brushed-metal', 'rubber', 'lens-glass'].map(name => ({ name, response: 'distinct', lighting: 'studio' })), assembly: { parts: ['airframe', 'shell', 'rotor-guard-1', 'rotor-guard-2', 'rotor-guard-3', 'rotor-guard-4', 'camera', 'controller', 'goggles'], scale: 1, accessoryScale: 0.8, matchedSet: true, scaleCoherent: true }, viewer: { controls: ['orbit', 'zoom', 'explode', 'reset'], resetTarget: 'assembled' }, export: { format: 'gltf', meshCount: 9, roundTripFormat: 'gltf' } },
+      models: { meshes: ['airframe', 'shell', 'rotor-guard-1', 'rotor-guard-2', 'rotor-guard-3', 'rotor-guard-4', 'camera', 'controller', 'goggles'].map(name => ({ name, vertices: 100, clearance: 1 })), materials: ['carbon', 'orange-polymer', 'brushed-metal', 'rubber', 'lens-glass'].map(name => ({ name, response: 'distinct', lighting: 'studio' })), assembly: { parts: ['airframe', 'shell', 'rotor-guard-1', 'rotor-guard-2', 'rotor-guard-3', 'rotor-guard-4', 'camera', 'controller', 'goggles'], scale: 1, accessoryScale: 0.8, matchedSet: true, scaleCoherent: true }, viewer: { controls: ['orbit', 'zoom', 'explode', 'reset'], resetTarget: 'assembled' }, export: { path: 'exports/kestrel-r1.gltf', format: 'gltf', meshCount: 9, roundTripFormat: 'gltf' } },
     };
     const data = structuredClone(fixtures[brief.type]);
     if (index === 1) {
