@@ -82,7 +82,7 @@ test('routes Responses to Messages with separate app credentials and private rou
   assert.ok(calls.every(call => call.redirect === 'manual' && call.headers['x-ais-project'] === base.SPECMARK_GATEWAY_PROJECT));
   assert.deepEqual(calls[0].body, {
     model: 'imaginary-writer-v2', input: [{ role: 'user', content: [{ type: 'input_text', text: 'Test prompt.' }] }],
-    instructions: writer.instructions, stream: true, store: false, reasoning: { effort: 'low', summary: 'auto' },
+    instructions: writer.instructions, stream: true, store: false, reasoning: { effort: 'low', summary: 'detailed' },
     text: { format: { type: 'json_object' } },
   });
   assert.equal(calls[1].headers['anthropic-version'], '2023-06-01');
@@ -337,7 +337,7 @@ test('advertises named effort choices and applies each step capability and defau
   const result = await gateway.run({ modelId: 'route', settings: { effort: 'high' } });
   assert.deepEqual([
     calls[0].reasoning.effort, calls[1].output_config.effort, calls[2].generationConfig.thinkingConfig,
-  ], ['high', 'medium', undefined]);
+  ], ['high', 'medium', { includeThoughts: true }]);
   assert.deepEqual(result.metrics.models.map(model => model.appliedEffort), ['high', 'medium', null]);
   assert.equal(result.metrics.models[2].modelSource, 'missing');
   assert.equal(result.metrics.models[2].responseModel, null);
@@ -525,7 +525,7 @@ test('streams reasoning.summary across responses (default on), messages, gemini,
 
   const responsesEvents = [];
   await gateway.run({ modelId: 'codex-default', prompt: 'Hi', onEvent: e => responsesEvents.push(e) });
-  assert.deepEqual(calls[0].body.reasoning, { summary: 'auto' });
+  assert.deepEqual(calls[0].body.reasoning, { summary: 'detailed' });
   assert.equal(responsesEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text).join(''), 'Planning steps.');
 
   await gateway.run({ modelId: 'codex-optout', prompt: 'Hi', settings: { stream: false } });
@@ -544,6 +544,9 @@ test('streams reasoning.summary across responses (default on), messages, gemini,
 
   await gateway.run({ modelId: 'gemini-zero', prompt: 'Hi', settings: { effort: 'off' } });
   assert.deepEqual(calls[4].body.generationConfig.thinkingConfig, { thinkingBudget: 0 });
+
+  await gateway.run({ modelId: 'gemini-zero', prompt: 'Hi' });
+  assert.deepEqual(calls[5].body.generationConfig.thinkingConfig, { includeThoughts: true });
 });
 
 test('Anthropic messages enables adaptive summarized thinking unless temperature is set or reasoningSummaries is false', async () => {
@@ -740,4 +743,42 @@ test('preserves stopReason and sets truncated: true on token-limit truncation ac
   assert.equal(geminiRun.stopReason, 'MAX_TOKENS');
   assert.equal(geminiRun.truncated, true);
   assert.equal(geminiRun.metrics.truncated, true);
+});
+
+test('Anthropic messages emits live thinkingActive frames and throttled thinking.active heartbeats', async () => {
+  assert.deepEqual(
+    messages.frame({ type: 'content_block_start', content_block: { type: 'thinking', thinking: '' } }),
+    { thinkingActive: true },
+  );
+  assert.deepEqual(
+    messages.frame({ type: 'content_block_start', content_block: { type: 'redacted_thinking', data: 'opaque' } }),
+    { thinkingActive: true },
+  );
+  assert.deepEqual(
+    messages.frame({ type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'sig-1' } }),
+    { thinkingActive: true },
+  );
+
+  const claudeSilent = {
+    id: 'claude-silent', protocol: 'anthropic-messages', route: '/gateway/claude-silent/v1',
+    upstreamModel: 'claude-opus-5-6', credential: 'REVIEWER',
+  };
+  const gateway = createGateway(env([claudeSilent]), async () => sse([
+    frame({ type: 'message_start', message: { model: 'claude-opus-5-6', usage: { input_tokens: 20, output_tokens: 1 } } }),
+    frame({ type: 'content_block_start', content_block: { type: 'redacted_thinking', data: 'opaque' } }),
+    frame({ type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'sig-1' } }),
+    frame({ type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'sig-2' } }),
+    frame({ type: 'content_block_start', content_block: { type: 'text', text: '' } }),
+    frame({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done.' } }),
+    frame({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 8 } }),
+    frame({}, 'message_stop'),
+  ], 'text/event-stream'));
+
+  const events = [];
+  const result = await gateway.run({ modelId: 'claude-silent', prompt: 'Think', onEvent: e => events.push(e) });
+  assert.equal(result.output, 'Done.');
+  const heartbeats = events.filter(e => e.type === 'thinking.active');
+  // Emits immediately on first thinking frame and throttles rapid consecutive frames.
+  assert.equal(heartbeats.length, 1);
+  assert.equal(heartbeats[0].phase, 'thinking');
 });

@@ -1,8 +1,8 @@
 import { creativeBriefs } from '../scenarios/creative-briefs.js';
 import {
   checkSummary, compactElapsed, costText, duration, firstPassClean, formatNumber, isActive, isLaneTruncated,
-  laneStopReason, modeLabel, money, rankedLanes, ratingLabels, resourceRows, runTotals, sumIfKnown, timeline,
-  truncationNotice, wallMs,
+  laneLiveProgress, laneStopReason, modeLabel, money, rankedLanes, ratingLabels, resourceRows, runTotals,
+  sumIfKnown, timeline, truncationNotice, wallMs,
 } from './runs.js';
 import { providerLogo } from './logos.js';
 import { questionContext, timingText, waitingForLane } from './questions.js';
@@ -117,8 +117,33 @@ function formatThoughtDuration(ms) {
   return compactElapsed(ms);
 }
 
+const priorStepBoundaryTypes = new Set(['output.delta', 'tool.called', 'tool.completed', 'tool.failed', 'agent.completed']);
+const nextStepBoundaryTypes = new Set(['output.delta', 'tool.called', 'agent.completed']);
+
 function reasoningTiming(item, activity, index, run, lane, liveThinking, now) {
-  const startMs = parseTime(item.occurredAt) ?? laneStartedAtMs(run, lane);
+  let stepStartIndex = 0;
+  let hasPriorStep = false;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (activity[i].type === 'agent.started') {
+      stepStartIndex = i;
+      hasPriorStep = activity.slice(0, i).some(prev => prev.type === 'agent.completed' || prev.type === 'agent.started');
+      break;
+    }
+  }
+  let priorBoundary = null;
+  for (let i = index - 1; i >= stepStartIndex; i -= 1) {
+    if (priorStepBoundaryTypes.has(activity[i].type)) {
+      priorBoundary = activity[i];
+      break;
+    }
+  }
+  const initialBlock = !priorBoundary;
+  const startMs = initialBlock
+    ? (hasPriorStep
+      ? (parseTime(activity[stepStartIndex]?.occurredAt) ?? laneStartedAtMs(run, lane) ?? parseTime(item.occurredAt))
+      : (laneStartedAtMs(run, lane) ?? parseTime(activity[stepStartIndex]?.occurredAt) ?? parseTime(item.occurredAt)))
+    : (parseTime(priorBoundary.endedAt) ?? parseTime(priorBoundary.occurredAt) ?? parseTime(item.occurredAt));
+
   if (liveThinking) {
     return {
       startMs,
@@ -126,13 +151,44 @@ function reasoningTiming(item, activity, index, run, lane, liveThinking, now) {
       durationMs: null,
     };
   }
-  const nextEvent = activity.slice(index + 1).find(next => parseTime(next.occurredAt) !== null);
-  const endMs = parseTime(nextEvent?.occurredAt) ?? parseTime(lane?.finishedAt) ?? parseTime(item.endedAt);
+  const nextBoundary = activity.slice(index + 1).find(next =>
+    nextStepBoundaryTypes.has(next.type) && parseTime(next.occurredAt) !== null);
+  const endMs = parseTime(nextBoundary?.occurredAt) ?? parseTime(lane?.finishedAt) ?? parseTime(item.endedAt);
+  let durationMs = startMs !== null && endMs !== null ? Math.max(0, endMs - startMs) : null;
+  if (durationMs === null && initialBlock && Number.isFinite(lane?.metrics?.ttftMs) && lane.metrics.ttftMs >= 0) {
+    durationMs = lane.metrics.ttftMs;
+  }
   return {
     startMs,
     elapsedMs: null,
-    durationMs: startMs !== null && endMs !== null ? Math.max(0, endMs - startMs) : null,
+    durationMs,
   };
+}
+
+function formatActivityAge(ms) {
+  if (!Number.isFinite(ms) || ms < 5000) return 'Active now';
+  return `Active ${compactElapsed(ms)} ago`;
+}
+
+function formatStreamMetrics({ chars = 0, lines = 0, tokens = null } = {}) {
+  const parts = [];
+  if (chars > 0) parts.push(`${formatNumber(chars)} chars`);
+  if (lines > 0) parts.push(`${formatNumber(lines)} ${lines === 1 ? 'line' : 'lines'}`);
+  if (Number.isFinite(tokens) && tokens > 0) parts.push(`${formatNumber(tokens)} tok`);
+  return parts.join(' · ');
+}
+
+function renderReasoningContent(text) {
+  const container = element('div', 'reasoning-content');
+  const paragraphs = String(text ?? '').trim().split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
+  if (!paragraphs.length) {
+    container.append(element('p', 'event-text', String(text ?? '')));
+    return container;
+  }
+  for (const para of paragraphs) {
+    container.append(element('p', 'event-text', para));
+  }
+  return container;
 }
 
 export function updateLiveTimers(root, now = Date.now()) {
@@ -143,10 +199,15 @@ export function updateLiveTimers(root, now = Date.now()) {
     const prefix = timer.dataset?.timerPrefix ?? timer.getAttribute?.('data-timer-prefix') ?? '';
     timer.textContent = `${prefix}${compactElapsed(Math.max(0, now - startMs))}`;
   }
+  for (const badge of root.querySelectorAll('[data-activity-at]')) {
+    const atMs = Number(badge.dataset?.activityAt ?? badge.getAttribute?.('data-activity-at'));
+    if (!Number.isFinite(atMs)) continue;
+    badge.textContent = formatActivityAge(Math.max(0, now - atMs));
+  }
 }
 
 function buildActivity(activity, run, lane, editor, answer, busy, options = {}) {
-  const { announce, expandedCodeBlocks, onToggleCodeExpand, now = Date.now() } = options;
+  const { announce, expandedCodeBlocks, onToggleCodeExpand, now = Date.now(), progress = laneLiveProgress(run, lane) } = options;
   const thread = element('div', 'chat-activity');
   const routine = item => item.type.startsWith('tool.')
     || item.type.startsWith('lane.') || item.type === 'agent.started';
@@ -171,12 +232,22 @@ function buildActivity(activity, run, lane, editor, answer, busy, options = {}) 
         elapsedNode.dataset.timerStart = String(timing.startMs);
         elapsedNode.dataset.timerPrefix = '· ';
       }
-      const summary = element('summary', '', icon('thought'), labelNode, elapsedNode, icon('chevron'));
+      let metaNode = null;
+      if (liveThinking) {
+        const metaText = formatStreamMetrics({
+          chars: item.text.length,
+          tokens: progress.reasoningTokens,
+        });
+        if (metaText) metaNode = element('span', 'reasoning-meta', `· ${metaText}`);
+      }
+      const pulse = liveThinking ? element('span', 'status-pulse status-pulse-thought') : null;
+      if (pulse) pulse.setAttribute('aria-hidden', 'true');
+      const summary = element('summary', '', icon('thought'), pulse, labelNode, elapsedNode, metaNode, icon('chevron'));
       const details = element('details', liveThinking ? 'reasoning-block is-thinking' : 'reasoning-block', summary);
       details.dataset.entry = `reasoning-${item.sequence ?? index}`;
       details.dataset.type = 'reasoning.summary';
       details.open = liveThinking;
-      details.append(element('div', 'reasoning-content', element('p', 'event-text', item.text)));
+      details.append(renderReasoningContent(item.text));
       thread.append(details);
       continue;
     }
@@ -226,7 +297,23 @@ function buildActivity(activity, run, lane, editor, answer, busy, options = {}) 
       if (isStreaming) {
         const pulse = element('span', 'status-pulse');
         pulse.setAttribute('aria-hidden', 'true');
-        message.append(element('div', 'chat-streaming-indicator', pulse, element('span', '', 'Streaming…')));
+        const lineCount = item.text ? item.text.replace(/\r?\n$/, '').split(/\r\n?|\n/).length : 0;
+        const metricsText = formatStreamMetrics({
+          chars: item.text.length,
+          lines: lineCount,
+          tokens: progress.outputTokens,
+        });
+        const startMs = laneStartedAtMs(run, lane);
+        const elapsedMs = startMs !== null ? Math.max(0, now - startMs) : 0;
+        const timer = startMs !== null ? element('span', 'chat-elapsed', compactElapsed(elapsedMs)) : null;
+        if (timer) timer.dataset.timerStart = String(startMs);
+        const indicator = element('div', 'chat-streaming-indicator',
+          pulse,
+          element('span', 'chat-streaming-label', 'Streaming response…'),
+          metricsText && element('span', 'chat-streaming-metrics', metricsText),
+          timer);
+        indicator.dataset.phase = 'streaming';
+        message.append(indicator);
       }
       thread.append(message);
       continue;
@@ -359,9 +446,10 @@ export function buildLane(run, lane, model, announce, editor, answer, busy, opti
   article.setAttribute('aria-label', model.label ?? model.id);
   article.append(element('header', 'lane-header', heading, stateLabel(status, status === 'truncated' ? notice?.label : undefined)));
   const activity = timeline(run, lane);
+  const progress = laneLiveProgress(run, lane);
   const banner = truncated ? truncationBanner(lane) : null;
   const body = element('div', 'transcript', ...(banner ? [banner] : []), buildActivity(activity, run, lane, editor, answer, busy, {
-    announce, expandedCodeBlocks, onToggleCodeExpand, now,
+    announce, expandedCodeBlocks, onToggleCodeExpand, now, progress,
   }));
   if (run.id) {
     body.tabIndex = 0;
@@ -388,17 +476,31 @@ export function buildLane(run, lane, model, announce, editor, answer, busy, opti
   } else if (completed) {
     body.append(element('p', 'subtle', 'No text returned.'));
   } else if (lane.status === 'running' && !hasStream && !hasThinking && !activity.some(item => item.question)) {
-    const connected = isLaneConnected(run, lane);
+    const connected = progress.connected || isLaneConnected(run, lane);
+    const activeThinking = progress.hasThinkingHeartbeat;
     const startMs = laneStartedAtMs(run, lane);
     const elapsedMs = startMs !== null ? Math.max(0, now - startMs) : 0;
-    const pulse = element('span', 'status-pulse');
+    const pulse = element('span', activeThinking ? 'status-pulse status-pulse-thought' : 'status-pulse');
     pulse.setAttribute('aria-hidden', 'true');
-    const label = element('span', 'chat-status-label reasoning-shimmer',
-      connected ? 'Connected · model is thinking…' : 'Connecting to provider…');
+    const labelText = activeThinking
+      ? 'Reasoning active…'
+      : connected ? 'Connected · model is thinking…' : 'Connecting to provider…';
+    const label = element('span', 'chat-status-label reasoning-shimmer', labelText);
+    const lastActivityMs = parseTime(progress.lastActivityAt);
+    const activityBadge = activeThinking && lastActivityMs !== null
+      ? element('span', 'chat-activity-age', formatActivityAge(Math.max(0, now - lastActivityMs)))
+      : null;
+    if (activityBadge) activityBadge.dataset.activityAt = String(lastActivityMs);
+    const tokenText = formatStreamMetrics({ tokens: progress.reasoningTokens ?? progress.outputTokens });
+    const metricsBadge = tokenText ? element('span', 'chat-status-metrics', tokenText) : null;
     const timer = element('span', 'chat-elapsed', compactElapsed(elapsedMs));
     if (startMs !== null) timer.dataset.timerStart = String(startMs);
-    const statusRow = element('div', 'chat-status-row', pulse, label, timer);
-    statusRow.dataset.phase = connected ? 'thinking' : 'connecting';
+    const meta = (activityBadge || metricsBadge)
+      ? element('span', 'chat-status-meta', activityBadge, metricsBadge)
+      : null;
+    const statusRow = element('div', 'chat-status-row', pulse, label, meta, timer);
+    statusRow.dataset.phase = activeThinking || connected ? 'thinking' : 'connecting';
+    if (activeThinking) statusRow.dataset.heartbeat = 'active';
     body.append(statusRow);
   }
   article.append(body);
@@ -526,7 +628,7 @@ function resourcePanel(resources) {
 
 const summaryStates = new WeakMap();
 const transcriptScrollStates = new WeakMap();
-export const STICKY_SCROLL_THRESHOLD_PX = 48;
+export const STICKY_SCROLL_THRESHOLD_PX = 32;
 
 export function isNearBottom(element, threshold = STICKY_SCROLL_THRESHOLD_PX) {
   if (!element) return true;
@@ -534,8 +636,29 @@ export function isNearBottom(element, threshold = STICKY_SCROLL_THRESHOLD_PX) {
   return scrollHeight - scrollTop - clientHeight <= threshold;
 }
 
+function reasoningContainers(transcript) {
+  const blocks = transcript?.querySelectorAll?.('.reasoning-block[open]') ?? [];
+  if (blocks.length) {
+    const items = [];
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i];
+      const content = block.querySelector?.('.reasoning-content');
+      if (!content) continue;
+      const entry = block.dataset?.entry ?? block.getAttribute?.('data-entry') ?? String(i);
+      items.push({ entry, content });
+    }
+    if (items.length) return items;
+  }
+  const contents = transcript?.querySelectorAll?.('.reasoning-block[open] .reasoning-content') ?? [];
+  return [...contents].map((content, i) => ({
+    entry: content.closest?.('.reasoning-block')?.dataset?.entry ?? String(i),
+    content,
+  }));
+}
+
 export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX) {
   const stickyByLane = new Map();
+  const reasoningStickyByKey = new Map();
   const codeStickyByKey = new Map();
   const codeExpandedByLane = new Map();
   const userToggledDetails = new Map();
@@ -545,6 +668,7 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
     if (runId !== nextRunId) {
       runId = nextRunId ?? null;
       stickyByLane.clear();
+      reasoningStickyByKey.clear();
       codeStickyByKey.clear();
       codeExpandedByLane.clear();
       userToggledDetails.clear();
@@ -553,6 +677,11 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
 
   function isSticky(laneId) {
     return stickyByLane.has(laneId) ? stickyByLane.get(laneId) : true;
+  }
+
+  function isReasoningSticky(laneId, entry = '0') {
+    const key = `${laneId}:${entry}`;
+    return reasoningStickyByKey.has(key) ? reasoningStickyByKey.get(key) : true;
   }
 
   function isCodeSticky(laneId, codeIndex) {
@@ -580,11 +709,49 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
     return userToggledDetails.has(key) ? userToggledDetails.get(key) : undefined;
   }
 
+  function capture(laneId, transcript) {
+    const previousReasoningScrollTops = new Map();
+    const previousCodeScrollTops = new Map();
+    if (!transcript) {
+      return { previousScrollTop: undefined, previousReasoningScrollTops, previousCodeScrollTops };
+    }
+    const previousScrollTop = transcript.scrollTop;
+    if ((transcript.scrollHeight ?? 0) > (transcript.clientHeight ?? 0)) {
+      stickyByLane.set(laneId, isNearBottom(transcript, threshold));
+    }
+    for (const { entry, content } of reasoningContainers(transcript)) {
+      previousReasoningScrollTops.set(entry, content.scrollTop);
+      if ((content.scrollHeight ?? 0) > (content.clientHeight ?? 0)) {
+        reasoningStickyByKey.set(`${laneId}:${entry}`, isNearBottom(content, threshold));
+      }
+    }
+    const codeBlocks = transcript.querySelectorAll?.('.answer-code') ?? [];
+    for (let i = 0; i < codeBlocks.length; i += 1) {
+      const block = codeBlocks[i];
+      const pre = block.querySelector?.('pre');
+      if (!pre) continue;
+      const rawIndex = block.dataset?.codeIndex ?? block.getAttribute?.('data-code-index');
+      const codeIndex = rawIndex !== undefined && rawIndex !== null ? Number(rawIndex) : i;
+      previousCodeScrollTops.set(codeIndex, pre.scrollTop);
+      if ((pre.scrollHeight ?? 0) > (pre.clientHeight ?? 0)) {
+        codeStickyByKey.set(`${laneId}:${codeIndex}`, isNearBottom(pre, threshold));
+      }
+    }
+    return { previousScrollTop, previousReasoningScrollTops, previousCodeScrollTops };
+  }
+
   function bind(laneId, transcript) {
     if (!stickyByLane.has(laneId)) stickyByLane.set(laneId, true);
     transcript.addEventListener?.('scroll', () => {
       stickyByLane.set(laneId, isNearBottom(transcript, threshold));
     }, { passive: true });
+    for (const { entry, content } of reasoningContainers(transcript)) {
+      const key = `${laneId}:${entry}`;
+      if (!reasoningStickyByKey.has(key)) reasoningStickyByKey.set(key, true);
+      content.addEventListener?.('scroll', () => {
+        reasoningStickyByKey.set(key, isNearBottom(content, threshold));
+      }, { passive: true });
+    }
     const codeBlocks = transcript.querySelectorAll?.('.answer-code') ?? [];
     for (let i = 0; i < codeBlocks.length; i += 1) {
       const block = codeBlocks[i];
@@ -597,6 +764,16 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
       pre.addEventListener?.('scroll', () => {
         codeStickyByKey.set(key, isNearBottom(pre, threshold));
       }, { passive: true });
+    }
+  }
+
+  function applyReasoningScrolls(laneId, transcript, { follow = false, previousReasoningScrollTops } = {}) {
+    for (const { entry, content } of reasoningContainers(transcript)) {
+      if (follow && isReasoningSticky(laneId, entry)) {
+        content.scrollTop = content.scrollHeight;
+      } else if (previousReasoningScrollTops?.has(entry)) {
+        content.scrollTop = previousReasoningScrollTops.get(entry);
+      }
     }
   }
 
@@ -616,36 +793,28 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
     }
   }
 
-  function apply(laneId, transcript, previousScrollTop, { follow = true, streaming = false, previousCodeScrollTops } = {}) {
-    if (follow && isSticky(laneId)) {
-      const pinToBottom = () => {
-        if (!isSticky(laneId)) return;
-        if (transcript.isConnected === false) return;
+  function apply(laneId, transcript, previousScrollTop, {
+    follow = true, streaming = false, previousCodeScrollTops, previousReasoningScrollTops,
+  } = {}) {
+    const syncContainers = () => {
+      if (transcript.isConnected === false) return;
+      if (follow && isSticky(laneId)) {
         transcript.scrollTop = transcript.scrollHeight;
-        const reasoningBlocks = transcript.querySelectorAll?.('.reasoning-block[open] .reasoning-content') ?? [];
-        const activeReasoning = reasoningBlocks[reasoningBlocks.length - 1];
-        if (activeReasoning) activeReasoning.scrollTop = activeReasoning.scrollHeight;
-        applyCodeScrolls(laneId, transcript, { streaming, previousCodeScrollTops });
-      };
-      pinToBottom();
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(pinToBottom);
-      return;
-    }
-    if (typeof previousScrollTop === 'number') {
-      transcript.scrollTop = previousScrollTop;
-    }
-    applyCodeScrolls(laneId, transcript, { streaming, previousCodeScrollTops });
-    if (streaming && typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        if (transcript.isConnected === false) return;
-        applyCodeScrolls(laneId, transcript, { streaming, previousCodeScrollTops });
-      });
+      } else if (typeof previousScrollTop === 'number') {
+        transcript.scrollTop = previousScrollTop;
+      }
+      applyReasoningScrolls(laneId, transcript, { follow, previousReasoningScrollTops });
+      applyCodeScrolls(laneId, transcript, { streaming, previousCodeScrollTops });
+    };
+    syncContainers();
+    if ((follow || streaming) && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(syncContainers);
     }
   }
 
   return {
-    syncRun, isSticky, isCodeSticky, expandedCodes, setCodeExpanded,
-    setDetailToggled, detailToggle, bind, apply,
+    syncRun, isSticky, isReasoningSticky, isCodeSticky, expandedCodes, setCodeExpanded,
+    setDetailToggled, detailToggle, capture, bind, apply,
   };
 }
 
@@ -1060,16 +1229,15 @@ export function showRun({
     const transcript = node.querySelector('.transcript');
     const old = previous.get(lane.modelId);
     let previousScrollTop;
-    const previousCodeScrollTops = new Map();
+    let previousReasoningScrollTops = new Map();
+    let previousCodeScrollTops = new Map();
     if (sameRun && old) {
       const previousTranscript = old.querySelector('.transcript');
-      previousScrollTop = previousTranscript?.scrollTop;
-      const oldCodeBlocks = previousTranscript?.querySelectorAll('.answer-code') ?? [];
-      for (let i = 0; i < oldCodeBlocks.length; i += 1) {
-        const pre = oldCodeBlocks[i].querySelector('pre');
-        const idx = Number(oldCodeBlocks[i].dataset.codeIndex ?? i);
-        if (pre) previousCodeScrollTops.set(idx, pre.scrollTop);
-      }
+      ({
+        previousScrollTop,
+        previousReasoningScrollTops,
+        previousCodeScrollTops,
+      } = scrollTracker.capture(lane.modelId, previousTranscript));
       if (previousTranscript === document.activeElement) focus = transcript;
       if (questionFocus && old.contains(document.activeElement)) focus = transcript;
       if (old.querySelector('.copy-response') === document.activeElement) {
@@ -1096,7 +1264,10 @@ export function showRun({
     }
     if (transcript) {
       scrollTracker.bind(lane.modelId, transcript);
-      scrollTargets.push([lane.modelId, transcript, previousScrollTop, lane.status === 'running', previousCodeScrollTops]);
+      scrollTargets.push([
+        lane.modelId, transcript, previousScrollTop, lane.status === 'running',
+        previousCodeScrollTops, previousReasoningScrollTops,
+      ]);
     }
     fragment.append(node);
   }
@@ -1113,8 +1284,10 @@ export function showRun({
   showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes, benchmarkOptions);
   lanes.scrollLeft = sameRun ? left : 0;
   const follow = Boolean(run && (isActive(run) || sameRun));
-  for (const [laneId, transcript, previousScrollTop, streaming, previousCodeScrollTops] of scrollTargets) {
-    scrollTracker.apply(laneId, transcript, previousScrollTop, { follow, streaming, previousCodeScrollTops });
+  for (const [laneId, transcript, previousScrollTop, streaming, previousCodeScrollTops, previousReasoningScrollTops] of scrollTargets) {
+    scrollTracker.apply(laneId, transcript, previousScrollTop, {
+      follow, streaming, previousCodeScrollTops, previousReasoningScrollTops,
+    });
   }
   focus?.focus({ preventScroll: true });
   editor.restore(lanes, questionFocus);

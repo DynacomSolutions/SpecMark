@@ -375,6 +375,75 @@ export function timeline(run, lane) {
   return items;
 }
 
+const connectedEventTypes = new Set([
+  'usage.recorded', 'message_start', 'response.created', 'response.in_progress',
+  'tool.called', 'thinking.active', 'reasoning.summary', 'output.delta',
+]);
+const activityEventTypes = new Set([
+  'thinking.active', 'reasoning.summary', 'output.delta', 'tool.called',
+  'usage.recorded', 'agent.started', 'lane.started',
+]);
+
+export function laneLiveProgress(run, lane) {
+  const laneId = lane?.id ?? lane?.modelId;
+  const events = (run?.events ?? [])
+    .filter(event => event.laneId === laneId || event.laneId === lane?.modelId)
+    .sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+
+  let connected = Boolean(lane?.metrics?.responseModel);
+  let hasThinkingHeartbeat = false;
+  let hasReasoningText = false;
+  let reasoningChars = 0;
+  let streamedOutput = '';
+  let lastActivityAt = null;
+  let heartbeatCount = 0;
+
+  for (const event of events) {
+    if (connectedEventTypes.has(event.type)) connected = true;
+    if (activityEventTypes.has(event.type) && event.occurredAt) lastActivityAt = event.occurredAt;
+    if (event.type === 'agent.started') {
+      reasoningChars = 0;
+      streamedOutput = '';
+      hasReasoningText = false;
+    } else if (event.type === 'thinking.active') {
+      hasThinkingHeartbeat = true;
+      heartbeatCount += 1;
+    } else if (event.type === 'reasoning.summary' && typeof event.text === 'string' && event.text.trim()) {
+      hasReasoningText = true;
+      reasoningChars += event.text.length;
+    } else if (event.type === 'output.delta' && typeof event.text === 'string') {
+      streamedOutput += event.text;
+    }
+  }
+
+  const outputText = streamedOutput || (typeof lane?.output === 'string' ? lane.output : '');
+  const outputChars = outputText.length;
+  const outputLines = outputText ? outputText.replace(/\r?\n$/, '').split(/\r\n?|\n/).length : 0;
+  const outputTokens = Number.isFinite(lane?.metrics?.outputTokens) && lane.metrics.outputTokens > 0
+    ? lane.metrics.outputTokens : null;
+  const reasoningTokens = Number.isFinite(lane?.metrics?.reasoningTokens) && lane.metrics.reasoningTokens > 0
+    ? lane.metrics.reasoningTokens : null;
+
+  let phase = 'connecting';
+  if (outputChars > 0) phase = 'streaming';
+  else if (hasThinkingHeartbeat || hasReasoningText) phase = 'thinking';
+  else if (connected) phase = 'connected';
+
+  return {
+    phase,
+    connected,
+    hasThinkingHeartbeat,
+    hasReasoningText,
+    heartbeatCount,
+    lastActivityAt,
+    reasoningChars,
+    outputChars,
+    outputLines,
+    outputTokens,
+    reasoningTokens,
+  };
+}
+
 // Never load a model-generated URL. Only accept an inline raster or a stored run attachment.
 export function safeImage(value) {
   if (typeof value !== 'string') return null;

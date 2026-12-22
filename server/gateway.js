@@ -609,11 +609,14 @@ function classifyAnswer(publish, redact) {
   };
 }
 
+const thinkingHeartbeatThrottleMs = 2500;
+
 function collector({ model, adapter, provenance, redact, emit, signal, startedAt, streaming, questionMode }) {
   let output = '';
   let seenOutput = false;
   let seenSummary = false;
   let seenThinking = false;
+  let lastThinkingHeartbeatAt = -Infinity;
   let stopReason = null;
   let ttftMs = null;
   let responseModel = null;
@@ -660,7 +663,15 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
         cancellation(signal);
       }
       if (frame.error) throw new GatewayError('UPSTREAM_ERROR', 'Gateway returned an error');
-      if (text(frame.thinking) || text(frame.reasoning)) seenThinking = true;
+      if (text(frame.thinking) || text(frame.reasoning) || frame.thinkingActive === true) seenThinking = true;
+      if (streaming && frame.thinkingActive === true && !seenOutput) {
+        const now = performance.now();
+        if (now - lastThinkingHeartbeatAt >= thinkingHeartbeatThrottleMs) {
+          lastThinkingHeartbeatAt = now;
+          await emit({ type: 'thinking.active', phase: 'thinking', modelId: model.id });
+          cancellation(signal);
+        }
+      }
       if (text(frame.stopReason)) stopReason = redact.text(frame.stopReason);
       if (text(frame.output) && (!frame.snapshot || !seenOutput)) {
         if (streaming && ttftMs === null) ttftMs = elapsed(startedAt);

@@ -330,11 +330,21 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.reasoning-elapsed, .chat-elapsed {
+.reasoning-elapsed, .reasoning-meta, .chat-elapsed, .chat-status-metrics, .chat-activity-age {
   flex: none;
   color: var(--subtle);
-  font-size: .78rem;
+  font-size: .76rem;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.reasoning-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-pulse-thought {
+  background: var(--thought);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--thought) 22%, transparent);
 }
 .reasoning-shimmer {
   background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--accent) 55%, var(--muted) 100%);
@@ -376,6 +386,9 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.reasoning-content .event-text + .event-text {
+  margin-top: .55rem;
+}
 .activity-disclosure {
   min-width: 0;
   max-width: 100%;
@@ -387,9 +400,11 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
 }
 .chat-status-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: .55rem;
+  gap: .4rem .55rem;
   min-width: 0;
+  max-width: 100%;
   margin-top: .5rem;
   padding: .55rem .75rem;
   border: 1px solid var(--line);
@@ -397,12 +412,31 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
   background: color-mix(in srgb, var(--raised) 45%, var(--inset));
   font-size: .84rem;
 }
+.chat-status-row[data-heartbeat="active"] {
+  border-color: color-mix(in srgb, var(--thought) 34%, var(--line));
+  background: color-mix(in srgb, var(--thought) 6%, var(--inset));
+}
 .chat-status-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+}
+.chat-status-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .5rem;
+  min-width: 0;
+}
+.chat-activity-age {
+  padding: .08rem .4rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--thought) 14%, transparent);
+  color: var(--thought);
+  font-size: .72rem;
+  font-weight: 550;
 }
 .chat-status-row .chat-elapsed { margin-left: auto; }
 .status-pulse {
@@ -432,12 +466,30 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
   margin: 0 0 .55rem;
 }
 .chat-streaming-indicator {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: .45rem;
-  margin-top: .6rem;
+  gap: .35rem .55rem;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: .65rem;
+  padding-top: .5rem;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   color: var(--subtle);
   font-size: .78rem;
+}
+.chat-streaming-label {
+  color: var(--muted);
+  font-weight: 500;
+}
+.chat-streaming-metrics {
+  min-width: 0;
+  color: var(--subtle);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.chat-streaming-indicator .chat-elapsed {
+  margin-left: auto;
 }
 .chat-activity details > .answer { padding: .55rem .65rem; }
 summary, .event-line {
