@@ -35,17 +35,20 @@ export function providerGroup(model) {
   if (model?.steps?.length) return { key: 'routes', label: 'Routes' };
   const raw = typeof model?.provider === 'string' ? model.provider.trim() : '';
   const lower = raw.toLowerCase();
-  if (lower === 'openai' || lower === 'codex') return { key: 'openai', label: 'OpenAI / Codex' };
+  if (lower === 'openai' || lower === 'codex') return { key: 'openai', label: 'OpenAI' };
   if (lower === 'anthropic' || lower === 'anthropic claude' || lower === 'claude') {
-    return { key: 'anthropic', label: 'Anthropic / Claude' };
+    return { key: 'anthropic', label: 'Anthropic' };
   }
   if (lower === 'google gemini' || lower === 'gemini' || lower === 'google') {
-    return { key: 'gemini', label: 'Google / Gemini' };
+    return { key: 'google', label: 'Google' };
   }
   if (['kimi', 'moonshot', 'moonshot ai', 'moonshotai'].includes(lower)) return { key: 'kimi', label: 'Kimi' };
-  if (lower === 'xai' || lower === 'x.ai' || lower === 'grok') return { key: 'grok', label: 'Grok / xAI' };
+  if (lower === 'xai' || lower === 'x.ai' || lower === 'grok') return { key: 'xai', label: 'xAI' };
   if (lower === 'z.ai' || lower === 'zai' || lower === 'zhipu') return { key: 'zai', label: 'Z.ai' };
   if (lower === 'opencode') return { key: 'opencode', label: 'OpenCode' };
+  if (lower === 'subq') return { key: 'subq', label: 'SubQ' };
+  if (lower === 'localllm') return { key: 'localllm', label: 'LocalLLM' };
+  if (lower === 'basalt') return { key: 'basalt', label: 'Basalt' };
   if (['amazon bedrock', 'aws bedrock', 'bedrock'].includes(lower)) return { key: 'bedrock', label: 'Bedrock' };
   return { key: lower || 'other', label: raw || 'Other' };
 }
@@ -202,12 +205,13 @@ function createCard(model, labels, callbacks) {
 export function setupModelPicker({ list, filter, all, clear, empty, summary, providers }, callbacks) {
   let catalogue;
   let cards = [];
+  let sections = [];
   let selected = [];
   let locked = true;
   let visible = [];
   let commonLevels = [];
   let activeProvider = 'all';
-  let providerButtons = [];
+  let providerTabs = [];
   const message = element('p');
   message.setAttribute('role', 'status');
   const actions = element('div', 'setup-reasoning-actions');
@@ -216,51 +220,115 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
   advisory.hidden = true;
   list.before(advisory);
 
+  function buildSections() {
+    const grouped = new Map();
+    for (const item of cards) {
+      let bucket = grouped.get(item.group.key);
+      if (!bucket) {
+        bucket = { group: item.group, cards: [] };
+        grouped.set(item.group.key, bucket);
+      }
+      bucket.cards.push(item);
+    }
+    sections = [...grouped.values()].map(({ group, cards: groupCards }) => {
+      const title = element('h4', 'setup-provider-section-title', group.label);
+      const countEl = element('span', 'setup-provider-section-count',
+        `${groupCards.length} ${groupCards.length === 1 ? 'model' : 'models'}`);
+      const selectedEl = element('span', 'setup-provider-section-selected');
+      selectedEl.hidden = true;
+      const header = element('div', 'setup-provider-section-header', title, countEl, selectedEl);
+      const grid = element('ul', 'setup-provider-section-grid', ...groupCards.map(item => item.card));
+      grid.setAttribute('aria-label', `${group.label} models`);
+      const sectionEl = element('li', 'setup-provider-section', header, grid);
+      sectionEl.dataset.providerGroup = group.key;
+      return { group, cards: groupCards, element: sectionEl, countEl, selectedEl };
+    });
+    list.replaceChildren(...sections.map(section => section.element));
+  }
+
   function renderProviderFilters() {
     if (!providers) return;
-    const counts = new Map();
-    for (const item of cards) {
-      const existing = counts.get(item.group.key);
-      if (existing) existing.count += 1;
-      else counts.set(item.group.key, { ...item.group, count: 1 });
+    if (activeProvider !== 'all' && !sections.some(section => section.group.key === activeProvider)) {
+      activeProvider = 'all';
     }
-    if (activeProvider !== 'all' && !counts.has(activeProvider)) activeProvider = 'all';
-    const groups = [...counts.values()];
-    providers.hidden = groups.length < 2;
+    providers.hidden = sections.length < 2;
     if (providers.hidden) {
-      providerButtons = [];
+      providerTabs = [];
       providers.replaceChildren();
       return;
     }
-    const defs = [{ key: 'all', label: 'All', count: cards.length }, ...groups];
-    providerButtons = defs.map(group => {
-      const button = element('button', 'setup-provider-pill', `${group.label} (${group.count})`);
+    const defs = [
+      { key: 'all', label: 'All', count: cards.length },
+      ...sections.map(section => ({ key: section.group.key, label: section.group.label, count: section.cards.length })),
+    ];
+    providerTabs = defs.map(group => {
+      const labelEl = element('span', 'setup-provider-tab-label', group.label);
+      const countEl = element('span', 'setup-provider-count', `(${group.count})`);
+      const selectedEl = element('span', 'setup-provider-selected');
+      selectedEl.hidden = true;
+      const button = element('button', 'setup-provider-pill', labelEl, countEl, selectedEl);
       button.type = 'button';
       button.dataset.provider = group.key;
-      button.setAttribute('aria-pressed', String(activeProvider === group.key));
-      button.classList.toggle('is-active', activeProvider === group.key);
+      button.setAttribute('role', 'tab');
+      const active = activeProvider === group.key;
+      button.setAttribute('aria-selected', String(active));
+      button.setAttribute('aria-pressed', String(active));
+      button.classList.toggle('is-active', active);
       button.onclick = () => {
         activeProvider = group.key;
-        for (const pill of providerButtons) {
-          const active = pill.dataset.provider === activeProvider;
-          pill.classList.toggle('is-active', active);
-          pill.setAttribute('aria-pressed', String(active));
+        for (const tab of providerTabs) {
+          const isActive = tab.button.dataset.provider === activeProvider;
+          tab.button.classList.toggle('is-active', isActive);
+          tab.button.setAttribute('aria-selected', String(isActive));
+          tab.button.setAttribute('aria-pressed', String(isActive));
         }
         filterCards();
       };
-      return button;
+      return { key: group.key, button, selectedEl };
     });
-    providers.replaceChildren(...providerButtons);
+    providers.replaceChildren(...providerTabs.map(tab => tab.button));
+  }
+
+  function updateSelectionBadges() {
+    const selectedSet = new Set(selected);
+    const byGroup = new Map();
+    for (const section of sections) {
+      const count = section.cards.filter(item => selectedSet.has(item.model.id)).length;
+      byGroup.set(section.group.key, count);
+      const text = count > 0 ? `${count} selected` : '';
+      if (section.selectedEl.textContent !== text) section.selectedEl.textContent = text;
+      section.selectedEl.hidden = count === 0;
+    }
+    for (const tab of providerTabs) {
+      const count = tab.key === 'all' ? selected.length : (byGroup.get(tab.key) ?? 0);
+      const text = count > 0 ? `${count} selected` : '';
+      if (tab.selectedEl.textContent !== text) tab.selectedEl.textContent = text;
+      tab.selectedEl.hidden = count === 0;
+    }
   }
 
   function filterCards() {
     const needle = filter.value.trim().toLowerCase();
-    visible = cards.filter(item => {
-      const matchesProvider = activeProvider === 'all' || item.group.key === activeProvider;
-      const matchesSearch = !needle || item.search.includes(needle);
-      item.card.hidden = !(matchesProvider && matchesSearch);
-      return !item.card.hidden;
-    });
+    visible = [];
+    for (const section of sections) {
+      const matchesProvider = activeProvider === 'all' || section.group.key === activeProvider;
+      let visibleInSection = 0;
+      for (const item of section.cards) {
+        const matchesSearch = !needle || item.search.includes(needle);
+        const show = matchesProvider && matchesSearch;
+        item.card.hidden = !show;
+        if (show) {
+          visible.push(item);
+          visibleInSection += 1;
+        }
+      }
+      section.element.hidden = visibleInSection === 0;
+      const total = section.cards.length;
+      const countText = needle
+        ? `${visibleInSection} / ${total}`
+        : `${total} ${total === 1 ? 'model' : 'models'}`;
+      if (section.countEl.textContent !== countText) section.countEl.textContent = countText;
+    }
     empty.hidden = !catalogue || visible.length > 0;
     all.disabled = locked || !visible.length || visible.every(item => item.checkbox.checked);
     clear.disabled = locked || !visible.length || visible.every(item => !item.checkbox.checked);
@@ -281,13 +349,13 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
       catalogue = models;
       const labels = new Map(models.map(model => [model.id, model.label ?? model.id]));
       cards = models.map(model => createCard(model, labels, callbacks));
-      list.replaceChildren(...cards.map(item => item.card));
+      buildSections();
       renderProviderFilters();
     }
     selected = selection;
     locked = disabled;
     filter.disabled = locked;
-    for (const pill of providerButtons) pill.disabled = locked;
+    for (const tab of providerTabs) tab.button.disabled = locked;
     const comparison = reasoningComparison(models, selected, settings);
     for (const { card, checkbox, effort, efforts, mode, modes, temperature, maxTokens, status, model } of cards) {
       const checked = selected.includes(model.id);
@@ -345,6 +413,7 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
     }
     const label = `${selected.length} selected`;
     if (summary.textContent !== label) summary.textContent = label;
+    updateSelectionBadges();
     filterCards();
   };
 }

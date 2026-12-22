@@ -73,13 +73,15 @@ test('discovers models across all SPECMARK_GATEWAY_KEY_* providers using exact A
   assert.equal(byId.has('text-embedding-3-large'), false);
   assert.equal(byId.has('text-embedding-004'), false);
   assert.deepEqual(byId.get('gpt-6.2-sol').efforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(byId.get('gpt-6.2-sol').modes, ['fast']);
   assert.equal(byId.get('gpt-6.2-sol').provider, 'OpenAI');
   assert.deepEqual(byId.get('claude-opus-5-5').efforts, ['low', 'medium', 'high', 'max']);
+  assert.deepEqual(byId.get('claude-opus-5-5').modes, ['fast']);
   assert.equal(byId.get('claude-opus-5-5').label, 'Claude Opus 5.5');
   assert.equal(byId.get('claude-opus-5-5').provider, 'Anthropic');
   assert.deepEqual(byId.get('gemini-4-neon').efforts, ['minimal', 'low', 'medium', 'high']);
   assert.equal(byId.get('gemini-4-neon').label, 'Gemini 4 Neon');
-  assert.equal(byId.get('gemini-4-neon').provider, 'Google Gemini');
+  assert.equal(byId.get('gemini-4-neon').provider, 'Google');
   assert.deepEqual(byId.get('grok-4-reasoning').efforts, ['low', 'medium', 'high']);
   assert.deepEqual(byId.get('kimi-k2-thinking').efforts, ['low', 'medium', 'high']);
   assert.deepEqual(byId.get('glm-4.7').efforts, ['low', 'medium', 'high']);
@@ -370,6 +372,92 @@ test('enriches multiple static Gemini entries sharing an upstream model when dis
   const byId = new Map(gateway.models.map(model => [model.id, model]));
   assert.deepEqual(byId.get('gemini-helium-a').efforts, ['low', 'medium', 'high', 'xhigh']);
   assert.deepEqual(byId.get('gemini-helium-b').efforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(byId.get('gemini-helium-a').provider, 'Google');
+  assert.equal(byId.get('gemini-helium-b').provider, 'Google');
+});
+
+test('infers native fast modes for discovered Claude Opus and Codex models and forwards wire fields', async () => {
+  const requests = [];
+  const staticModels = [
+    {
+      id: 'codex-baseline',
+      upstreamModel: 'gpt-6.2-sol',
+      label: 'GPT-6.2 Sol Baseline',
+      provider: 'OpenAI',
+      protocol: 'responses',
+      route: '/gateway/specmark-codex/v1',
+      credential: 'CODEX',
+      efforts: ['medium', 'high'],
+    },
+  ];
+  const env = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
+    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
+    SPECMARK_MODELS: JSON.stringify(staticModels),
+  };
+
+  const gateway = createGateway(env, async (url, init) => {
+    const pathname = new URL(url).pathname;
+    if (init.method === 'GET' && pathname === '/gateway/specmark-codex/models') {
+      return Response.json({
+        models: [
+          { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol' },
+          { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra' },
+        ],
+      });
+    }
+    if (init.method === 'GET' && pathname === '/gateway/specmark-claude/v1/models') {
+      return Response.json({
+        data: [
+          { id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5' },
+          { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' },
+        ],
+      });
+    }
+    const body = JSON.parse(init.body);
+    requests.push({ pathname, body });
+    if (pathname.endsWith('/responses')) {
+      return Response.json({
+        model: body.model,
+        service_tier: body.service_tier ?? 'default',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Codex fast ok' }] }],
+        usage: { input_tokens: 5, output_tokens: 3 },
+      });
+    }
+    return Response.json({
+      model: body.model,
+      content: [{ type: 'text', text: 'Claude fast ok' }],
+      usage: { input_tokens: 5, output_tokens: 3, speed: body.speed ?? 'standard' },
+    });
+  });
+
+  await gateway.refreshModels({ force: true });
+  const byId = new Map(gateway.models.map(model => [model.id, model]));
+  assert.deepEqual(byId.get('codex-baseline').modes, ['fast']);
+  assert.deepEqual(byId.get('gpt-6.2-astra').modes, ['fast']);
+  assert.deepEqual(byId.get('claude-opus-5-5').modes, ['fast']);
+  assert.equal(byId.get('claude-sonnet-5-5').modes, undefined);
+  assert.doesNotMatch(JSON.stringify(gateway.models), /modeMap|serviceTier|"speed"/);
+
+  const codexResult = await gateway.run({
+    modelId: 'gpt-6.2-astra',
+    prompt: 'Hello Codex',
+    settings: { mode: 'fast', stream: false },
+  });
+  assert.equal(codexResult.output, 'Codex fast ok');
+  assert.equal(requests[0].body.service_tier, 'fast');
+  assert.equal(codexResult.metrics.models[0].responseServiceTier, 'fast');
+
+  const claudeResult = await gateway.run({
+    modelId: 'claude-opus-5-5',
+    prompt: 'Hello Claude',
+    settings: { mode: 'fast', stream: false },
+  });
+  assert.equal(claudeResult.output, 'Claude fast ok');
+  assert.equal(requests[1].body.speed, 'fast');
+  assert.equal(claudeResult.metrics.models[0].responseSpeed, 'fast');
 });
 
 test('collapses Gemini level-suffixed models into one base model with canonical efforts and clean labels', async () => {

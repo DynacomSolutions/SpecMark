@@ -132,7 +132,7 @@ test('inline model cards render reasoning, temperature and max tokens directly w
 
   // Verify provider filter pills exist and filter cards cleanly.
   const pills = walk(providers, el => el.classList.contains('setup-provider-pill'));
-  assert.deepEqual(pills.map(p => p.dataset.provider), ['all', 'openai', 'anthropic', 'gemini']);
+  assert.deepEqual(pills.map(p => p.dataset.provider), ['all', 'openai', 'anthropic', 'google']);
   pills.find(p => p.dataset.provider === 'anthropic').onclick();
   assert.equal(cards[0].hidden, true);
   assert.equal(cards[1].hidden, false);
@@ -169,4 +169,104 @@ test('inline model cards render reasoning, temperature and max tokens directly w
       'claude-opus-5-5': { effort: 'high', temperature: 0.2, maxTokens: 16384 },
     },
   });
+});
+
+test('groups models into provider sections, normalizes Google labels, tracks selected counts across tabs, and renders mode dropdowns', t => {
+  const restore = installFakeDom();
+  t.after(restore);
+
+  const models = [
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', provider: 'Anthropic', efforts: ['low', 'medium', 'high', 'max'], modes: ['fast', 'ultracode'] },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: 'OpenAI', efforts: ['low', 'medium', 'high', 'xhigh'], modes: ['fast', 'ultrafast'] },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon', provider: 'Google', efforts: ['minimal', 'low', 'medium', 'high'] },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', provider: 'Google Gemini', efforts: ['low', 'high'] },
+  ];
+
+  const list = createFakeElement('ul');
+  const filter = createFakeElement('input');
+  const all = createFakeElement('button');
+  const clear = createFakeElement('button');
+  const empty = createFakeElement('p');
+  const summary = createFakeElement('span');
+  const providers = createFakeElement('div');
+
+  let selected = ['claude-opus-5-5', 'gemini-4-neon'];
+  let settings = {};
+  const rerender = () => update(models, selected, settings, false);
+  const update = setupModelPicker({ list, filter, all, clear, empty, summary, providers }, {
+    toggle(id, checked) {
+      selected = checked ? [...new Set([...selected, id])] : selected.filter(item => item !== id);
+      rerender();
+    },
+    select(ids) {
+      selected = ids;
+      rerender();
+    },
+    setting(id, name, value) {
+      settings = modelSetting(settings, id, name, value);
+      rerender();
+    },
+  });
+
+  rerender();
+
+  // Google and Google Gemini collapse into one Google provider tab and one Google section.
+  const tabs = walk(providers, el => el.classList.contains('setup-provider-pill'));
+  assert.deepEqual(tabs.map(tab => tab.dataset.provider), ['all', 'anthropic', 'openai', 'google']);
+  const googleTab = tabs.find(tab => tab.dataset.provider === 'google');
+  const googleCount = walk(googleTab, el => el.classList.contains('setup-provider-count'))[0];
+  const googleSelected = walk(googleTab, el => el.classList.contains('setup-provider-selected'))[0];
+  assert.equal(googleCount.textContent, '(2)');
+  assert.equal(googleSelected.hidden, false);
+  assert.equal(googleSelected.textContent, '1 selected');
+
+  const allTab = tabs.find(tab => tab.dataset.provider === 'all');
+  const allSelected = walk(allTab, el => el.classList.contains('setup-provider-selected'))[0];
+  assert.equal(allSelected.hidden, false);
+  assert.equal(allSelected.textContent, '2 selected');
+
+  const openaiTab = tabs.find(tab => tab.dataset.provider === 'openai');
+  const openaiSelected = walk(openaiTab, el => el.classList.contains('setup-provider-selected'))[0];
+  assert.equal(openaiSelected.hidden, true);
+
+  // When viewing All, models render inside grouped provider sections with headings.
+  const sections = walk(list, el => el.classList.contains('setup-provider-section'));
+  assert.deepEqual(sections.map(s => s.dataset.providerGroup), ['anthropic', 'openai', 'google']);
+  assert.equal(sections.every(s => !s.hidden), true);
+  const googleSection = sections.find(s => s.dataset.providerGroup === 'google');
+  assert.equal(walk(googleSection, el => el.classList.contains('setup-provider-section-title'))[0].textContent, 'Google');
+  assert.equal(walk(googleSection, el => el.classList.contains('setup-provider-section-count'))[0].textContent, '2 models');
+  assert.equal(walk(googleSection, el => el.classList.contains('setup-model-card')).length, 2);
+
+  // Selecting OpenAI tab hides other sections and keeps OpenAI section visible.
+  openaiTab.onclick();
+  assert.equal(sections.find(s => s.dataset.providerGroup === 'anthropic').hidden, true);
+  assert.equal(sections.find(s => s.dataset.providerGroup === 'openai').hidden, false);
+  assert.equal(sections.find(s => s.dataset.providerGroup === 'google').hidden, true);
+
+  // Mode dropdown renders next to Reasoning effort with clean labels and auto-selects card on change.
+  const openaiCard = walk(list, el => el.dataset.modelId === 'gpt-6.2-sol')[0];
+  const modeSelect = walk(openaiCard, el => el.name === 'mode')[0];
+  assert.ok(modeSelect);
+  assert.deepEqual(modeSelect.children.map(opt => opt.label), ['Default', 'Fast', 'Ultra-Fast']);
+  modeSelect.value = 'fast';
+  modeSelect.onchange();
+  assert.equal(selected.includes('gpt-6.2-sol'), true);
+  assert.equal(openaiSelected.hidden, false);
+  assert.equal(openaiSelected.textContent, '1 selected');
+  assert.equal(allSelected.textContent, '3 selected');
+
+  // Claude Opus mode dropdown displays Default, Fast, UltraCode.
+  const claudeCard = walk(list, el => el.dataset.modelId === 'claude-opus-5-5')[0];
+  const claudeMode = walk(claudeCard, el => el.name === 'mode')[0];
+  assert.deepEqual(claudeMode.children.map(opt => opt.label), ['Default', 'Fast', 'UltraCode']);
+
+  // Search filter hides non-matching sections and updates section counts.
+  allTab.onclick();
+  filter.value = 'carbon';
+  filter.oninput();
+  assert.equal(sections.find(s => s.dataset.providerGroup === 'anthropic').hidden, true);
+  assert.equal(sections.find(s => s.dataset.providerGroup === 'openai').hidden, true);
+  assert.equal(googleSection.hidden, false);
+  assert.equal(walk(googleSection, el => el.classList.contains('setup-provider-section-count'))[0].textContent, '1 / 2');
 });
