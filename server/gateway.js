@@ -19,6 +19,7 @@ const protocols = new Map([
   ['codex-cli', cliCodex],
 ]);
 const RAW_OAUTH_HTTP_PROTOCOLS = new Set([
+  'chat-completions',
   'anthropic-messages',
   'gemini-generate-content',
   'responses',

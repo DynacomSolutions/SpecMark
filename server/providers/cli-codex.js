@@ -10,7 +10,7 @@ const CODEX_ALLOWED_ENV_PREFIXES = ['CODEX_'];
 
 export function buildCodexCliEnv(env = process.env) {
   const extra = {};
-  if (!text(env?.OPENAI_API_KEY) && text(env?.SPECMARK_GATEWAY_KEY_CODEX)) {
+  if (!text(env?.OPENAI_API_KEY) && text(env?.OPENAI_BASE_URL) && text(env?.SPECMARK_GATEWAY_KEY_CODEX)) {
     extra.OPENAI_API_KEY = env.SPECMARK_GATEWAY_KEY_CODEX.trim();
   }
   return buildSanitizedCliEnv(env, {

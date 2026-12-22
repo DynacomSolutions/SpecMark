@@ -10,7 +10,7 @@ import { buildCodexCliArgs, buildCodexCliEnv } from '../server/providers/cli-cod
 
 async function createMockBin(dir, name, scriptBody) {
   const filePath = join(dir, name);
-  await writeFile(filePath, `#!/usr/bin/env node\n${scriptBody}\n`, 'utf8');
+  await writeFile(filePath, `#!${process.execPath}\n${scriptBody}\n`, 'utf8');
   await chmod(filePath, 0o755);
   return filePath;
 }
@@ -54,9 +54,18 @@ test('guardrail refuses raw HTTP protocols on OAuth-backed claude, gemini, and c
       upstreamModel: 'gpt-6.2-sol',
       credential: 'CODEX',
     },
+    {
+      id: 'oauth-codex-chat',
+      provider: 'OpenAI',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-codex/v1',
+      upstreamModel: 'gpt-6.2-sol',
+      credential: 'CODEX',
+    },
   ];
 
   const gateway = createGateway({
+    PATH: process.env.PATH,
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
@@ -75,6 +84,10 @@ test('guardrail refuses raw HTTP protocols on OAuth-backed claude, gemini, and c
   );
   await assert.rejects(
     gateway.run({ modelId: 'oauth-codex', prompt: 'Hello' }),
+    error => error.code === 'INVALID_SETTINGS' && /codex-cli/.test(error.message),
+  );
+  await assert.rejects(
+    gateway.run({ modelId: 'oauth-codex-chat', prompt: 'Hello' }),
     error => error.code === 'INVALID_SETTINGS' && /codex-cli/.test(error.message),
   );
   assert.equal(fetchCalls, 0);
@@ -156,6 +169,7 @@ test('listModels and run make zero HTTP fetches for CLI-backed claude, gemini, a
 
   let fetchCalls = 0;
   const gateway = createGateway({
+    PATH: process.env.PATH,
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
@@ -234,6 +248,20 @@ test('sanitizes child environments and strips proxy vars, unrelated secrets, and
   assert.equal(codexEnv.HTTP_PROXY, undefined);
   assert.equal(codexEnv.DATABASE_URL, undefined);
   assert.equal(codexEnv.SPECMARK_GATEWAY_KEY_CODEX, undefined);
+
+  const codexNativeEnv = buildCodexCliEnv({
+    PATH: '/usr/bin:/bin',
+    CODEX_HOME: '/var/run/codex',
+    SPECMARK_GATEWAY_KEY_CODEX: 'codex-gw-token',
+  });
+  assert.equal(codexNativeEnv.OPENAI_API_KEY, undefined);
+  assert.equal(codexNativeEnv.CODEX_HOME, '/var/run/codex');
+
+  const claudeNativeEnv = buildClaudeCliEnv({
+    PATH: '/usr/bin:/bin',
+    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-gw-token',
+  });
+  assert.equal(claudeNativeEnv.ANTHROPIC_AUTH_TOKEN, undefined);
 
   const codexArgs = buildCodexCliArgs('gpt-6.2-sol', { effort: 'high', nativeMode: { serviceTier: 'fast' } });
   assert.ok(!codexArgs.some(arg => arg.includes('service_tier')));

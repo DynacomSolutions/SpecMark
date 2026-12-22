@@ -17,7 +17,7 @@ const CLAUDE_ALLOWED_ENV_PREFIXES = ['CLAUDE_'];
 
 export function buildClaudeCliEnv(env = process.env) {
   const extra = {};
-  if (!text(env?.ANTHROPIC_AUTH_TOKEN) && text(env?.SPECMARK_GATEWAY_KEY_CLAUDE)) {
+  if (!text(env?.ANTHROPIC_AUTH_TOKEN) && text(env?.ANTHROPIC_BASE_URL) && text(env?.SPECMARK_GATEWAY_KEY_CLAUDE)) {
     extra.ANTHROPIC_AUTH_TOKEN = env.SPECMARK_GATEWAY_KEY_CLAUDE.trim();
   }
   if (!text(env?.CLAUDE_CONFIG_DIR)) {
