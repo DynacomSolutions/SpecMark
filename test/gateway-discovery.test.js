@@ -598,3 +598,145 @@ test('sends thinkingConfig.thinkingLevel on collapsed Gemini base model requests
   assert.equal(requests[0].pathname, '/gateway/specmark-gemini/v1beta/models/gemini-4-neon:generateContent');
   assert.deepEqual(requests[0].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH', includeThoughts: true });
 });
+
+test('discovered Claude and Codex models inherit baseline instructions while explicit per-model instructions take precedence', async () => {
+  const requests = [];
+  const staticModels = [
+    {
+      id: 'claude-opus-5-5',
+      upstreamModel: 'claude-opus-5-5',
+      label: 'Claude Opus 5.5',
+      provider: 'Anthropic',
+      protocol: 'anthropic-messages',
+      route: '/gateway/specmark-claude/v1',
+      credential: 'CLAUDE',
+      maxTokens: 8192,
+      instructions: "You are Claude Code, Anthropic's official CLI for Claude.",
+      efforts: ['low', 'medium', 'high', 'max'],
+    },
+    {
+      id: 'claude-custom',
+      upstreamModel: 'claude-sonnet-5-5',
+      label: 'Claude Custom',
+      provider: 'Anthropic',
+      protocol: 'anthropic-messages',
+      route: '/gateway/specmark-claude/v1',
+      credential: 'CLAUDE',
+      maxTokens: 8192,
+      instructions: 'Custom per-model Claude instructions.',
+      efforts: ['low', 'medium', 'high'],
+    },
+    {
+      id: 'gpt-6.3-astra',
+      upstreamModel: 'gpt-6.3-astra',
+      label: 'GPT-6.3 Astra',
+      provider: 'OpenAI',
+      protocol: 'responses',
+      route: '/gateway/specmark-codex/v1',
+      credential: 'CODEX',
+      instructions: 'Answer the supplied benchmark task.',
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+    },
+  ];
+  const env = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
+    SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
+    SPECMARK_MODELS: JSON.stringify(staticModels),
+  };
+
+  const gateway = createGateway(env, async (url, init) => {
+    const pathname = new URL(url).pathname;
+    if (init.method === 'GET' && pathname === '/gateway/specmark-claude/v1/models') {
+      return Response.json({
+        data: [
+          { id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5' },
+          { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' },
+          { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2' },
+          { id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5' },
+        ],
+      });
+    }
+    if (init.method === 'GET' && pathname === '/gateway/specmark-codex/models') {
+      return Response.json({
+        models: [
+          { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra' },
+          { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol' },
+        ],
+      });
+    }
+    const body = JSON.parse(init.body);
+    requests.push({ pathname, body });
+    if (pathname.endsWith('/responses')) {
+      return Response.json({
+        model: body.model,
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Codex ok' }] }],
+        usage: { input_tokens: 5, output_tokens: 3 },
+      });
+    }
+    return Response.json({
+      model: body.model,
+      content: [{ type: 'text', text: 'Claude ok' }],
+      usage: { input_tokens: 5, output_tokens: 3 },
+    });
+  });
+
+  await gateway.refreshModels({ force: true });
+
+  await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hello Fable', settings: { stream: false } });
+  await gateway.run({ modelId: 'claude-haiku-5-5', prompt: 'Hello Haiku', settings: { stream: false } });
+  await gateway.run({ modelId: 'claude-custom', prompt: 'Hello Custom', settings: { stream: false } });
+  await gateway.run({ modelId: 'gpt-6.2-sol', prompt: 'Hello Sol', settings: { stream: false } });
+
+  assert.deepEqual(requests[0].body.system, [
+    { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
+  ]);
+  assert.deepEqual(requests[1].body.system, [
+    { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
+  ]);
+  assert.deepEqual(requests[2].body.system, [
+    { type: 'text', text: 'Custom per-model Claude instructions.' },
+  ]);
+  assert.equal(requests[3].body.instructions, 'Answer the supplied benchmark task.');
+});
+
+test('discovered Claude models default to Claude Code instructions even without static baseline entries', async () => {
+  const requests = [];
+  const env = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
+  };
+
+  const gateway = createGateway(env, async (url, init) => {
+    const pathname = new URL(url).pathname;
+    if (init.method === 'GET' && pathname === '/gateway/specmark-claude/v1/models') {
+      return Response.json({
+        data: [
+          { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2' },
+          { id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5' },
+        ],
+      });
+    }
+    const body = JSON.parse(init.body);
+    requests.push({ pathname, body });
+    return Response.json({
+      model: body.model,
+      content: [{ type: 'text', text: 'Claude default ok' }],
+      usage: { input_tokens: 4, output_tokens: 2 },
+    });
+  });
+
+  await gateway.refreshModels({ force: true });
+  await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hello Fable', settings: { stream: false } });
+  await gateway.run({ modelId: 'claude-haiku-5-5', prompt: 'Hello Haiku', settings: { stream: false } });
+
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].body.system, [
+    { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
+  ]);
+  assert.deepEqual(requests[1].body.system, [
+    { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
+  ]);
+});

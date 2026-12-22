@@ -25,9 +25,10 @@ const providerKeyPattern = /^SPECMARK_GATEWAY_KEY_([A-Z][A-Z0-9_]*)$/;
 const nonChatModelPattern = /^(?:text-embedding|embedding|whisper|tts|dall-e|omni-moderation|text-moderation)/i;
 const defaultDiscoveryTtlMs = 5 * 60 * 1000;
 const defaultDiscoveryTimeoutMs = 10_000;
+const defaultClaudeInstructions = "You are Claude Code, Anthropic's official CLI for Claude.";
 const providerSpecs = new Map([
   ['codex', { label: 'OpenAI', protocol: 'responses', route: '/gateway/specmark-codex/v1', modelsPath: '/gateway/specmark-codex/models', fallbackModelsPaths: ['/gateway/specmark-codex/v1/models'] }],
-  ['claude', { label: 'Anthropic', protocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, headers: { 'anthropic-version': '2023-06-01' } }],
+  ['claude', { label: 'Anthropic', protocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, defaultInstructions: defaultClaudeInstructions, headers: { 'anthropic-version': '2023-06-01' } }],
   ['gemini', { label: 'Google', protocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
   ['grok', { label: 'xAI', protocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
   ['grokbuild', { label: 'Grok', protocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
@@ -201,6 +202,7 @@ function discoverableProviders(env) {
       modelsPath: known?.modelsPath ?? `/gateway/specmark-${slug}/v1/models`,
       fallbackModelsPaths: known?.fallbackModelsPaths ?? [`/gateway/specmark-${slug}/models`],
       defaultMaxTokens: known?.defaultMaxTokens,
+      defaultInstructions: known?.defaultInstructions,
       headers: known?.headers ?? {},
     });
   }
@@ -434,7 +436,7 @@ function settingsFor(settings, { entry, adapter }, isRoute, requestedMode) {
     explicitMaxTokens,
     effort,
     json: adapter !== messages && (format === 'json_object' || format?.type === 'json_object'),
-    instructions: text(entry.instructions),
+    instructions: text(entry.instructions) ?? (adapter === messages ? defaultClaudeInstructions : undefined),
     reasoningSummaries: adapter === responses && entry.reasoningSummaries !== false,
   };
 }
@@ -1068,16 +1070,24 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
         const nextBindings = new Map(initial.bindings);
         const usedIds = new Set(nextModels.map(model => model.id));
         const staticByKey = new Map();
+        const baselineInstructionsByCredential = new Map();
         for (let index = 0; index < staticEntries.length; index++) {
           const entry = staticEntries[index];
           if (entry.steps) continue;
           const key = `${entry.credential ?? ''}:${entry.upstreamModel ?? entry.id}`;
           if (!staticByKey.has(key)) staticByKey.set(key, []);
           staticByKey.get(key).push(index);
+          const entryInstructions = text(entry.instructions);
+          if (entry.credential && entryInstructions && !baselineInstructionsByCredential.has(entry.credential)) {
+            baselineInstructionsByCredential.set(entry.credential, entryInstructions);
+          }
         }
         for (const outcome of results) {
           if (outcome.status !== 'fulfilled') continue;
           const { provider, discovered } = outcome.value;
+          const inheritedInstructions = baselineInstructionsByCredential.get(provider.alias)
+            ?? provider.defaultInstructions
+            ?? (provider.slug === 'claude' || provider.protocol === 'anthropic-messages' ? defaultClaudeInstructions : undefined);
           for (const item of discovered) {
             const key = `${provider.alias}:${item.upstreamModel}`;
             if (staticByKey.has(key)) {
@@ -1116,6 +1126,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
               route: provider.route,
               credential: provider.alias,
               ...(provider.defaultMaxTokens && { maxTokens: provider.defaultMaxTokens }),
+              ...(inheritedInstructions && { instructions: inheritedInstructions }),
               ...(item.efforts.length ? { efforts: item.efforts } : { allowEffort: false }),
               ...(item.modes?.length && item.modeMap ? { modes: item.modes, modeMap: item.modeMap } : {}),
             };
