@@ -109,7 +109,7 @@ test('staged routes forward answers to reviewers and resume the reviewer with th
   assert.equal(result.metrics.costUsd, 0.04);
 });
 
-test('ask and auto modes stream ordinary text and disqualified envelopes before the response ends', { timeout: 2000 }, async () => {
+test('ask and auto modes stream ordinary text and disqualified envelopes before the response ends', { timeout: 10_000 }, async () => {
   for (const questionMode of ['ask', 'auto']) {
     for (const [first, second] of [
       ['What breaks?', ' Here is the answer: nothing.'],

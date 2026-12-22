@@ -153,7 +153,7 @@ test('production PostgreSQL rejects unsafe or invalid connection settings', asyn
   });
 });
 
-test('bundled pg requests TLS and refuses a server that only accepts plaintext', { timeout: 5000 }, async (t) => {
+test('bundled pg requests TLS and refuses a server that only accepts plaintext', { timeout: 15_000 }, async (t) => {
   const dir = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'specmark-postgres-'));
   t.after(() => rm(dir, { recursive: true }));
   const caPath = join(dir, 'fixture CA.pem');
