@@ -50,6 +50,8 @@ The five creative scenarios have two separate score paths. The product score is 
 
 The submitted HTML must contain exactly one element with `id="specmark-product"` and `type="application/json"`. The evaluator parses this data as JSON and never executes submitted HTML, JavaScript or media. Missing HTML, a missing block, malformed JSON or missing target data gives zero for every selected criterion. A prose list of keywords or a self-reported pass flag has no effect.
 
+Focused prompts request only the selected acceptance criteria and the nested data that those checks need. The deterministic score checks static HTML, SVG and embedded product data. A person must review visual quality, interaction, playability and export behaviour from the finished product.
+
 BM-09 checks the Kestrel R1 hero and CTA, exactly three distinct camera, airframe and rotor reveals with keyboard evidence, both kit options with matching contents and confirmation, and phone/desktop breakpoints with keyboard and reduced-motion settings.
 
 BM-10 checks contiguous clip timing from zero, a controlled lens-to-airframe reveal, a water flight clip with visible feature copy, a final Kestrel R1 pack shot held for at least two seconds, and pause, seek, replay and constant-frame-rate local export data.

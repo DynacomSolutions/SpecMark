@@ -44,6 +44,7 @@ test('focused creative runs retain only selected checks and score selected evide
     assert.equal(result.score, 100);
     assert.equal(result.scoreBasis, 'objective');
     assert.equal(result.gatePassed, null);
+    assert.equal(result.firstPassClean, null);
   }
 });
 
@@ -69,4 +70,44 @@ test('creative checks reject genuine broken outcomes instead of pass flags', () 
   const models = modules.get('BM-13');
   const geometry = models.fixtureFor().replace('"vertices":100', '"vertices":0');
   assert.equal(checkCreativeProduct('models', geometry)['AC-13.1'].passed, false);
+});
+
+test('creative checks stay safe for null arrays and reject contradictory relationships', () => {
+  for (const module of creativeBenchmarks) {
+    const output = module.fixtureFor();
+    const nullArrays = output.replace(/"(hotspots|options|timeline|landmarks|tracks|events|meshes|materials)":\[/g, '"$1":null');
+    const type = { 'BM-09': 'site', 'BM-10': 'promo', 'BM-11': 'cinematic', 'BM-12': 'game', 'BM-13': 'models' }[module.scenario.id];
+    assert.doesNotThrow(() => checkCreativeProduct(type, nullArrays));
+  }
+  const site = modules.get('BM-09');
+  assert.equal(checkCreativeProduct('site', site.fixtureFor().replace('"selected":"flight-kit"', '"selected":"drone"').replace('"confirmation":"flight-kit"', '"confirmation":"flight-kit"'))['AC-09.3'].passed, false);
+  const promo = modules.get('BM-10');
+  assert.equal(checkCreativeProduct('promo', promo.fixtureFor().replace('"copyEnd":4', '"copyEnd":8'))['AC-10.2'].passed, false);
+  const models = modules.get('BM-13');
+  assert.equal(checkCreativeProduct('models', models.fixtureFor().replace('"accessoryScale":0.8', '"accessoryScale":20'))['AC-13.2'].passed, false);
+});
+
+test('script-shaped comments and strings do not replace the product record', () => {
+  const module = modules.get('BM-09');
+  const fixture = module.fixtureFor();
+  const decorated = fixture.replace('<body>', '<body><!-- <script id="specmark-product" type="application/json">{}<\/script> --><script>const fake = `<script id="specmark-product" type="application/json">{}`;</script>');
+  assert.equal(module.evaluate(decorated, {}, module.scenario).score, 100);
+});
+
+test('product evidence requires useful HTML and a static poster', () => {
+  const module = modules.get('BM-09');
+  const record = '<script id="specmark-product" type="application/json">{"product":{"name":"Kestrel R1"}}</script>';
+  const poster = '```svg\n<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h1"/></svg>\n```';
+  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body>${record}</body></html>\n\x60\x60\x60\n${poster}`).data, null);
+  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body><main>Product</main>${record}</body></html>\n\x60\x60\x60\n${poster.replace('<path', '<image href="https://example.test/a"')}`).data, null);
+  const reordered = poster.replace('<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg">', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">');
+  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body><main>Product</main>${record}</body></html>\n\x60\x60\x60\n${reordered}`).data.product.name, 'Kestrel R1');
+});
+
+test('cinematic checks require independent motion and tolerate malformed tracks', () => {
+  const module = modules.get('BM-11');
+  const fixture = module.fixtureFor();
+  const sameSpeed = fixture.replace('"speed":2,"acceleration":0.3', '"speed":1,"acceleration":0.3').replace('"speed":2,"acceleration":0.2', '"speed":1,"acceleration":0.2');
+  assert.equal(checkCreativeProduct('cinematic', sameSpeed)['AC-11.2'].passed, false);
+  assert.doesNotThrow(() => checkCreativeProduct('cinematic', fixture.replace('"samples":[', '"samples":null')));
 });
