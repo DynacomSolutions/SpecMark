@@ -374,6 +374,7 @@ export function apiClient(fetchRequest = fetch) {
     tailscaleSignIn: () => request('auth/tailscale', {}),
     logout: () => request('auth/logout', {}),
     config: () => request('config'),
+    refreshModels: () => request('models/refresh', {}),
     history: () => request('runs'),
     run: id => request(path(id)),
     create: input => request('runs', input),

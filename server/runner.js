@@ -404,17 +404,36 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   let settlementUncertain = false;
   const { safe, safeText, multilineKey } = credentialProtection(env);
   const admission = createAdmissionPolicy(env, safeText);
-  const registered = gateway.models.map(publicModel);
-  const models = registered.filter(model =>
-    [model.id, model.label, model.provider, ...(model.steps ?? []), ...(model.efforts ?? []), ...(model.modes ?? [])]
-      .every(value => validText(value) && safeText(value) === value)
-    && tariffFields.every(field => model[field] === undefined || Number.isFinite(model[field])))
-    .map(model => structuredClone(model));
-  const direct = new Set(models.filter(model => !model.steps).map(model => model.id));
-  const configured = Boolean(gateway.configured && registered.length === models.length && direct.size && models.every(model =>
-    validText(model.id) && (!model.steps || model.steps.every(id => direct.has(id))))
-    && new Set(models.map(model => model.id)).size === models.length);
-  const config = { configured, models, ...(admission.releaseId && { releaseId: admission.releaseId }) };
+  function buildConfig() {
+    const registered = gateway.models.map(publicModel);
+    const models = registered.filter(model =>
+      [model.id, model.label, model.provider, ...(model.steps ?? []), ...(model.efforts ?? []), ...(model.modes ?? [])]
+        .every(value => validText(value) && safeText(value) === value)
+      && tariffFields.every(field => model[field] === undefined || Number.isFinite(model[field])))
+      .map(model => structuredClone(model));
+    const direct = new Set(models.filter(model => !model.steps).map(model => model.id));
+    const configured = Boolean(gateway.configured && registered.length === models.length && direct.size && models.every(model =>
+      validText(model.id) && (!model.steps || model.steps.every(id => direct.has(id))))
+      && new Set(models.map(model => model.id)).size === models.length);
+    return { configured, models, ...(admission.releaseId && { releaseId: admission.releaseId }) };
+  }
+  let config = buildConfig();
+
+  async function refreshModels({ force = true } = {}) {
+    if (typeof gateway.refreshModels === 'function') {
+      await gateway.refreshModels({ force });
+      config = buildConfig();
+    }
+    return structuredClone(config);
+  }
+
+  async function getConfig() {
+    if (typeof gateway.ensureModels === 'function') {
+      await gateway.ensureModels();
+      config = buildConfig();
+    }
+    return structuredClone(config);
+  }
 
   function requireAdmission() {
     if (draining) throw new RequestError(503, 'This server is draining.');
@@ -891,6 +910,10 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
 
   async function create(input) {
     requireAdmission();
+    if (!config.configured && typeof gateway.ensureModels === 'function') {
+      await gateway.ensureModels();
+      config = buildConfig();
+    }
     if (!config.configured) throw new RequestError(503, 'The model gateway is not configured.');
     const { run: prepared, scenario } = prepareRun(input, config, catalogue);
     const efforts = [prepared.settings.effort, ...Object.values(prepared.settings.byModel ?? {}).map(item => item.effort)];
@@ -1034,6 +1057,8 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
 
   return {
     get config() { return structuredClone(config); },
+    getConfig,
+    refreshModels,
     create, get, list: async () => safe(await store.list()), cancel, answer, review, retryArchive,
     metrics,
     get ready() { return !draining && config.configured; },

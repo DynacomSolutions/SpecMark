@@ -64,6 +64,10 @@ export async function createApplication(options = {}) {
       await verifyReadOnlyLocalAPI(env.SPECMARK_TAILSCALE_SOCKET);
       if (closing) throw new Error('SpecMark is closing.');
     }
+    if (gateway.hasDynamicProviders) {
+      await runner.refreshModels({ force: true }).catch(() => {});
+      if (closing) throw new Error('SpecMark is closing.');
+    }
     if (metricsServer) await bind(metricsServer, metricsPort, host);
     if (closing) throw new Error('SpecMark is closing.');
     const address = await bind(server, port, host);

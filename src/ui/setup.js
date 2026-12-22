@@ -1,4 +1,26 @@
-import { action, element, modelMark } from './view.js';
+import { element, modelMark } from './view.js';
+import { modeLabel } from './runs.js';
+export { modeLabel };
+
+const effortLabels = new Map([
+  ['minimal', 'Minimal'],
+  ['low', 'Low'],
+  ['medium', 'Medium'],
+  ['high', 'High'],
+  ['xhigh', 'XHigh'],
+  ['max', 'Max'],
+  ['off', 'Off'],
+  ['dynamic', 'Dynamic'],
+  ['auto', 'Auto'],
+  ['automatic', 'Auto'],
+]);
+
+export function effortLabel(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  const mapped = effortLabels.get(trimmed.toLowerCase());
+  return mapped ?? (trimmed ? trimmed[0].toUpperCase() + trimmed.slice(1) : '');
+}
 
 export function effortChoices(model) {
   return (model.efforts ?? []).filter(value => typeof value === 'string' && value.trim()
@@ -9,8 +31,24 @@ export function modeChoices(model) {
   return Array.isArray(model.modes) ? model.modes.filter(value => typeof value === 'string' && value.trim()) : [];
 }
 
-import { modeLabel } from './runs.js';
-export { modeLabel };
+export function providerGroup(model) {
+  if (model?.steps?.length) return { key: 'routes', label: 'Routes' };
+  const raw = typeof model?.provider === 'string' ? model.provider.trim() : '';
+  const lower = raw.toLowerCase();
+  if (lower === 'openai' || lower === 'codex') return { key: 'openai', label: 'OpenAI / Codex' };
+  if (lower === 'anthropic' || lower === 'anthropic claude' || lower === 'claude') {
+    return { key: 'anthropic', label: 'Anthropic / Claude' };
+  }
+  if (lower === 'google gemini' || lower === 'gemini' || lower === 'google') {
+    return { key: 'gemini', label: 'Google / Gemini' };
+  }
+  if (['kimi', 'moonshot', 'moonshot ai', 'moonshotai'].includes(lower)) return { key: 'kimi', label: 'Kimi' };
+  if (lower === 'xai' || lower === 'x.ai' || lower === 'grok') return { key: 'grok', label: 'Grok / xAI' };
+  if (lower === 'z.ai' || lower === 'zai' || lower === 'zhipu') return { key: 'zai', label: 'Z.ai' };
+  if (lower === 'opencode') return { key: 'opencode', label: 'OpenCode' };
+  if (['amazon bedrock', 'aws bedrock', 'bedrock'].includes(lower)) return { key: 'bedrock', label: 'Bedrock' };
+  return { key: lower || 'other', label: raw || 'Other' };
+}
 
 export function modelSettings(settings, id) {
   return Object.hasOwn(settings.byModel ?? {}, id) ? settings.byModel[id] ?? {} : {};
@@ -64,8 +102,14 @@ export function modelSelect(name, options, defaultLabel, label = value => value)
   return select;
 }
 
-function createRow(model, labels, callbacks) {
+function inlineField(caption, control) {
+  const title = element('span', 'setup-model-field-label', caption);
+  return element('label', 'setup-model-field', title, control);
+}
+
+function createCard(model, labels, callbacks) {
   const name = model.label ?? model.id;
+  const group = providerGroup(model);
   const subtitle = model.steps?.map(step => labels.get(step) ?? step).join(' → ')
     || [model.provider, model.id].filter(Boolean).join(' · ');
   const checkbox = element('input');
@@ -76,43 +120,94 @@ function createRow(model, labels, callbacks) {
   mark.setAttribute('aria-hidden', 'true');
   const label = element('label', 'setup-model-label', checkbox, mark,
     element('span', 'setup-model-name', element('strong', '', name), element('small', '', subtitle)));
-  const advanced = action(`Advanced settings for ${name}`, 'manage', () => callbacks.advanced(model), true);
-  advanced.classList.add('settings-button');
-  advanced.setAttribute('aria-haspopup', 'dialog');
-  advanced.title = `Settings for ${name}`;
-  const controls = element('div', 'setup-model-controls');
-  const modes = modeChoices(model);
-  let mode;
-  if (modes.length) {
-    mode = modelSelect('mode', modes, 'Default mode', modeLabel);
-    mode.setAttribute('aria-label', `Mode for ${name}`);
-    mode.onchange = () => callbacks.mode(model.id, mode.value);
-    controls.append(mode);
-  }
+  const header = element('div', 'setup-model-card-header', label);
+
+  const ensureSelected = () => {
+    if (!checkbox.checked) callbacks.toggle(model.id, true);
+  };
+  const updateSetting = (fieldName, value) => {
+    if (typeof callbacks.setting === 'function') callbacks.setting(model.id, fieldName, value);
+    else if (fieldName === 'effort' && typeof callbacks.effort === 'function') callbacks.effort(model.id, value);
+    else if (fieldName === 'mode' && typeof callbacks.mode === 'function') callbacks.mode(model.id, value);
+    if (value !== '' && value != null) ensureSelected();
+  };
+
+  const config = element('div', 'setup-model-config');
   const efforts = effortChoices(model);
   let effort;
   if (efforts.length) {
-    effort = modelSelect('effort', efforts, 'Default effort');
+    effort = modelSelect('effort', efforts, 'Default', effortLabel);
     effort.setAttribute('aria-label', `Reasoning effort for ${name}`);
-    effort.onchange = () => callbacks.effort(model.id, effort.value);
-    controls.append(effort);
+    effort.onchange = () => updateSetting('effort', effort.value);
+    config.append(inlineField('Reasoning', effort));
   }
-  controls.append(advanced);
+
+  const modes = modeChoices(model);
+  let mode;
+  if (modes.length) {
+    mode = modelSelect('mode', modes, 'Default', modeLabel);
+    mode.setAttribute('aria-label', `Mode for ${name}`);
+    mode.onchange = () => updateSetting('mode', mode.value);
+    config.append(inlineField('Mode', mode));
+  }
+
+  const temperature = element('input', 'model-temperature-input');
+  temperature.type = 'number';
+  temperature.name = 'temperature';
+  temperature.min = '0';
+  temperature.max = '2';
+  temperature.step = '0.1';
+  temperature.placeholder = 'Default';
+  temperature.setAttribute('aria-label', `Temperature for ${name}`);
+  temperature.onchange = () => {
+    const raw = temperature.value.trim();
+    if (!raw) {
+      updateSetting('temperature', '');
+      return;
+    }
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) updateSetting('temperature', parsed);
+  };
+  config.append(inlineField('Temp', temperature));
+
+  const maxTokens = element('input', 'model-max-tokens-input');
+  maxTokens.type = 'number';
+  maxTokens.name = 'maxTokens';
+  maxTokens.min = '1';
+  maxTokens.step = '256';
+  maxTokens.placeholder = 'Default';
+  maxTokens.setAttribute('aria-label', `Maximum output tokens for ${name}`);
+  maxTokens.onchange = () => {
+    const raw = maxTokens.value.trim();
+    if (!raw) {
+      updateSetting('maxTokens', '');
+      return;
+    }
+    const parsed = Number(raw);
+    if (Number.isSafeInteger(parsed) && parsed > 0) updateSetting('maxTokens', parsed);
+  };
+  config.append(inlineField('Max tokens', maxTokens));
+
   const status = element('small', 'setup-reasoning-state');
   status.hidden = true;
-  const row = element('li', 'setup-model-row', label, controls, status);
-  row.dataset.modelId = model.id;
-  return { row, checkbox, effort, efforts, mode, modes, advanced, status, model,
-    search: `${name} ${model.id} ${subtitle}`.toLowerCase() };
+  const card = element('li', 'setup-model-card', header, config, status);
+  card.dataset.modelId = model.id;
+  card.dataset.providerGroup = group.key;
+  return {
+    card, checkbox, effort, efforts, mode, modes, temperature, maxTokens, status, model, group,
+    search: `${name} ${model.id} ${subtitle} ${group.label}`.toLowerCase(),
+  };
 }
 
-export function setupModelPicker({ list, filter, all, clear, empty, summary }, callbacks) {
+export function setupModelPicker({ list, filter, all, clear, empty, summary, providers }, callbacks) {
   let catalogue;
-  let rows = [];
+  let cards = [];
   let selected = [];
   let locked = true;
   let visible = [];
   let commonLevels = [];
+  let activeProvider = 'all';
+  let providerButtons = [];
   const message = element('p');
   message.setAttribute('role', 'status');
   const actions = element('div', 'setup-reasoning-actions');
@@ -121,24 +216,63 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary }, c
   advisory.hidden = true;
   list.before(advisory);
 
-  function filterRows() {
-    const needle = filter.value.trim().toLowerCase();
-    visible = rows.filter(item => {
-      item.row.hidden = !item.search.includes(needle);
-      return !item.row.hidden;
+  function renderProviderFilters() {
+    if (!providers) return;
+    const counts = new Map();
+    for (const item of cards) {
+      const existing = counts.get(item.group.key);
+      if (existing) existing.count += 1;
+      else counts.set(item.group.key, { ...item.group, count: 1 });
+    }
+    if (activeProvider !== 'all' && !counts.has(activeProvider)) activeProvider = 'all';
+    const groups = [...counts.values()];
+    providers.hidden = groups.length < 2;
+    if (providers.hidden) {
+      providerButtons = [];
+      providers.replaceChildren();
+      return;
+    }
+    const defs = [{ key: 'all', label: 'All', count: cards.length }, ...groups];
+    providerButtons = defs.map(group => {
+      const button = element('button', 'setup-provider-pill', `${group.label} (${group.count})`);
+      button.type = 'button';
+      button.dataset.provider = group.key;
+      button.setAttribute('aria-pressed', String(activeProvider === group.key));
+      button.classList.toggle('is-active', activeProvider === group.key);
+      button.onclick = () => {
+        activeProvider = group.key;
+        for (const pill of providerButtons) {
+          const active = pill.dataset.provider === activeProvider;
+          pill.classList.toggle('is-active', active);
+          pill.setAttribute('aria-pressed', String(active));
+        }
+        filterCards();
+      };
+      return button;
     });
-    empty.hidden = !catalogue || visible.length > 0;
-    all.disabled = locked || visible.every(item => item.checkbox.checked);
-    clear.disabled = locked || visible.every(item => !item.checkbox.checked);
+    providers.replaceChildren(...providerButtons);
   }
 
-  filter.oninput = filterRows;
+  function filterCards() {
+    const needle = filter.value.trim().toLowerCase();
+    visible = cards.filter(item => {
+      const matchesProvider = activeProvider === 'all' || item.group.key === activeProvider;
+      const matchesSearch = !needle || item.search.includes(needle);
+      item.card.hidden = !(matchesProvider && matchesSearch);
+      return !item.card.hidden;
+    });
+    empty.hidden = !catalogue || visible.length > 0;
+    all.disabled = locked || !visible.length || visible.every(item => item.checkbox.checked);
+    clear.disabled = locked || !visible.length || visible.every(item => !item.checkbox.checked);
+  }
+
+  filter.oninput = filterCards;
   filter.onkeydown = event => {
     if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) event.preventDefault();
   };
   all.onclick = () => callbacks.select([...new Set([...selected, ...visible.map(item => item.model.id)])]);
   clear.onclick = () => {
-    const hidden = new Set(rows.filter(item => item.row.hidden).map(item => item.model.id));
+    const hidden = new Set(cards.filter(item => item.card.hidden).map(item => item.model.id));
     callbacks.select(selected.filter(id => hidden.has(id)));
   };
 
@@ -146,33 +280,43 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary }, c
     if (catalogue !== models) {
       catalogue = models;
       const labels = new Map(models.map(model => [model.id, model.label ?? model.id]));
-      rows = models.map(model => createRow(model, labels, callbacks));
-      list.replaceChildren(...rows.map(item => item.row));
+      cards = models.map(model => createCard(model, labels, callbacks));
+      list.replaceChildren(...cards.map(item => item.card));
+      renderProviderFilters();
     }
     selected = selection;
     locked = disabled;
     filter.disabled = locked;
+    for (const pill of providerButtons) pill.disabled = locked;
     const comparison = reasoningComparison(models, selected, settings);
-    for (const { row, checkbox, effort, efforts, mode, modes, advanced, status, model } of rows) {
+    for (const { card, checkbox, effort, efforts, mode, modes, temperature, maxTokens, status, model } of cards) {
       const checked = selected.includes(model.id);
       const values = modelSettings(settings, model.id);
       const reasoning = comparison.states.get(model.id);
       checkbox.checked = checked;
       checkbox.disabled = locked;
+      card.classList.toggle('is-selected', checked);
       if (mode) {
         mode.value = modes.includes(values.mode) ? values.mode : '';
-        mode.disabled = locked || !checked;
+        mode.disabled = locked;
       }
       if (effort) {
         const value = values.effort ?? settings.effort;
         effort.value = efforts.includes(value) ? value : '';
-        effort.disabled = locked || !checked;
+        effort.disabled = locked;
       }
-      advanced.disabled = locked || !checked;
+      const tempValue = values.temperature ?? settings.temperature;
+      const tempText = Number.isFinite(tempValue) ? String(tempValue) : '';
+      if (document.activeElement !== temperature && temperature.value !== tempText) temperature.value = tempText;
+      temperature.disabled = locked;
+      const tokenValue = values.maxTokens ?? settings.maxTokens;
+      const tokenText = Number.isSafeInteger(tokenValue) ? String(tokenValue) : '';
+      if (document.activeElement !== maxTokens && maxTokens.value !== tokenText) maxTokens.value = tokenText;
+      maxTokens.disabled = locked;
       const state = reasoning?.status ?? '';
       if (status.textContent !== state) status.textContent = state;
       status.hidden = !state;
-      row.classList.toggle('reasoning-mismatch', comparison.mixed && Boolean(reasoning?.level));
+      card.classList.toggle('reasoning-mismatch', comparison.mixed && Boolean(reasoning?.level));
     }
     advisory.hidden = comparison.states.size < 2 || (!comparison.mixed && !comparison.unconfirmed);
     advisory.classList.toggle('reasoning-mismatch', comparison.mixed);
@@ -186,12 +330,13 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary }, c
     if (matches.length !== commonLevels.length || matches.some((level, index) => level !== commonLevels[index])) {
       commonLevels = matches;
       actions.replaceChildren(...matches.map(level => {
-        const button = element('button', '', `Match ${level}`);
+        const button = element('button', '', `Match ${effortLabel(level)}`);
         button.type = 'button';
         button.dataset.matchEffort = level;
         button.onclick = () => {
-          for (const item of rows.filter(item => item.checkbox.checked && item.effort?.value !== level)) {
-            callbacks.effort(item.model.id, level);
+          for (const item of cards.filter(item => item.checkbox.checked && item.effort?.value !== level)) {
+            if (typeof callbacks.setting === 'function') callbacks.setting(item.model.id, 'effort', level);
+            else callbacks.effort?.(item.model.id, level);
           }
           visible.find(item => item.checkbox.checked && item.effort)?.effort.focus();
         };
@@ -200,6 +345,6 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary }, c
     }
     const label = `${selected.length} selected`;
     if (summary.textContent !== label) summary.textContent = label;
-    filterRows();
+    filterCards();
   };
 }
