@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { costText, runSpendText, runTotals, timeline, wallMs } from '../src/ui/runs.js';
-import { laneNavigation } from '../src/ui/view.js';
+import { createStickyScrollTracker, isNearBottom, laneNavigation } from '../src/ui/view.js';
 
 test('transcript cost labels preserve estimates, partial subtotals, zero and unknown', () => {
   assert.equal(costText({ costUsd: 0, knownCostUsd: 0, costBasis: 'gateway_reported' }), '$0.00 · reported');
@@ -66,4 +66,65 @@ test('automatic and operator answers remain distinct in the recorded transcript'
     { ...base, type: 'question.answered', sequence: 2, text: 'Use the configured date.' },
   ] }, { modelId: 'a', status: 'completed' });
   assert.deepEqual(entries.map(entry => entry.title), ['Automatic answer', 'Your answer']);
+});
+
+test('sticky transcript auto-scroll follows output at bottom, pauses on manual scroll up, and resumes at bottom', () => {
+  function fakeTranscript({ scrollHeight, clientHeight, scrollTop = 0 }) {
+    const listeners = new Map();
+    return {
+      isConnected: true,
+      scrollHeight,
+      clientHeight,
+      scrollTop,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      scrollToTop(nextTop) {
+        this.scrollTop = nextTop;
+        for (const fn of listeners.get('scroll') ?? []) fn();
+      },
+    };
+  }
+
+  assert.equal(isNearBottom({ scrollHeight: 1000, clientHeight: 400, scrollTop: 600 }), true);
+  assert.equal(isNearBottom({ scrollHeight: 1000, clientHeight: 400, scrollTop: 552 }), true);
+  assert.equal(isNearBottom({ scrollHeight: 1000, clientHeight: 400, scrollTop: 551 }), false);
+
+  const tracker = createStickyScrollTracker(48);
+  tracker.syncRun('run-1');
+
+  // Defaults to sticky=true when a lane opens and follows streaming output to the bottom.
+  const first = fakeTranscript({ scrollHeight: 800, clientHeight: 400, scrollTop: 0 });
+  tracker.bind('claude', first);
+  assert.equal(tracker.isSticky('claude'), true);
+  tracker.apply('claude', first, undefined, { follow: true });
+  assert.equal(first.scrollTop, 800);
+
+  // User scrolls up away from the bottom -> pauses auto-scroll.
+  first.scrollToTop(120);
+  assert.equal(tracker.isSticky('claude'), false);
+
+  // New streaming output renders a replacement transcript -> preserves user scroll position.
+  const second = fakeTranscript({ scrollHeight: 1200, clientHeight: 400, scrollTop: 0 });
+  tracker.bind('claude', second);
+  tracker.apply('claude', second, first.scrollTop, { follow: true });
+  assert.equal(second.scrollTop, 120);
+  assert.equal(tracker.isSticky('claude'), false);
+
+  // User scrolls back within 48px of bottom -> resumes auto-scroll.
+  second.scrollToTop(760);
+  assert.equal(tracker.isSticky('claude'), true);
+
+  // Next streaming delta pins back to the bottom.
+  const third = fakeTranscript({ scrollHeight: 1500, clientHeight: 400, scrollTop: 0 });
+  tracker.bind('claude', third);
+  tracker.apply('claude', third, second.scrollTop, { follow: true });
+  assert.equal(third.scrollTop, 1500);
+
+  // Opening a new run resets sticky state to true.
+  third.scrollToTop(50);
+  assert.equal(tracker.isSticky('claude'), false);
+  tracker.syncRun('run-2');
+  assert.equal(tracker.isSticky('claude'), true);
 });

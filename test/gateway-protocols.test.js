@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createGateway } from '../server/gateway.js';
+import { messages } from '../server/providers/messages.js';
 
 const base = {
   SPECMARK_GATEWAY_URL: 'https://gateway.example/gateway',
@@ -400,4 +401,62 @@ test('prices Responses cache reads and reasoning once and gives gateway-reported
   assert.equal(charged.costUsd, 0);
   assert.equal(charged.knownCostUsd, 0);
   assert.equal(charged.costBasis, 'gateway_reported');
+});
+
+test('Anthropic messages handles thinking_delta, stop_reason, and raises default max_tokens for high/max effort', async () => {
+  assert.deepEqual(
+    messages.frame({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'step 1' } }),
+    { thinking: 'step 1' },
+  );
+  assert.deepEqual(
+    messages.frame({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 8192 } }),
+    { responseSpeed: undefined, usage: { outputTokens: 8192 }, stopReason: 'max_tokens' },
+  );
+  const parsedJson = messages.json({
+    type: 'message',
+    model: 'claude-opus-5-5',
+    stop_reason: 'max_tokens',
+    content: [{ type: 'thinking', thinking: 'long reasoning' }],
+    usage: { input_tokens: 100, output_tokens: 8192 },
+  });
+  assert.equal(parsedJson.stopReason, 'max_tokens');
+  assert.equal(parsedJson.thinking, 'long reasoning');
+  assert.equal(parsedJson.output, '');
+
+  // Adequate max_tokens for high/max effort and default floor when legacy 8192 or omitted.
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'max' }, true).max_tokens, 64000);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'high' }, true).max_tokens, 64000);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'low' }, true).max_tokens, 32768);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { effort: 'max' }, true).max_tokens, 64000);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 4096, effort: 'max', explicitMaxTokens: true }, true).max_tokens, 4096);
+
+  // End-to-end gateway test: legacy default 8192 upgrades to 64000 on effort: max,
+  // and max_tokens exhaustion during thinking produces MAX_TOKENS_EXHAUSTED without leaking raw thinking.
+  const claudeDefault = { ...reviewer, id: 'claude-default', maxTokens: 8192, efforts: ['low', 'medium', 'high', 'max'], effortMap: undefined };
+  const requests = [];
+  const events = [];
+  const gateway = createGateway(env([claudeDefault]), async (_url, { body }) => {
+    requests.push(JSON.parse(body));
+    return sse([
+      frame({ type: 'message_start', message: { model: 'claude-opus-5-5', usage: { input_tokens: 50, output_tokens: 1 } } }),
+      frame({ type: 'content_block_start', content_block: { type: 'thinking', thinking: '' } }),
+      frame({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'secret chain of thought' } }),
+      frame({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 64000 } }),
+      frame({}, 'message_stop'),
+    ], 'text/event-stream');
+  });
+
+  await assert.rejects(
+    gateway.run({ modelId: 'claude-default', settings: { effort: 'max' }, onEvent: event => events.push(event) }),
+    error => {
+      assert.equal(error.code, 'MAX_TOKENS_EXHAUSTED');
+      assert.equal(error.stopReason, 'max_tokens');
+      assert.equal(error.thinkingExhausted, true);
+      assert.equal(error.metrics.outputTokens, 64000);
+      assert.equal(error.metrics.failedStep.effectiveSettings.maxTokens, 64000);
+      return true;
+    },
+  );
+  assert.equal(requests[0].max_tokens, 64000);
+  assert.doesNotMatch(JSON.stringify(events), /secret chain of thought/);
 });

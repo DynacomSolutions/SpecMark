@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createRunner } from '../server/runner.js';
+import { createRunner, gatewayFailureMessage } from '../server/runner.js';
 
 const scenario = {
   id: 'fixture', version: 1, title: 'A fixture', prompt: 'Describe the result.',
@@ -200,4 +200,52 @@ test('retains partial usage, nullable details and public failure information in 
   assert.equal(done.events.find(event => event.type === 'usage.recorded').cacheReadTokens, 7);
   assert.equal(unknown.failure, undefined);
   assert.doesNotMatch(JSON.stringify(done), /Private (?:unknown|provider|error)|\/gateway\/private/);
+});
+
+test('runner surfaces specific operator-readable failure messages for HTTP 429 and max_tokens exhaustion', async () => {
+  assert.equal(
+    gatewayFailureMessage({ name: 'GatewayError', failureKind: 'rate_limited', status: 429 }),
+    'Rate limited by upstream provider (HTTP 429).',
+  );
+  assert.equal(
+    gatewayFailureMessage({ name: 'GatewayError', code: 'MAX_TOKENS_EXHAUSTED', stopReason: 'max_tokens', thinkingExhausted: true }),
+    'Model exhausted max_tokens during thinking before emitting text.',
+  );
+  assert.equal(
+    gatewayFailureMessage({ name: 'GatewayError', code: 'UPSTREAM_ERROR', status: 503 }),
+    'Upstream provider returned HTTP 503.',
+  );
+  assert.equal(
+    gatewayFailureMessage({ name: 'GatewayError', message: 'raw secret detail' }),
+    'The model request failed.',
+  );
+
+  const { start } = fixture({
+    gateway: {
+      models: [
+        { id: 'rate-limited', label: 'Rate Limited', provider: 'fixture' },
+        { id: 'thinking-exhausted', label: 'Thinking Exhausted', provider: 'fixture' },
+      ],
+      configured: true,
+      async run({ modelId }) {
+        if (modelId === 'rate-limited') {
+          throw Object.assign(new Error('Upstream 429 secret body'), {
+            name: 'GatewayError', code: 'UPSTREAM_ERROR', failureKind: 'rate_limited', status: 429, retryable: true,
+          });
+        }
+        throw Object.assign(new Error('Model exhausted max_tokens during thinking'), {
+          name: 'GatewayError', code: 'MAX_TOKENS_EXHAUSTED', failureKind: 'upstream_error',
+          stopReason: 'max_tokens', thinkingExhausted: true, retryable: false,
+        });
+      },
+    },
+  });
+
+  const done = await start({ modelIds: ['rate-limited', 'thinking-exhausted'] });
+  const rateLane = done.lanes.find(lane => lane.modelId === 'rate-limited');
+  const tokenLane = done.lanes.find(lane => lane.modelId === 'thinking-exhausted');
+  assert.equal(rateLane.error, 'Rate limited by upstream provider (HTTP 429).');
+  assert.equal(tokenLane.error, 'Model exhausted max_tokens during thinking before emitting text.');
+  assert.equal(tokenLane.failure.stopReason, 'max_tokens');
+  assert.doesNotMatch(JSON.stringify(done), /Upstream 429 secret body/);
 });

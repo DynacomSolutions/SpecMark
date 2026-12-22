@@ -197,14 +197,54 @@ function gatewayMetrics(source = {}) {
 
 function gatewayFailure(error) {
   if (!failureKinds.has(error.failureKind)) return null;
-  const { failureKind, status, retryAfterMs, retryable, timeoutScope } = error;
+  const { failureKind, status, retryAfterMs, retryable, timeoutScope, stopReason } = error;
   return {
     failureKind,
     ...(Number.isInteger(status) && status >= 100 && status <= 599 && { status }),
     ...(retryAfterMs === null || Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0 ? { retryAfterMs } : {}),
     ...(typeof retryable === 'boolean' && { retryable }),
     ...(['step', 'route'].includes(timeoutScope) && { timeoutScope }),
+    ...(['max_tokens', 'end_turn', 'stop_sequence', 'tool_use'].includes(stopReason) && { stopReason }),
   };
+}
+
+export function gatewayFailureMessage(error) {
+  if (error?.name !== 'GatewayError') return 'The model request failed.';
+  const status = Number.isInteger(error.status) && error.status >= 100 && error.status <= 599 ? error.status : null;
+  if (error.failureKind === 'rate_limited' || status === 429) {
+    return 'Rate limited by upstream provider (HTTP 429).';
+  }
+  if (error.code === 'MAX_TOKENS_EXHAUSTED' || (error.code === 'EMPTY_RESPONSE' && error.stopReason === 'max_tokens')) {
+    return error.thinkingExhausted !== false
+      ? 'Model exhausted max_tokens during thinking before emitting text.'
+      : 'Model exhausted max_tokens before emitting text.';
+  }
+  if (error.code === 'EMPTY_RESPONSE') {
+    return 'Model returned an empty response.';
+  }
+  if (error.failureKind === 'timeout' || error.code === 'TIMEOUT') {
+    if (error.timeoutScope === 'route') return 'The route timed out before finishing.';
+    return status ? `Upstream provider timed out (HTTP ${status}).` : 'The model request timed out.';
+  }
+  if (error.failureKind === 'budget_exhausted' || error.code === 'BUDGET_EXCEEDED') {
+    return 'The cost budget was reached.';
+  }
+  if (error.failureKind === 'upstream_unavailable' || error.code === 'UPSTREAM_UNAVAILABLE') {
+    return 'The upstream provider is unavailable.';
+  }
+  if (error.code === 'INCOMPLETE_STREAM') {
+    return 'The model stream ended before completion.';
+  }
+  if (error.code === 'INVALID_UPSTREAM_RESPONSE') {
+    return 'The upstream provider returned an invalid response.';
+  }
+  if (error.failureKind === 'invalid_request' && status) {
+    return `Upstream provider rejected the request (HTTP ${status}).`;
+  }
+  if (status) {
+    return `Upstream provider returned HTTP ${status}.`;
+  }
+  return 'The model request failed.';
 }
 
 function credentialProtection(env) {
@@ -838,9 +878,9 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       });
     } catch (error) {
       const status = signal.aborted ? 'cancelled' : 'failed';
-      const text = signal.aborted ? 'Cancelled by the operator.'
-        : phase === 'gateway' ? 'The model request failed.' : 'The evaluator failed.';
       const expected = phase === 'gateway' && error?.name === 'GatewayError';
+      const text = signal.aborted ? 'Cancelled by the operator.'
+        : phase === 'gateway' ? gatewayFailureMessage(error) : 'The evaluator failed.';
       const failure = expected ? gatewayFailure(error) : null;
       const partial = expected && error.metrics ? safe(gatewayMetrics(error.metrics)) : null;
       const failedStep = partial?.failedStep;
