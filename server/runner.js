@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createAdmissionPolicy } from './admission.js';
+import { isTruncationStopReason } from './providers/shared.js';
 import { terminalRunEvent } from './store.js';
 import { endsWithProtectedName, redact, redactText } from './storage/redact.js';
 
@@ -166,7 +167,7 @@ const metricNumbers = ['inputTokens', 'outputTokens', 'uncachedInputTokens', 'ca
   'reasoningTokens', 'costUsd', 'knownCostUsd', 'latencyMs', 'ttftMs', 'resourceUnits', 'step', 'attempt'];
 const metricText = ['id', 'label', 'provider', 'costBasis', 'requestedModel', 'forwardedModel', 'responseModel',
   'modelSource', 'outcome', 'appliedMode', 'requestedMode', 'requestedServiceTier', 'responseServiceTier',
-  'requestedSpeed', 'responseSpeed'];
+  'requestedSpeed', 'responseSpeed', 'stopReason'];
 
 function selectFields(source, names, accepts) {
   return Object.fromEntries(names.filter(name => Object.hasOwn(source, name) && accepts(source[name]))
@@ -177,7 +178,7 @@ function modelMetrics(source) {
   return {
     ...selectFields(source, metricNumbers, value => value === null || Number.isFinite(value)),
     ...selectFields(source, metricText, value => value === null || typeof value === 'string'),
-    ...selectFields(source, ['partialUsage', 'appliedEffort'], value =>
+    ...selectFields(source, ['partialUsage', 'appliedEffort', 'truncated'], value =>
       value === null || ['boolean', 'string', 'number'].includes(typeof value)),
     ...(source.effectiveSettings && { effectiveSettings: selectFields(source.effectiveSettings,
       [...settingFields, 'requestedEffort', 'requestedMode', 'stream', 'json', 'reasoningSummaries', 'serviceTier', 'speed'],
@@ -204,7 +205,7 @@ function gatewayFailure(error) {
     ...(retryAfterMs === null || Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0 ? { retryAfterMs } : {}),
     ...(typeof retryable === 'boolean' && { retryable }),
     ...(['step', 'route'].includes(timeoutScope) && { timeoutScope }),
-    ...(['max_tokens', 'end_turn', 'stop_sequence', 'tool_use'].includes(stopReason) && { stopReason }),
+    ...(['max_tokens', 'max_output_tokens', 'incomplete', 'length', 'MAX_TOKENS', 'end_turn', 'stop_sequence', 'tool_use', 'STOP', 'stop'].includes(stopReason) && { stopReason }),
   };
 }
 
@@ -871,10 +872,20 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         await emit({ type: 'criterion.checked', ...check });
       }
       signal.throwIfAborted();
-      await emit({ type: 'lane.completed', metrics: lane.metrics, score: evaluation.score }, (event, target) => {
+      const stopReason = lane.metrics?.stopReason;
+      const truncated = Boolean(lane.metrics?.truncated || isTruncationStopReason(stopReason));
+      await emit({
+        type: 'lane.completed',
+        metrics: lane.metrics,
+        score: evaluation.score,
+        ...(stopReason && { stopReason }),
+        ...(truncated && { truncated: true }),
+      }, (event, target) => {
         target.status = 'completed';
         target.evaluation = evaluation;
         target.finishedAt = event.occurredAt;
+        if (stopReason) target.stopReason = stopReason;
+        if (truncated) target.truncated = true;
       });
     } catch (error) {
       const status = signal.aborted ? 'cancelled' : 'failed';

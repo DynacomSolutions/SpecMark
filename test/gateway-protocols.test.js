@@ -425,16 +425,30 @@ test('Anthropic messages handles thinking_delta, stop_reason, and raises default
   assert.equal(parsedJson.thinking, 'long reasoning');
   assert.equal(parsedJson.output, '');
 
-  // Adequate max_tokens for high/max effort and default floor when legacy 8192 or omitted.
-  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'max' }, true).max_tokens, 64000);
-  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'high' }, true).max_tokens, 64000);
-  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'low' }, true).max_tokens, 64000);
-  assert.equal(messages.payload('claude-opus-5-5', 'hi', { effort: 'max' }, true).max_tokens, 64000);
+  // Adequate max_tokens headroom: Claude 5.x/6.x+ non-Haiku defaults to 128000 (upgrading legacy 8192/64000),
+  // while Claude 4.x, Haiku, and unknown models fall back to 64000; explicit overrides are always respected.
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'max' }, true).max_tokens, 128000);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 64000, effort: 'high' }, true).max_tokens, 128000);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'low' }, true).max_tokens, 128000);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { effort: 'max' }, true).max_tokens, 128000);
+  assert.equal(messages.payload('claude-sonnet-6-0', 'hi', {}, true).max_tokens, 128000);
+  assert.equal(messages.payload('claude-haiku-5-5', 'hi', {}, true).max_tokens, 64000);
+  assert.equal(messages.payload('claude-opus-4-1', 'hi', {}, true).max_tokens, 64000);
+  assert.equal(messages.payload('claude-unknown', 'hi', {}, true).max_tokens, 64000);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 64000, effort: 'max', explicitMaxTokens: true }, true).max_tokens, 64000);
   assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 4096, effort: 'max', explicitMaxTokens: true }, true).max_tokens, 4096);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 160000, explicitMaxTokens: true }, true).max_tokens, 160000);
 
-  // End-to-end gateway test: legacy default 8192 upgrades to 64000 on effort: max,
+  // End-to-end gateway test: legacy default 8192 upgrades to 128000 for Claude 5.x on effort: max,
   // and max_tokens exhaustion during thinking produces MAX_TOKENS_EXHAUSTED without leaking raw thinking.
-  const claudeDefault = { ...reviewer, id: 'claude-default', maxTokens: 8192, efforts: ['low', 'medium', 'high', 'max'], effortMap: undefined };
+  const claudeDefault = {
+    ...reviewer,
+    id: 'claude-default',
+    upstreamModel: 'claude-opus-5-5',
+    maxTokens: 8192,
+    efforts: ['low', 'medium', 'high', 'max'],
+    effortMap: undefined,
+  };
   const requests = [];
   const events = [];
   const gateway = createGateway(env([claudeDefault]), async (_url, { body }) => {
@@ -443,7 +457,7 @@ test('Anthropic messages handles thinking_delta, stop_reason, and raises default
       frame({ type: 'message_start', message: { model: 'claude-opus-5-5', usage: { input_tokens: 50, output_tokens: 1 } } }),
       frame({ type: 'content_block_start', content_block: { type: 'thinking', thinking: '' } }),
       frame({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'secret chain of thought' } }),
-      frame({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 64000 } }),
+      frame({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 128000 } }),
       frame({}, 'message_stop'),
     ], 'text/event-stream');
   });
@@ -454,12 +468,12 @@ test('Anthropic messages handles thinking_delta, stop_reason, and raises default
       assert.equal(error.code, 'MAX_TOKENS_EXHAUSTED');
       assert.equal(error.stopReason, 'max_tokens');
       assert.equal(error.thinkingExhausted, true);
-      assert.equal(error.metrics.outputTokens, 64000);
-      assert.equal(error.metrics.failedStep.effectiveSettings.maxTokens, 64000);
+      assert.equal(error.metrics.outputTokens, 128000);
+      assert.equal(error.metrics.failedStep.effectiveSettings.maxTokens, 128000);
       return true;
     },
   );
-  assert.equal(requests[0].max_tokens, 64000);
+  assert.equal(requests[0].max_tokens, 128000);
   assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['secret chain of thought']);
 });
 
@@ -535,7 +549,7 @@ test('streams reasoning.summary across responses (default on), messages, gemini,
 test('Anthropic messages enables adaptive summarized thinking unless temperature is set or reasoningSummaries is false', async () => {
   const withThinking = messages.payload('claude-sonnet-5-6', 'hi', { reasoningSummaries: true }, true);
   assert.deepEqual(withThinking.thinking, { type: 'adaptive', display: 'summarized' });
-  assert.equal(withThinking.max_tokens, 64000);
+  assert.equal(withThinking.max_tokens, 128000);
 
   const withTemp = messages.payload('claude-sonnet-5-6', 'hi', { reasoningSummaries: true, temperature: 0.3 }, true);
   assert.equal(withTemp.thinking, undefined);
@@ -568,7 +582,7 @@ test('Anthropic messages enables adaptive summarized thinking unless temperature
   const result = await gateway.run({ modelId: 'claude-live', prompt: 'Hi', onEvent: e => events.push(e) });
   assert.equal(result.output, 'Answer.');
   assert.deepEqual(calls[0].thinking, { type: 'adaptive', display: 'summarized' });
-  assert.equal(calls[0].max_tokens, 64000);
+  assert.equal(calls[0].max_tokens, 128000);
   assert.equal(events.filter(e => e.type === 'reasoning.summary').map(e => e.text).join(''), 'Start more.');
 
   await gateway.run({ modelId: 'claude-quiet', prompt: 'Hi' });
@@ -620,7 +634,7 @@ test('Responses frame parses all reasoning summary and text stream events withou
   assert.deepEqual(snapshotEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text), ['Only snapshot.']);
 });
 
-test('dynamically discovered claude-fable-5-2 resolves to max_tokens 64000 by default and respects explicit overrides', async () => {
+test('dynamically discovered claude-fable-5-2 resolves to max_tokens 128000 by default and respects explicit overrides', async () => {
   const requests = [];
   const gateway = createGateway({
     SPECMARK_GATEWAY_URL: 'https://ais.example',
@@ -642,10 +656,88 @@ test('dynamically discovered claude-fable-5-2 resolves to max_tokens 64000 by de
 
   await gateway.refreshModels({ force: true });
   const defaultRun = await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hi', settings: { stream: false } });
-  assert.equal(requests[0].max_tokens, 64000);
-  assert.equal(defaultRun.metrics.models[0].effectiveSettings.maxTokens, 64000);
+  assert.equal(requests[0].max_tokens, 128000);
+  assert.equal(defaultRun.metrics.models[0].effectiveSettings.maxTokens, 128000);
 
   const overrideRun = await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hi', settings: { stream: false, maxTokens: 4096 } });
   assert.equal(requests[1].max_tokens, 4096);
   assert.equal(overrideRun.metrics.models[0].effectiveSettings.maxTokens, 4096);
+});
+
+test('preserves stopReason and sets truncated: true on token-limit truncation across all protocols', async () => {
+  const claude = {
+    id: 'claude-trunc', protocol: 'anthropic-messages', route: '/gateway/claude-trunc/v1',
+    upstreamModel: 'claude-opus-5-5', credential: 'REVIEWER',
+  };
+  const openai = {
+    id: 'openai-trunc', protocol: 'responses', route: '/gateway/openai-trunc/v1',
+    upstreamModel: 'gpt-6.2-sol',
+  };
+  const chat = {
+    id: 'chat-trunc', protocol: 'chat-completions', route: '/gateway/chat-trunc/v1',
+    upstreamModel: 'grok-4',
+  };
+  const gemini = {
+    id: 'gemini-trunc', protocol: 'gemini-generate-content', route: '/gateway/gemini-trunc/v1beta',
+    upstreamModel: 'gemini-4-neon',
+  };
+  const gateway = createGateway(env([claude, openai, chat, gemini]), async url => {
+    const href = String(url);
+    if (href.includes('/claude-trunc/')) {
+      return sse([
+        frame({ type: 'message_start', message: { model: 'claude-opus-5-5', usage: { input_tokens: 20, output_tokens: 1 } } }),
+        frame({ type: 'content_block_delta', delta: { type: 'text_delta', text: '<!doctype html><html><body>cut off' } }),
+        frame({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 64000 } }),
+        frame({}, 'message_stop'),
+      ], 'text/event-stream');
+    }
+    if (href.includes('/openai-trunc/')) {
+      return sse([
+        frame({ type: 'response.output_text.delta', delta: 'Partial responses output' }),
+        frame({
+          type: 'response.incomplete',
+          response: {
+            status: 'incomplete',
+            incomplete_details: { reason: 'max_output_tokens' },
+            usage: { input_tokens: 30, output_tokens: 32000, total_tokens: 32030 },
+          },
+        }),
+      ]);
+    }
+    if (href.includes('/chat-trunc/')) {
+      return sse([
+        frame({ choices: [{ delta: { content: 'Partial chat output' }, finish_reason: 'length' }] }),
+        'data: [DONE]\r\n\r\n',
+      ], 'text/event-stream');
+    }
+    return sse([
+      frame({
+        candidates: [{ content: { parts: [{ text: 'Partial gemini output' }] }, finishReason: 'MAX_TOKENS' }],
+        usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 16000, totalTokenCount: 16015 },
+      }),
+    ], 'text/event-stream');
+  });
+
+  const claudeRun = await gateway.run({ modelId: 'claude-trunc', prompt: 'Build HTML' });
+  assert.equal(claudeRun.stopReason, 'max_tokens');
+  assert.equal(claudeRun.truncated, true);
+  assert.equal(claudeRun.metrics.stopReason, 'max_tokens');
+  assert.equal(claudeRun.metrics.truncated, true);
+  assert.equal(claudeRun.metrics.models[0].stopReason, 'max_tokens');
+  assert.equal(claudeRun.metrics.models[0].truncated, true);
+
+  const openaiRun = await gateway.run({ modelId: 'openai-trunc', prompt: 'Build HTML' });
+  assert.equal(openaiRun.stopReason, 'max_output_tokens');
+  assert.equal(openaiRun.truncated, true);
+  assert.equal(openaiRun.metrics.truncated, true);
+
+  const chatRun = await gateway.run({ modelId: 'chat-trunc', prompt: 'Build HTML' });
+  assert.equal(chatRun.stopReason, 'length');
+  assert.equal(chatRun.truncated, true);
+  assert.equal(chatRun.metrics.truncated, true);
+
+  const geminiRun = await gateway.run({ modelId: 'gemini-trunc', prompt: 'Build HTML' });
+  assert.equal(geminiRun.stopReason, 'MAX_TOKENS');
+  assert.equal(geminiRun.truncated, true);
+  assert.equal(geminiRun.metrics.truncated, true);
 });

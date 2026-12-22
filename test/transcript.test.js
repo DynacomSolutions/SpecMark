@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { costText, runSpendText, runTotals, timeline, wallMs } from '../src/ui/runs.js';
+import { costText, isLaneTruncated, runSpendText, runTotals, timeline, truncationNotice, wallMs } from '../src/ui/runs.js';
 import { buildLane, createStickyScrollTracker, isNearBottom, laneNavigation, updateLiveTimers } from '../src/ui/view.js';
 
 test('transcript cost labels preserve estimates, partial subtotals, zero and unknown', () => {
@@ -349,6 +349,38 @@ test('chat-feed lane renders live waiting phase, UI Arc reasoning transitions, a
     assert.equal(collapsedBlock.querySelector('.reasoning-label').textContent, 'Thought for 42s');
     assert.ok(answeredLane.querySelector('.chat-message'));
     assert.ok(answeredLane.querySelector('.chat-streaming-indicator'));
+
+    // 5. Truncated lane (stopReason: max_tokens) renders Truncated (max_tokens) badge and warning banner, never Complete.
+    const truncatedLaneData = {
+      modelId: 'claude-opus-5-6',
+      status: 'completed',
+      stopReason: 'max_tokens',
+      truncated: true,
+      output: '```html\n<!doctype html><html><body><div>Cut off mid-stream',
+      metrics: { outputTokens: 64000, stopReason: 'max_tokens', truncated: true, effectiveSettings: { maxTokens: 64000 } },
+    };
+    assert.equal(isLaneTruncated(truncatedLaneData), true);
+    const notice = truncationNotice(truncatedLaneData);
+    assert.equal(notice.label, 'Truncated (max_tokens)');
+    assert.equal(notice.unclosedDeliverable, true);
+    assert.match(notice.detail, /64,000/);
+
+    const truncatedEl = buildLane(
+      { id: 'run-trunc', status: 'completed', events: [] },
+      truncatedLaneData,
+      model, null, null, null, false,
+    );
+    assert.equal(truncatedEl.dataset.status, 'truncated');
+    assert.equal(truncatedEl.dataset.truncated, 'true');
+    const stateBadge = truncatedEl.querySelector('.lane-header').querySelector('.state');
+    assert.ok(stateBadge);
+    assert.match(stateBadge.textContent, /Truncated \(max_tokens\)/);
+    assert.doesNotMatch(stateBadge.textContent, /Complete/);
+    const banner = truncatedEl.querySelector('.lane-truncation-banner');
+    assert.ok(banner);
+    assert.match(banner.textContent, /Truncated \(max_tokens\)/);
+    assert.match(banner.textContent, /64,000/);
+    assert.match(banner.textContent, /HTML or SVG deliverable was cut off/);
   } finally {
     globalThis.document = prevDoc;
   }

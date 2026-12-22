@@ -1,4 +1,4 @@
-import { normalUsage } from './shared.js';
+import { normalUsage, text } from './shared.js';
 
 function read(body) {
   const candidate = body.candidates?.[0];
@@ -8,6 +8,7 @@ function read(body) {
     .filter(part => part.thought === true && typeof part.text === 'string' && part.text.length > 0)
     .map(part => part.text);
   const usage = body.usageMetadata;
+  const finishReason = text(candidate?.finishReason);
   return {
     responseModel: body.response_model ?? body.modelVersion,
     output: parts.map(part => part.text).join(''),
@@ -22,9 +23,10 @@ function read(body) {
       cacheWriteTokens: usage?.cacheWriteTokenCount,
       reasoningTokens: usage?.thoughtsTokenCount,
     }),
-    finished: Boolean(candidate?.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED'),
+    ...(finishReason && finishReason !== 'FINISH_REASON_UNSPECIFIED' && { stopReason: finishReason }),
+    finished: Boolean(finishReason && finishReason !== 'FINISH_REASON_UNSPECIFIED'),
     error: Boolean(body.error || body.promptFeedback?.blockReason
-      || (candidate?.finishReason && !['STOP', 'MAX_TOKENS', 'FINISH_REASON_UNSPECIFIED'].includes(candidate.finishReason))),
+      || (finishReason && !['STOP', 'MAX_TOKENS', 'FINISH_REASON_UNSPECIFIED'].includes(finishReason))),
   };
 }
 

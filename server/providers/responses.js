@@ -23,6 +23,11 @@ const serviceTiers = new Set(['default', 'priority', 'fast']);
 
 function read(body) {
   const parts = body.output ?? [];
+  const incompleteReason = body.incomplete_details?.reason;
+  const truncated = incompleteReason === 'max_output_tokens';
+  const stopReason = truncated
+    ? 'max_output_tokens'
+    : body.status === 'incomplete' ? 'incomplete' : body.status === 'completed' ? 'completed' : undefined;
   return {
     responseModel: body.response_model ?? body.model,
     responseServiceTier: serviceTiers.has(body.service_tier) ? body.service_tier : undefined,
@@ -33,7 +38,8 @@ function read(body) {
       .filter(part => part.type === 'summary_text').map(part => part.text),
     tools: parts.map(tool),
     usage: usageOf(body.usage),
-    error: Boolean(body.error || (body.status && body.status !== 'completed')),
+    ...(stopReason && { stopReason }),
+    error: Boolean(body.error || (body.status && body.status !== 'completed' && !truncated)),
   };
 }
 
@@ -91,8 +97,14 @@ export const responses = {
       case 'response.completed':
         return { ...read(body.response), done: true, snapshot: true };
       case 'response.failed':
-      case 'response.incomplete':
         return { ...read(body.response ?? {}), snapshot: true, error: true };
+      case 'response.incomplete': {
+        const parsed = read(body.response ?? {});
+        if (parsed.stopReason === 'max_output_tokens') {
+          return { ...parsed, done: true, snapshot: true, error: false };
+        }
+        return { ...parsed, stopReason: parsed.stopReason ?? 'incomplete', snapshot: true, error: true };
+      }
       case 'error':
         return { usage: usageOf(body.usage), error: true };
       default:
