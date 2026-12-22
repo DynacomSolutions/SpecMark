@@ -32,6 +32,10 @@ test('creative prompts specify AAA visual craft, allow Three.js CDNs, and do not
     assert.match(prompt, /https:\/\/cdn\.jsdelivr\.net\/npm\/three/);
     assert.match(prompt, /ACESFilmicToneMapping/);
     assert.match(prompt, /SVG block is NOT required/);
+    assert.match(prompt, /Mandatory QA pass/i);
+    assert.match(prompt, /<!doctype html>/i);
+    assert.match(prompt, /THREE\.\*/);
+    assert.match(prompt, /zero runtime errors on first load/i);
     assert.doesNotMatch(prompt, /offline HTML document/i);
   }
 });

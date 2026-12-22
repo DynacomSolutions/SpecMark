@@ -1,4 +1,4 @@
-import { cloneScenario, evidence, jsonBlock, readJson, scoreScenario } from './common.js';
+import { cloneScenario, evidence, jsonBlock, readJson, scoreScenario, withMandatoryQaPass } from './common.js';
 import { normaliseMarkdownTable, vectors } from './bm01-vectors.js';
 
 const boundaryVectors = [
@@ -11,7 +11,7 @@ const allVectors = [...vectors, ...boundaryVectors];
 const inputs = allVectors.map(([id, input]) => id + ': ' + (id === 'long' ? 'a repeated 10000 times, framed by pipes' : JSON.stringify(input)));
 export const scenario = {
   id: 'BM-01', version: '2', title: 'Assistant brief and patch',
-  prompt: [
+  prompt: withMandatoryQaPass([
     'KestrelDocs needs a dependency-free TypeScript or JavaScript helper normaliseMarkdownTable(input) that returns string rows.',
     'Leading and trailing unescaped pipes frame a row. Interior unescaped pipes split cells. A single pipe frames one empty cell. Backslash escapes only pipe and backslash.',
     'Trim cell edges and preserve interior whitespace, empty cells, Unicode and row order. Pad short rows to the widest row with empty strings.',
@@ -26,7 +26,7 @@ export const scenario = {
     '',
     'Vector inputs:',
     ...inputs,
-  ].join('\n'),
+  ].join('\n')),
   criteria: [
     { id: 'AC-01.1', label: 'Matches each design with its benefit and drawback.' },
     { id: 'AC-01.2', label: 'Reports exact outputs for all twelve primary inputs.' },

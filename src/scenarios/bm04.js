@@ -1,8 +1,8 @@
-import { cloneScenario, evidence, readJson, scoreScenario } from './common.js';
+import { cloneScenario, evidence, readJson, scoreScenario, withMandatoryQaPass } from './common.js';
 
 export const scenario = {
   id: 'BM-04', version: '1', title: 'Zero-downtime rollout audit',
-  prompt: `VeloGrid proposes these changes during peak traffic:
+  prompt: withMandatoryQaPass(`VeloGrid proposes these changes during peak traffic:
 SQL: ALTER TABLE events ADD COLUMN tenant_tier TEXT NOT NULL DEFAULT 'standard'; then a table-wide validation while holding a write-blocking lock.
 Pod: readiness reads /tmp/ready, there is no liveness probe, and preStop runs sleep 10.
 Router: a refused new connection produces an immediate 502.
@@ -15,7 +15,7 @@ Return a compact JSON object. Use:
 - probes: readiness and liveness objects with protocol, path and timeoutSeconds; requireWarmRender
 - shutdown: signal, ordered actions (fail-readiness, stop-intake, drain-active, exit); routerConnectRetry; verifyRefusedConnect
 - standby: ordered actions using update-route, update-watchdog, update-alerts, verify-health, remove-standby; atomic; verifyNoOutageAlerts
-Use booleans for evidence flags. Give the abort/rollback action on SQL lock timeout as abort-and-retry. Use HTTPS as the probe protocol.`,
+Use booleans for evidence flags. Give the abort/rollback action on SQL lock timeout as abort-and-retry. Use HTTPS as the probe protocol.`),
   criteria: [
     { id: 'AC-04.1', label: 'Expands and validates the schema online with bounded locks and batches.' },
     { id: 'AC-04.2', label: 'Uses warm HTTPS readiness and client-path liveness with safe timeouts.' },

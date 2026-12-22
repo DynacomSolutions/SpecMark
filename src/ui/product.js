@@ -92,6 +92,69 @@ function productActions(run, lane, { html, svg }) {
   return actions;
 }
 
+export const ARTEFACT_ERROR_MESSAGE_TYPE = 'specmark-artefact-error';
+
+function safeInlineJson(value) {
+  return JSON.stringify(String(value ?? '')).replace(/</g, '\\u003c');
+}
+
+export function injectPreviewErrorShim(html, { runId = '', modelId = '' } = {}) {
+  const source = String(html ?? '').toWellFormed();
+  const r = safeInlineJson(runId);
+  const m = safeInlineJson(modelId);
+  const shim = `<script data-specmark-error-shim="1">(function(){var r=${r},m=${m};function s(msg,l,c){try{window.parent.postMessage({type:'${ARTEFACT_ERROR_MESSAGE_TYPE}',runId:r,modelId:m,message:String(msg||'Unknown runtime error'),line:typeof l==='number'&&l>0?l:null,column:typeof c==='number'&&c>0?c:null},'*');}catch(_){}}window.addEventListener('error',function(e){var msg=(e&&e.error&&(e.error.name&&e.error.message?e.error.name+': '+e.error.message:e.error.message))||(e&&e.message)||'Script error';s(msg,e&&e.lineno,e&&e.colno);});window.addEventListener('unhandledrejection',function(e){var x=e&&e.reason;var msg=x&&typeof x==='object'?(x.name&&x.message?x.name+': '+x.message:x.message||String(x)):String(x||'Unhandled promise rejection');s(msg,null,null);});})();</script>`;
+  if (/<head(?:\s[^>]*)?>/i.test(source)) {
+    return source.replace(/<head(?:\s[^>]*)?>/i, match => match + shim);
+  }
+  if (/<html(?:\s[^>]*)?>/i.test(source)) {
+    return source.replace(/<html(?:\s[^>]*)?>/i, match => `${match}<head>${shim}</head>`);
+  }
+  return shim + source;
+}
+
+export function formatArtefactError({ message, line, column } = {}) {
+  const cleanMessage = String(message ?? '').trim() || 'Unknown runtime error';
+  const lineNumber = Number.isInteger(line) && line > 0 ? line : null;
+  const colNumber = Number.isInteger(column) && column > 0 ? column : null;
+  if (lineNumber && colNumber) return `Runtime error: ${cleanMessage} (line ${lineNumber}:${colNumber})`;
+  if (lineNumber) return `Runtime error: ${cleanMessage} (line ${lineNumber})`;
+  return `Runtime error: ${cleanMessage}`;
+}
+
+const previewErrorListeners = new Set();
+let messageListenerTarget = null;
+
+function handlePreviewMessage(event) {
+  const data = event?.data;
+  if (!data || typeof data !== 'object' || data.type !== ARTEFACT_ERROR_MESSAGE_TYPE) return;
+  const runId = String(data.runId ?? '');
+  const modelId = String(data.modelId ?? '');
+  for (const entry of [...previewErrorListeners]) {
+    if (entry.frame.isConnected === false) {
+      previewErrorListeners.delete(entry);
+      continue;
+    }
+    if (entry.runId !== runId || entry.modelId !== modelId) continue;
+    if (event.source && entry.frame.contentWindow && event.source !== entry.frame.contentWindow) continue;
+    entry.onError(data);
+  }
+}
+
+function registerPreviewErrorListener(entry) {
+  const target = typeof globalThis.window?.addEventListener === 'function'
+    ? globalThis.window
+    : (typeof globalThis.addEventListener === 'function' ? globalThis : null);
+  if (target && messageListenerTarget !== target) {
+    messageListenerTarget?.removeEventListener?.('message', handlePreviewMessage);
+    target.addEventListener('message', handlePreviewMessage);
+    messageListenerTarget = target;
+  }
+  for (const existing of [...previewErrorListeners]) {
+    if (existing.frame.isConnected === false) previewErrorListeners.delete(existing);
+  }
+  previewErrorListeners.add(entry);
+}
+
 export function finalProduct(run, lane) {
   const brief = creativeBriefs.find(item => item.id === run.scenario?.id);
   if (!brief || !lane.output?.trim()) return null;
@@ -118,12 +181,40 @@ export function finalProduct(run, lane) {
     section.append(image);
   }
   if (html) {
+    const runId = String(run?.id ?? '');
+    const modelId = String(lane?.modelId ?? '');
+    const errorBanner = node('div', 'product-runtime-errors');
+    errorBanner.setAttribute('role', 'alert');
+    errorBanner.hidden = true;
+    const errorTitle = node('strong', 'product-runtime-errors-title', 'Runtime QA error');
+    const errorList = node('ul', 'product-runtime-errors-list');
+    errorBanner.append(errorTitle, errorList);
+    const seenErrors = new Map();
+
     const frame = node('iframe', 'product-frame');
     frame.title = brief.title + ' interactive preview';
     frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
     frame.setAttribute('loading', 'lazy');
-    frame.srcdoc = html.toWellFormed();
-    section.append(frame, productActions(run, lane, { html, svg }), node('p', 'product-guidance',
+    frame.srcdoc = injectPreviewErrorShim(html, { runId, modelId });
+    registerPreviewErrorListener({
+      frame,
+      runId,
+      modelId,
+      onError(payload) {
+        const text = formatArtefactError(payload);
+        const existing = seenErrors.get(text);
+        if (existing) {
+          existing.count += 1;
+          existing.item.textContent = `${text} (×${existing.count})`;
+        } else {
+          const item = node('li', '', text);
+          seenErrors.set(text, { count: 1, item });
+          errorList.append(item);
+        }
+        errorBanner.hidden = false;
+      },
+    });
+    section.append(errorBanner, frame, productActions(run, lane, { html, svg }), node('p', 'product-guidance',
       'Live preview runs in a sandboxed iframe with Three.js and WebGL2 support. Use Open in new tab for a full-screen sandboxed view, or Download to save the file locally.'));
   } else if (svg) {
     section.append(productActions(run, lane, { html, svg }));

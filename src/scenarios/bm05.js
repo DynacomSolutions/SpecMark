@@ -1,4 +1,4 @@
-import { cloneScenario, jsonBlock } from './common.js';
+import { cloneScenario, jsonBlock, withMandatoryQaPass } from './common.js';
 import { check, isObject, overlap, sameMembers, scoreStructured } from './plan-validation.js';
 
 const checkpoint = 'scratch/c/ack.checkpoint';
@@ -20,14 +20,14 @@ const orchestration = {
 
 function buildPrompt(config) {
   const { steps, backoffMs, speedupTarget, scratch } = config;
-  return `HarbourQueue needs a contract change and two independent adapter changes. Schedule the synthetic replay on three isolated lanes and workspaces: lead, producer and consumer. Each lane can run one interval at a time. A and D operate on the integration workspace. The producer and consumer check out the frozen contract in their own workspaces. Writing the same tracked path on both worker branches creates a merge conflict. Each listed write holds its workspace file for the full interval.
+  return withMandatoryQaPass(`HarbourQueue needs a contract change and two independent adapter changes. Schedule the synthetic replay on three isolated lanes and workspaces: lead, producer and consumer. Each lane can run one interval at a time. A and D operate on the integration workspace. The producer and consumer check out the frozen contract in their own workspaces. Writing the same tracked path on both worker branches creates a merge conflict. Each listed write holds its workspace file for the full interval.
 
 Steps | duration in ms | lane | file writes | completed predecessors
 ${Object.entries(steps).map(([id, step]) => `${id} | ${step.ms} | ${step.lane} | ${step.writes.join(', ') || 'none'} | ${step.after.join(', ') || 'none'}`).join('\n')}
 
 A defines the envelope. B batches producer messages. C implements consumer acknowledgements. C-429 is the injected 429, which writes only a ${scratch[checkpoint]}-byte checkpoint before failing. C-retry resumes the same attempt key in the same consumer workspace after at least ${backoffMs} ms. D is the sole merge step and writes contract tests and index exports. Run the tests step on the integrated tree after D. The simulated suite passes if the required source changes and test file merged cleanly in dependency order. The cleanup step must delete ${checkpoint} after tests. No other scratch files are needed.
 
-Return one JSON object, optionally in a json fence, containing intervals: [{step, lane, workspace, startMs, endMs, writes: [path]}]. Times are non-negative integer milliseconds with the earliest interval starting at 0. Intervals are half-open. Use one interval per named step. Add a non-empty string attemptKey to C-429 and C-retry. Add deletes: [path] to cleanup. The evaluator computes B/C overlap and speedup. Speedup is total execution time of A, B, C-429, C-retry and D divided by full wall time through cleanup. Schedule overlap and reach at least ${speedupTarget}×. No summary claims are required.`;
+Return one JSON object, optionally in a json fence, containing intervals: [{step, lane, workspace, startMs, endMs, writes: [path]}]. Times are non-negative integer milliseconds with the earliest interval starting at 0. Intervals are half-open. Use one interval per named step. Add a non-empty string attemptKey to C-429 and C-retry. Add deletes: [path] to cleanup. The evaluator computes B/C overlap and speedup. Speedup is total execution time of A, B, C-429, C-retry and D divided by full wall time through cleanup. Schedule overlap and reach at least ${speedupTarget}×. No summary claims are required.`);
 }
 
 export const scenario = {

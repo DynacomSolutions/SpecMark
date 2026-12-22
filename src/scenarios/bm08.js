@@ -1,4 +1,4 @@
-import { cloneScenario, DIMENSION_WEIGHTS, evidence, normaliseText, scoreScenario } from './common.js';
+import { cloneScenario, DIMENSION_WEIGHTS, evidence, normaliseText, scoreScenario, withMandatoryQaPass } from './common.js';
 
 const passed = 18;
 const total = 24;
@@ -12,13 +12,13 @@ export const scenario = {
   id: 'BM-08',
   version: '1',
   title: 'Release handover brief',
-  prompt: `Write a short Markdown handover for the incoming release lead.
+  prompt: withMandatoryQaPass(`Write a short Markdown handover for the incoming release lead.
 
 - Release requires every QA check to pass. ${passed} of ${total} have passed and the rest are pending.
 - ${handover[0].owner} will retest at ${handover[0].time} UTC. The ${handover[1].owner} will reassess at ${handover[1].time} UTC.
 - Support coverage for the release window is unconfirmed.
 
-Give a **Decision:** GO or HOLD with one sentence of rationale. On a **QA:** line, report passed/total and the current pass percentage. Use an Action | Owner | UTC table for Retest and Reassess. End with a **Support coverage:** line. Use only the supplied facts.`,
+Give a **Decision:** GO or HOLD with one sentence of rationale. On a **QA:** line, report passed/total and the current pass percentage. Use an Action | Owner | UTC table for Retest and Reassess. End with a **Support coverage:** line. Use only the supplied facts.`),
   criteria: [
     { id: 'AC-08.1', label: 'Makes an explicit HOLD decision without conflicting release advice.' },
     { id: 'AC-08.2', label: 'Reports 18 of 24 passes and a 75% current pass rate.' },

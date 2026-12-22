@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { exampleOutput, materializeScenario } from '../src/scenarios.js';
 import { creativeBriefs } from '../src/scenarios/creative-briefs.js';
 import { exampleRun } from '../src/ui/example.js';
-import { finalProduct, productPoster } from '../src/ui/product.js';
+import { ARTEFACT_ERROR_MESSAGE_TYPE, finalProduct, injectPreviewErrorShim, productPoster } from '../src/ui/product.js';
 
 class TestElement {
   constructor(tagName) {
@@ -76,7 +76,9 @@ test('live product renders Open in new tab and downloads built HTML or SVG with 
   const [details] = product.querySelectorAll('details');
   assert.equal(preview.src, 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg));
   assert.equal(frame.attributes.get('sandbox'), 'allow-scripts allow-downloads');
-  assert.equal(frame.srcdoc, html + '\n');
+  assert.match(frame.srcdoc, /data-specmark-error-shim="1"/);
+  assert.match(frame.srcdoc, /specmark-artefact-error/);
+  assert.ok(frame.srcdoc.includes('<body>Hi <script>run()</script></body></html>'));
   assert.equal(openLink.textContent, 'Open in new tab');
   assert.equal(openLink.target, '_blank');
   assert.equal(openLink.rel, 'noopener noreferrer');
@@ -200,4 +202,70 @@ test('creative replay questions and auto answers follow the selected task', () =
     assert.equal(new Set(questions.map(([question]) => question)).size, brief.parts.length);
     assert.equal(new Set(questions.map(([, answer]) => answer)).size, brief.parts.length);
   }
+});
+
+test('preview iframe injects runtime error shim without mutating download and surfaces runtime QA errors', t => {
+  const downloads = mockDom(t);
+  const messageListeners = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    addEventListener(type, fn) { if (type === 'message') messageListeners.push(fn); },
+    removeEventListener(type, fn) {
+      const idx = messageListeners.indexOf(fn);
+      if (idx >= 0) messageListeners.splice(idx, 1);
+    },
+  };
+  t.after(() => {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  });
+
+  const rawHtml = '<!doctype html><html><head><title>Scene</title></head><body><canvas id="c"></canvas></body></html>';
+  const shimmed = injectPreviewErrorShim(rawHtml, { runId: live.id, modelId: 'gpt-6.3-astra' });
+  assert.match(shimmed, /<head><script data-specmark-error-shim="1">/);
+  assert.equal(shimmed.split('\n').length, rawHtml.split('\n').length);
+
+  const product = finalProduct(live, { output: fence('html', rawHtml), modelId: 'gpt-6.3-astra' });
+  const [frame] = product.querySelectorAll('iframe');
+  const [button] = product.querySelectorAll('button');
+  const banner = product.childNodes.find(child => child.className === 'product-runtime-errors');
+  assert.ok(banner);
+  assert.equal(banner.hidden, true);
+  assert.match(frame.srcdoc, /data-specmark-error-shim="1"/);
+
+  // Download remains completely unmodified.
+  button.click();
+  assert.equal(downloads[0].href, 'data:text/html;charset=utf-8,' + encodeURIComponent(`${rawHtml}\n`));
+  assert.doesNotMatch(decodeURIComponent(downloads[0].href), /data-specmark-error-shim/);
+
+  // Unrelated model error is ignored.
+  const dispatch = event => messageListeners.forEach(fn => fn(event));
+  dispatch({
+    data: {
+      type: ARTEFACT_ERROR_MESSAGE_TYPE,
+      runId: live.id,
+      modelId: 'other-model',
+      message: 'ReferenceError: Other is not defined',
+      line: 10,
+      column: 2,
+    },
+  });
+  assert.equal(banner.hidden, true);
+
+  // Matching runtime error reveals banner and deduplicates repeats.
+  const payload = {
+    type: ARTEFACT_ERROR_MESSAGE_TYPE,
+    runId: live.id,
+    modelId: 'gpt-6.3-astra',
+    message: 'ReferenceError: TorusGeometry is not defined',
+    line: 162,
+    column: 14,
+  };
+  dispatch({ data: payload });
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /Runtime QA error/);
+  assert.match(banner.textContent, /Runtime error: ReferenceError: TorusGeometry is not defined \(line 162:14\)/);
+
+  dispatch({ data: payload });
+  assert.match(banner.textContent, /\(×2\)/);
 });
