@@ -104,6 +104,9 @@ test('the browser sends the server contract for config, history, runs, cancellat
   const body = requestBody(scenario, anchor, selected, scenario.prompt, settings);
   const review = { modelId: selected[0], score: 88, reviewer: 'Test', reason: 'Check the evidence.' };
 
+  await api.session();
+  await api.tailscaleSignIn();
+  await api.logout();
   await api.config();
   await api.history();
   await api.create(body);
@@ -112,6 +115,9 @@ test('the browser sends the server contract for config, history, runs, cancellat
   await api.review('run-id', review);
 
   assert.deepEqual(requests, [
+    ['./api/auth/session', 'GET', undefined],
+    ['./api/auth/tailscale', 'POST', {}],
+    ['./api/auth/logout', 'POST', {}],
     ['./api/config', 'GET', undefined],
     ['./api/runs', 'GET', undefined],
     ['./api/runs', 'POST', {

@@ -370,6 +370,9 @@ export function apiClient(fetchRequest = fetch) {
   }
   const path = id => `runs/${encodeURIComponent(id)}`;
   return {
+    session: () => request('auth/session'),
+    tailscaleSignIn: () => request('auth/tailscale', {}),
+    logout: () => request('auth/logout', {}),
     config: () => request('config'),
     history: () => request('runs'),
     run: id => request(path(id)),

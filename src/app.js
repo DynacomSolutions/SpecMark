@@ -45,6 +45,10 @@ let refreshTimer;
 let generation = 0;
 let routeGeneration = 0;
 let ready = false;
+let authMode = 'open';
+let authUser = null;
+let authBusy = false;
+let appInitialized = false;
 const promptDrafts = new Map();
 const partSelections = new Map();
 let generatedPrompt = '';
@@ -108,6 +112,76 @@ function applySettings(values, speed) {
   settings = values;
   playbackSpeed = speed;
   updateControls();
+}
+
+function showAuthError(message = '') {
+  byId('authError').hidden = !message;
+  byId('authError').textContent = message;
+}
+
+function renderSessionControls() {
+  const show = authMode === 'tailscale' && Boolean(authUser);
+  byId('sessionControls').hidden = !show;
+  if (show) {
+    const label = authUser.displayName || authUser.loginName;
+    const userEl = byId('sessionUser');
+    userEl.textContent = label;
+    userEl.title = authUser.loginName;
+  }
+}
+
+function setAuthButtonBusy(pending) {
+  const button = byId('tailscaleSignIn');
+  button.disabled = pending;
+  button.replaceChildren(icon('shield'), element('span', '', pending ? 'Signing in…' : 'Sign in with Tailscale'));
+}
+
+function showAuthScreen(message = '') {
+  byId('topbar').hidden = true;
+  byId('setupScreen').hidden = true;
+  byId('runScreen').hidden = true;
+  byId('notice').hidden = true;
+  byId('authScreen').hidden = false;
+  setAuthButtonBusy(authBusy);
+  showAuthError(message);
+}
+
+function hideAuthScreen() {
+  byId('authScreen').hidden = true;
+  showAuthError();
+  renderSessionControls();
+}
+
+async function attemptTailscaleSignIn() {
+  if (authBusy) return;
+  authBusy = true;
+  setAuthButtonBusy(true);
+  showAuthError();
+  try {
+    const result = await api.tailscaleSignIn();
+    if (!result?.authenticated) throw new Error('Tailscale sign-in did not establish a session.');
+    authUser = result.user ?? null;
+    authBusy = false;
+    setAuthButtonBusy(false);
+    hideAuthScreen();
+    await initWorkspace();
+  } catch (error) {
+    authBusy = false;
+    setAuthButtonBusy(false);
+    showAuthScreen(error?.message || 'Sign in with Tailscale failed.');
+  }
+}
+
+async function signOut() {
+  const button = byId('signOut');
+  button.disabled = true;
+  try { await api.logout(); } catch { /* Clear local view even if server already expired the session. */ }
+  button.disabled = false;
+  authUser = null;
+  ready = false;
+  clearResults();
+  renderSessionControls();
+  showAuthScreen();
 }
 
 function setScreen(showRun) {
@@ -482,6 +556,8 @@ byId('backToSetup').onclick = () => {
 };
 byId('runCancel').onclick = () => submitRun(true);
 byId('resumeRun').onclick = () => { openRunPath(); render(); };
+byId('tailscaleSignIn').onclick = () => attemptTailscaleSignIn();
+byId('signOut').onclick = () => signOut();
 window.addEventListener('popstate', () => { if (ready) restoreRoute(); });
 
 lanes.addEventListener('scroll', updateNavigation, { passive: true });
@@ -541,10 +617,14 @@ async function restoreRoute() {
   }
 }
 
-async function start() {
-  defaultChecklist();
-  compactSetup?.addEventListener?.('change', defaultChecklist);
-  for (const item of scenarios) scenarioPicker.add(new Option(item.title, item.id));
+async function initWorkspace() {
+  if (!appInitialized) {
+    defaultChecklist();
+    compactSetup?.addEventListener?.('change', defaultChecklist);
+    for (const item of scenarios) scenarioPicker.add(new Option(item.title, item.id));
+    appInitialized = true;
+  }
+  setScreen(false);
   let config;
   try { config = await api.config(); }
   catch { /* A static copy supports local replay without an API. */ }
@@ -566,6 +646,23 @@ async function start() {
       } catch { notice('Could not reopen the active run. Check run history.'); }
     }
   }
+}
+
+async function start() {
+  let session;
+  try { session = await api.session(); }
+  catch { /* A static copy supports local replay without an API. */ }
+  authMode = session?.authMode ?? 'open';
+  authUser = session?.user ?? null;
+  if (authMode === 'tailscale' && !session?.authenticated) {
+    showAuthScreen();
+    if (session?.automaticTailscaleEntry) {
+      await attemptTailscaleSignIn();
+    }
+    return;
+  }
+  hideAuthScreen();
+  await initWorkspace();
 }
 
 start().catch(() => notice('Could not load the benchmark workspace. Reload the page to reconnect.'));

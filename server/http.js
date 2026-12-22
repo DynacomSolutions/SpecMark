@@ -135,11 +135,11 @@ function createRequestServer(route) {
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-    const send = (status, data, type = 'application/json') => {
+    const send = (status, data, type = 'application/json', extraHeaders = {}) => {
       const body = type === 'application/json' ? JSON.stringify(data) : data;
       const contentType = type === mime.png || type === mime.webmanifest ? type : type + '; charset=utf-8';
       if (!server.listening) res.setHeader('Connection', 'close');
-      res.writeHead(status, { 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(body) });
+      res.writeHead(status, { ...extraHeaders, 'Content-Type': contentType, 'Content-Length': Buffer.byteLength(body) });
       res.end(req.method === 'HEAD' ? undefined : body);
     };
 
@@ -189,17 +189,44 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
       return send(ready ? 200 : 503, { ready });
     }
     if (serveMetrics && read && path === '/metrics') return sendMetrics(runner, send);
-    if (authenticate) {
-      if (req.headers.host?.toLowerCase() !== new URL(canonical).host) {
-        throw new RequestError(403, 'Unexpected request host.');
-      }
-      await authenticate(req);
+    if (authenticate && req.headers.host?.toLowerCase() !== new URL(canonical).host) {
+      throw new RequestError(403, 'Unexpected request host.');
     }
     if (path.startsWith('/api/')) {
       if (production && req.headers.host?.toLowerCase() !== new URL(canonical).host) {
         throw new RequestError(403, 'Unexpected request host.');
       }
       checkOrigin(req, canonical);
+      const secureCookie = Boolean(canonical?.startsWith('https://') || req.headers['x-forwarded-proto'] === 'https');
+      if (path === '/api/auth/session') {
+        if (!read) throw new RequestError(405, 'Method not allowed.');
+        if (!authenticate) {
+          return send(200, { authenticated: true, authMode: 'open', automaticTailscaleEntry: false });
+        }
+        const user = authenticate.readSession(req);
+        return send(200, user
+          ? { authenticated: true, user, authMode: 'tailscale', automaticTailscaleEntry: true }
+          : { authenticated: false, authMode: 'tailscale', automaticTailscaleEntry: true });
+      }
+      if (path === '/api/auth/tailscale') {
+        if (req.method !== 'POST') throw new RequestError(405, 'Method not allowed.');
+        if (!authenticate) return send(200, { authenticated: true, authMode: 'open' });
+        const user = await authenticate(req);
+        const cookie = authenticate.issueSessionCookie(user, secureCookie);
+        return send(200, { authenticated: true, user }, 'application/json', { 'Set-Cookie': cookie });
+      }
+      if (path === '/api/auth/logout') {
+        if (req.method !== 'POST') throw new RequestError(405, 'Method not allowed.');
+        const headers = authenticate ? { 'Set-Cookie': authenticate.clearSessionCookie(secureCookie) } : {};
+        return send(200, { authenticated: false }, 'application/json', headers);
+      }
+      if (authenticate && !authenticate.readSession(req)) {
+        try {
+          await authenticate(req);
+        } catch {
+          throw new RequestError(401, 'Sign in with Tailscale to continue.');
+        }
+      }
       if (read && path === '/api/config') return send(200, runner.config);
       if (read && path === '/api/runs') return send(200, await runner.list());
       const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews|answers))?$/.exec(path);
