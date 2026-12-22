@@ -32,7 +32,7 @@ function sampleConcept(section, brief, output) {
   section.append(art, copy);
 }
 
-function downloadArtifact(source, filename, mimeType) {
+export function downloadArtifact(source, filename, mimeType) {
   const button = node('button', 'product-download', 'Download');
   button.type = 'button';
   button.addEventListener('click', () => {
@@ -44,11 +44,11 @@ function downloadArtifact(source, filename, mimeType) {
   return button;
 }
 
-function openInNewTab(run, lane, source, mimeType) {
+export function openInNewTab(run, lane, source, mimeType) {
   const link = node('a', 'product-open-tab', 'Open in new tab');
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  if (run.id && lane.modelId) {
+  if (run?.id && lane?.modelId) {
     link.href = '/runs/' + encodeURIComponent(run.id) + '/artifacts/' + encodeURIComponent(lane.modelId);
   } else {
     link.href = '#';
@@ -68,6 +68,19 @@ function openInNewTab(run, lane, source, mimeType) {
     });
   }
   return link;
+}
+
+export function productArtifactSpec(run, lane) {
+  const brief = creativeBriefs.find(item => item.id === run?.scenario?.id);
+  if (!brief || !lane?.output?.trim()) return null;
+  if (run?.example === true) {
+    return { brief, example: true, html: null, svg: null, source: null, filename: null, mimeType: null };
+  }
+  const { html, svg } = extractProductArtifacts(lane.output);
+  const source = html ?? svg ?? null;
+  const filename = html ? 'final-product.html' : (svg ? 'final-product.svg' : null);
+  const mimeType = html ? 'text/html;charset=utf-8' : (svg ? 'image/svg+xml;charset=utf-8' : null);
+  return { brief, example: false, html, svg, source, filename, mimeType };
 }
 
 function productActions(run, lane, { html, svg }) {
