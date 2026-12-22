@@ -232,6 +232,9 @@ test('only public browser files and model metadata are served', async t => {
     assert.equal(response.status, 200, path);
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
     assert.match(response.headers.get('content-security-policy'), /default-src 'self'/);
+    assert.match(response.headers.get('content-security-policy'), /https:\/\/esm\.sh/);
+    assert.match(response.headers.get('content-security-policy'), /https:\/\/cdn\.jsdelivr\.net/);
+    assert.match(response.headers.get('content-security-policy'), /https:\/\/unpkg\.com/);
   }
   for (const path of ['/server/index.js', '/.git/config', '/.env', '/package.json', '/test/api.test.js',
     '/src/scenarios/%2e%2e%2f%2e%2e%2fserver%2findex.js', '/src/ui/data.json', '/api/runs/bad']) {

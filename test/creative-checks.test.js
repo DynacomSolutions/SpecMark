@@ -101,14 +101,11 @@ test('script-shaped comments and strings do not replace the product record', () 
   assert.equal(module.evaluate(decorated, {}, module.scenario).score, 100);
 });
 
-test('product evidence requires useful HTML and a static poster', () => {
-  const module = modules.get('BM-09');
+test('product evidence requires useful HTML without mandating an SVG poster', () => {
   const record = '<script id="specmark-product" type="application/json">{"product":{"name":"Kestrel R1"}}</script>';
-  const poster = '```svg\n<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h1"/></svg>\n```';
-  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body>${record}</body></html>\n\x60\x60\x60\n${poster}`).data, null);
-  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body><main>Product</main>${record}</body></html>\n\x60\x60\x60\n${poster.replace('<path', '<image href="https://example.test/a"')}`).data, null);
-  const reordered = poster.replace('<svg viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg">', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">');
-  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body><main>Product</main>${record}</body></html>\n\x60\x60\x60\n${reordered}`).data.product.name, 'Kestrel R1');
+  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body>${record}</body></html>\n\x60\x60\x60`).data, null);
+  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body><main>Product</main>${record}</body></html>\n\x60\x60\x60`).data.product.name, 'Kestrel R1');
+  assert.equal(extractCreativeData(`\x60\x60\x60html\n<html><body><canvas id="scene"></canvas>${record}</body></html>\n\x60\x60\x60`).data.product.name, 'Kestrel R1');
 });
 
 test('cinematic checks require independent motion and tolerate malformed tracks', () => {

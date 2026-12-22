@@ -854,6 +854,15 @@ dialog textarea { resize: vertical; }
 .product-concept, .product-guidance, .product-source { margin-block: .6rem; }
 .product-guidance { color: var(--subtle); font-size: .8125rem; }
 .product-preview { display: block; width: 100%; height: auto; border-radius: var(--panel-radius); }
+.product-frame {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  min-height: 22rem;
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  background: #06080d;
+}
 .product-download { margin-top: .5rem; border-color: var(--line-strong); }
 .product-source > summary::before { content: '▸'; }
 .product-source[open] > summary::before { content: '▾'; }

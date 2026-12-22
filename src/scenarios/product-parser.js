@@ -56,7 +56,8 @@ function htmlBodyIsUseful(source) {
   const body = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(source)?.[1] ?? '';
   const clean = body.replace(/<!--[\s\S]*?-->/g, '').replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '').replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '');
   const visible = clean.replace(/<[^>]+>/g, '').trim();
-  return /<(?:main|section|article|header|nav|button|a|canvas|div|h[1-6]|p|img)\b/i.test(clean) && visible.length > 0;
+  return /<(?:main|section|article|header|nav|button|a|canvas|div|h[1-6]|p|img)\b/i.test(clean)
+    && (visible.length > 0 || /<canvas\b/i.test(clean));
 }
 
 function scanProductScripts(source) {
@@ -149,8 +150,7 @@ export function extractProductArtifacts(output) {
 
 export function parseProductData(output) {
   const artifacts = extractProductArtifacts(output);
-  if (!artifacts.html || !htmlBodyIsUseful(artifacts.html)) return { data: null, reason: 'Supply one complete fenced html document with useful offline body content.' };
-  if (!artifacts.svg) return { data: null, reason: 'Supply one complete fenced svg poster with a finite positive viewBox and static vector content.' };
+  if (!artifacts.html || !htmlBodyIsUseful(artifacts.html)) return { data: null, reason: 'Supply one complete fenced html document with useful interactive body content.' };
   const scanned = scanProductScripts(artifacts.html);
   if (scanned.records.length !== 1) return { data: null, reason: 'Provide exactly one product record with id="specmark-product" and type="application/json".' };
   try {
