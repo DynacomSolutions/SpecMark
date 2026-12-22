@@ -40,25 +40,23 @@
 .scenario-part small { color: var(--subtle); font-variant-numeric: tabular-nums; }
 .setup-run-settings { margin-top: 1.1rem; padding-top: .9rem; border-top: 1px solid var(--line); }
 
-.scenario-library { width: min(43rem, calc(100% - 2rem)); max-height: min(84dvh, 48rem); padding: 0; border: 1px solid var(--line-strong); border-radius: .85rem; background: var(--surface); color: var(--text); }
-.scenario-library::backdrop { background: rgb(4 4 7 / 68%); }
-.scenario-library > header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .85rem 1rem; border-bottom: 1px solid var(--line); }
-.scenario-library > header h2 { font-size: 1rem; }
-.scenario-library-search { display: flex; align-items: center; gap: .5rem; margin: .8rem 1rem .5rem; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--inset); color: var(--subtle); }
-.scenario-library-search:focus-within { border-color: var(--accent-fill); outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent); }
-.scenario-library-search input { width: 100%; border: 0; outline: 0; background: transparent; }
-.scenario-categories { display: flex; flex-wrap: wrap; gap: .25rem; padding: 0 1rem .7rem; border-bottom: 1px solid var(--line); }
-.scenario-categories button[aria-pressed="true"] { background: var(--selection); color: var(--accent); }
-.scenario-choices { display: grid; gap: .25rem; max-height: min(57dvh, 32rem); overflow: auto; padding: .7rem 1rem 1rem; }
-.scenario-choices > button { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: stretch; gap: .7rem; width: 100%; min-height: 5.4rem; padding: 0; border: 1px solid transparent; border-radius: .6rem; text-align: start; }
-.scenario-choices > button:hover:enabled, .scenario-choices > button[aria-pressed="true"] { border-color: var(--line-strong); background: var(--raised); }
-.scenario-choices > button > .scenario-art { min-height: 5.4rem; }
-.scenario-choices .scenario-card-copy { padding-block: .65rem; }
-.scenario-library-empty { padding: 1rem; color: var(--subtle); }
+.scenarios-toolbar { display: grid; gap: .7rem; }
+.scenario-categories { display: flex; flex-wrap: wrap; gap: .35rem; }
+.scenario-categories button { border: 1px solid var(--line); background: var(--surface); }
+.scenario-categories button[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent-fill) 40%, transparent); background: var(--selection); color: var(--accent); }
+.scenario-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr)); gap: .75rem; }
+.scenario-choices > button { display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); align-items: stretch; gap: .8rem; width: 100%; min-height: 6rem; padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--panel-radius); background: var(--surface); text-align: start; }
+.scenario-choices > button:hover:enabled { border-color: color-mix(in srgb, var(--accent-fill) 38%, var(--line-strong)); background: var(--raised); }
+.scenario-choices > button[aria-pressed="true"] { border-color: var(--accent-fill); background: var(--selection); }
+.scenario-choices > button > .scenario-art { min-height: 6rem; }
+.scenario-choices .scenario-card-copy { padding: .7rem .85rem .7rem 0; }
+.scenario-library-empty { grid-column: 1 / -1; padding: 1.25rem; border: 1px dashed var(--line-strong); border-radius: var(--panel-radius); background: var(--surface); color: var(--subtle); }
 @media (max-width: 52rem) {
   .scenario-feature-button { grid-template-columns: minmax(6rem, 34%) minmax(0, 1fr); }
 }
 @media (max-width: 37rem) {
   .scenario-parts { grid-template-columns: minmax(0, 1fr); }
   .scenario-feature-button > .scenario-art { aspect-ratio: 3 / 2; }
+  .scenario-choices > button { grid-template-columns: 4.75rem minmax(0, 1fr); min-height: 5rem; }
+  .scenario-choices > button > .scenario-art { min-height: 5rem; }
 }

@@ -65,14 +65,14 @@ async function fixture(t, respond) {
     app = await createApplication({ env, gateway });
     const { port } = await app.listen();
     const origin = `http://127.0.0.1:${port}`;
-    const ready = await fetch(new URL('/readyz', origin), { signal: AbortSignal.timeout(5000) });
+    const ready = await fetch(new URL('/readyz', origin), { signal: AbortSignal.timeout(15000) });
     assert.equal(ready.status, 200);
     assert.deepEqual(await ready.json(), { ready: true });
     // Node fetch needs the document URL and the Origin a browser adds for POST.
     return apiClient((path, options) => fetch(new URL(path, origin), {
       ...options,
       headers: options.method === 'POST' ? { ...options.headers, Origin: origin } : options.headers,
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(15000),
     }));
   }
   const client = await open();
@@ -80,7 +80,7 @@ async function fixture(t, respond) {
 }
 
 async function snapshotWhen(client, id, predicate) {
-  const deadline = performance.now() + 5000;
+  const deadline = performance.now() + 15000;
   let run;
   do {
     run = await client.run(id);

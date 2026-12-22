@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -7,6 +7,7 @@ import { createApplication } from '../server/index.js';
 import { createStore } from '../server/store.js';
 import { createUrlNavigator, formatRoute, isSpaPath, normalizeProviderKey, parseBlindSlot, parseRoute } from '../src/ui/router.js';
 import { recordReview } from '../src/ui/dialogs.js';
+import { filterBenchmarkRuns } from '../src/ui/benchmarks.js';
 
 const sampleUuid = '11111111-1111-4111-8111-111111111111';
 
@@ -25,13 +26,35 @@ test('parseRoute and formatRoute round-trip setup, history, scenarios, run, and 
     '/?provider=anthropic&q=sonnet&scenario=BM-04',
   );
 
-  assert.deepEqual(parseRoute('/runs?provider=openai'), {
-    view: 'runs',
+  assert.deepEqual(parseRoute('/benchmarks?q=kestrel&status=completed&scenario=BM-09'), {
+    view: 'benchmarks',
+    aliasedFromRuns: false,
+    q: 'kestrel',
+    status: 'completed',
+    scenario: 'BM-09',
+  });
+  assert.equal(
+    formatRoute({ view: 'benchmarks', q: 'kestrel', status: 'completed', scenario: 'BM-09' }),
+    '/benchmarks?q=kestrel&status=completed&scenario=BM-09',
+  );
+  assert.equal(formatRoute({ view: 'benchmarks', q: '', status: 'all', scenario: '' }), '/benchmarks');
+
+  assert.deepEqual(parseRoute('/runs?status=failed'), {
+    view: 'benchmarks',
+    aliasedFromRuns: true,
+    q: '',
+    status: 'failed',
+    scenario: '',
+  });
+  assert.equal(formatRoute({ view: 'runs', status: 'failed' }), '/benchmarks?status=failed');
+
+  assert.deepEqual(parseRoute('/settings?provider=openai'), {
+    view: 'settings',
     provider: 'openai',
     q: '',
     scenario: '',
   });
-  assert.equal(formatRoute({ view: 'runs', provider: 'openai' }), '/runs?provider=openai');
+  assert.equal(formatRoute({ view: 'settings', provider: 'openai' }), '/settings?provider=openai');
 
   assert.deepEqual(parseRoute('/scenarios?category=Creative&sq=racer'), {
     view: 'scenarios',
@@ -128,8 +151,10 @@ test('blind-review URLs never leak real model IDs in path or query string', () =
 test('isSpaPath accepts valid client routes and rejects API, artifact, and unknown paths', () => {
   for (const valid of [
     '/',
+    '/benchmarks',
     '/runs',
     '/scenarios',
+    '/settings',
     '/runs/example',
     '/runs/example/blind-review',
     '/runs/example/blind-review/1',
@@ -405,8 +430,10 @@ test('server/http.js serves index.html for SPA routes while preserving artifacts
   // All SPA routes must return index.html (200 text/html) with root-relative asset paths
   for (const spaPath of [
     '/',
+    '/benchmarks',
     '/runs',
     '/scenarios',
+    '/settings',
     `/runs/${created.id}`,
     `/runs/${created.id}/blind-review`,
     `/runs/${created.id}/blind-review/1`,
@@ -444,4 +471,28 @@ test('server/http.js serves index.html for SPA routes while preserving artifacts
     const res = await fetch(`${base}${missing}`);
     assert.equal(res.status, 404, missing);
   }
+});
+
+test('Benchmarks, Scenarios, and Settings render as full-page sections without dialog popups', async () => {
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<section id="benchmarksScreen"[^>]*>/);
+  assert.match(html, /<section id="scenariosScreen"[^>]*>/);
+  assert.match(html, /<section id="settingsScreen"[^>]*>/);
+  assert.doesNotMatch(html, /<dialog[^>]*id="scenarioLibrary"/);
+  assert.match(html, /id="benchmarksNav"[^>]*>[\s\S]*<span>Benchmarks<\/span>/);
+  assert.doesNotMatch(html, /<span>History<\/span>/);
+  assert.doesNotMatch(html, /aria-haspopup="dialog"/);
+});
+
+test('filterBenchmarkRuns filters by search query, status, and scenario', () => {
+  const sampleRuns = [
+    { id: 'r1', status: 'completed', scenario: { id: 'BM-09', title: 'Kestrel R1 Launch' }, modelIds: ['opus', 'astra'] },
+    { id: 'r2', status: 'failed', scenario: { id: 'BM-04', title: 'Zero-downtime Rollout' }, modelIds: ['helium'] },
+    { id: 'r3', status: 'completed', scenario: { id: 'BM-04', title: 'Zero-downtime Rollout' }, modelIds: ['opus'] },
+  ];
+  assert.equal(filterBenchmarkRuns(sampleRuns, {}).length, 3);
+  assert.deepEqual(filterBenchmarkRuns(sampleRuns, { status: 'completed' }).map(r => r.id), ['r1', 'r3']);
+  assert.deepEqual(filterBenchmarkRuns(sampleRuns, { scenario: 'BM-04' }).map(r => r.id), ['r2', 'r3']);
+  assert.deepEqual(filterBenchmarkRuns(sampleRuns, { q: 'helium' }).map(r => r.id), ['r2']);
+  assert.deepEqual(filterBenchmarkRuns(sampleRuns, { q: 'rollout', status: 'completed' }).map(r => r.id), ['r3']);
 });

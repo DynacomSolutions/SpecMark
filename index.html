@@ -57,12 +57,18 @@
 
     <header class="topbar" id="topbar">
       <h1><svg class="icon brand" aria-hidden="true"><use href="#icon-mark"/></svg>SpecMark</h1>
-      <nav aria-label="Runs">
-        <button id="history" disabled title="Run history">
-          <svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg><span>History</span>
-        </button>
-        <button id="newRun" disabled title="New run">
+      <nav aria-label="Primary">
+        <button type="button" id="newRun" data-nav="setup" disabled title="New run">
           <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span>New run</span>
+        </button>
+        <button type="button" id="benchmarksNav" data-nav="benchmarks" disabled title="Benchmarks">
+          <svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg><span>Benchmarks</span>
+        </button>
+        <button type="button" id="scenariosNav" data-nav="scenarios" disabled title="Scenarios">
+          <svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Scenarios</span>
+        </button>
+        <button type="button" id="settingsNav" data-nav="settings" disabled title="Settings">
+          <svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg><span>Settings</span>
         </button>
       </nav>
       <div class="session-controls" id="sessionControls" hidden>
@@ -93,7 +99,7 @@
           <h2 class="sr-only" id="setupTitle">New benchmark</h2>
           <div class="setup-grid">
             <section class="setup-column setup-brief" aria-labelledby="scenarioHeading">
-              <div class="setup-section-heading"><h3 class="setup-kicker" id="scenarioHeading">Scenario</h3><button type="button" id="browseScenarios" class="browse-scenarios" aria-haspopup="dialog">Browse scenarios <span aria-hidden="true">›</span></button></div>
+              <div class="setup-section-heading"><h3 class="setup-kicker" id="scenarioHeading">Scenario</h3><button type="button" id="browseScenarios" class="browse-scenarios">Browse scenarios <span aria-hidden="true">›</span></button></div>
               <label class="scenario-picker setup-scenario">
                 <span class="sr-only">Scenario</span>
                 <select id="scenario" disabled></select>
@@ -151,13 +157,136 @@
             </section>
           </div>
           <div class="controls setup-actions">
-            <button type="button" id="settings" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg>Replay settings</button>
+            <button type="button" id="settings" disabled><svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg>Settings</button>
             <button type="button" id="resumeRun" hidden><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg>Open current run</button>
             <button type="submit" class="primary" id="runButton" aria-keyshortcuts="Control+Enter Meta+Enter" disabled><svg class="icon" aria-hidden="true"><use href="#icon-run"/></svg>Start</button>
           </div>
         </form>
       </section>
       <div class="notice" id="notice" role="alert" hidden></div>
+      <section id="benchmarksScreen" class="page-screen benchmarks-screen" aria-labelledby="benchmarksTitle" hidden>
+        <header class="page-header">
+          <div class="page-header-copy">
+            <div class="page-title-row">
+              <h2 id="benchmarksTitle">Benchmarks</h2>
+              <span id="benchmarksCount" class="page-count-badge" role="status"></span>
+            </div>
+            <p id="benchmarksSubtitle" class="subtle">Previous benchmark runs and reviews</p>
+          </div>
+          <div class="page-header-actions">
+            <button type="button" id="benchmarksRefresh" title="Refresh benchmarks">
+              <svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span>Refresh</span>
+            </button>
+            <button type="button" id="benchmarksNewRun" class="primary">
+              <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span>New run</span>
+            </button>
+          </div>
+        </header>
+        <div class="benchmarks-toolbar" role="search" aria-label="Filter benchmarks">
+          <label class="page-search">
+            <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
+            <span class="sr-only">Search benchmarks</span>
+            <input id="benchmarksSearch" type="search" placeholder="Search by scenario, model, or run ID" autocomplete="off">
+          </label>
+          <label class="benchmarks-select-field">
+            <span class="sr-only">Filter by status</span>
+            <select id="benchmarksStatus"></select>
+          </label>
+          <label class="benchmarks-select-field">
+            <span class="sr-only">Filter by scenario</span>
+            <select id="benchmarksScenario"></select>
+          </label>
+          <button type="button" id="benchmarksClearFilters" hidden>Clear filters</button>
+        </div>
+        <div id="benchmarksList" class="benchmarks-list" aria-live="polite"></div>
+      </section>
+      <section id="scenariosScreen" class="page-screen scenarios-screen" aria-labelledby="scenarioLibraryTitle" hidden>
+        <header class="page-header">
+          <div class="page-header-copy">
+            <div class="page-title-row">
+              <button type="button" id="closeScenarioLibrary" class="page-back-button" title="Back to setup">
+                <svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg><span>Setup</span>
+              </button>
+              <h2 id="scenarioLibraryTitle">Scenarios</h2>
+            </div>
+            <p class="subtle">Choose a benchmark brief to load into setup.</p>
+          </div>
+        </header>
+        <div class="scenarios-toolbar">
+          <label class="page-search">
+            <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
+            <span class="sr-only">Search scenarios</span>
+            <input id="scenarioLibrarySearch" type="search" placeholder="Search scenarios and steps" autocomplete="off">
+          </label>
+          <div id="scenarioCategories" class="scenario-categories" role="group" aria-label="Scenario category"></div>
+        </div>
+        <div id="scenarioChoices" class="scenario-choices"></div>
+      </section>
+      <section id="settingsScreen" class="page-screen settings-screen" aria-labelledby="settingsPageTitle" hidden>
+        <header class="page-header">
+          <div class="page-header-copy">
+            <div class="page-title-row">
+              <button type="button" id="settingsBack" class="page-back-button" title="Back to setup">
+                <svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg><span>Setup</span>
+              </button>
+              <h2 id="settingsPageTitle">Settings</h2>
+            </div>
+            <p class="subtle">Configure question handling, replay playback speed, and shared model defaults.</p>
+          </div>
+        </header>
+        <form id="settingsForm" class="settings-form">
+          <fieldset class="settings-card">
+            <legend>Question handling</legend>
+            <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
+              <input type="checkbox" id="settingsAutoAnswer" name="autoAnswer" checked>
+              <span>Answer routine questions automatically</span>
+            </label>
+            <p id="settingsQuestionHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
+          </fieldset>
+          <fieldset id="settingsReplayGroup" class="settings-card">
+            <legend>Replay playback</legend>
+            <label class="field">
+              <span>Playback speed (×)</span>
+              <input id="settingsSpeed" name="speed" type="number" min="0.1" step="any" value="1" required>
+            </label>
+            <p class="subtle">Controls how fast simulated replays advance when running without a live gateway.</p>
+          </fieldset>
+          <fieldset class="settings-card">
+            <legend>Shared model defaults</legend>
+            <div class="settings-grid">
+              <label class="field">
+                <span>Temperature</span>
+                <input id="settingsTemperature" name="temperature" type="number" min="0" step="any" placeholder="Provider default">
+              </label>
+              <label class="field">
+                <span>Maximum output tokens</span>
+                <input id="settingsMaxTokens" name="maxTokens" type="number" min="1" step="1" placeholder="Provider default">
+              </label>
+              <label class="field">
+                <span>Route deadline (ms)</span>
+                <input id="settingsDeadlineMs" name="deadlineMs" type="number" min="1" step="1" placeholder="Provider default">
+              </label>
+              <label class="field">
+                <span>Request timeout (ms)</span>
+                <input id="settingsTimeoutMs" name="timeoutMs" type="number" min="1" step="1" placeholder="Provider default">
+              </label>
+              <label class="field">
+                <span>Route spend stop (USD)</span>
+                <input id="settingsMaxCostUsd" name="maxCostUsd" type="number" min="0" step="any" placeholder="Provider default">
+              </label>
+            </div>
+            <p class="subtle">Per-model settings on Setup override these defaults. The spend stop checks known cost between requests.</p>
+          </fieldset>
+          <p id="settingsError" class="dialog-error" role="alert"></p>
+          <p id="settingsStatus" class="settings-status subtle" role="status"></p>
+          <div class="settings-actions">
+            <button type="button" id="settingsReset">Reset defaults</button>
+            <button type="submit" id="settingsSave" class="primary">
+              <svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span>Save settings</span>
+            </button>
+          </div>
+        </form>
+      </section>
       <section id="runScreen" aria-label="Run results" hidden>
         <div class="run-toolbar">
           <div class="run-heading" id="runHeader">
@@ -188,15 +317,6 @@
         <button id="dismiss" aria-label="Close dialog" title="Close dialog"><svg class="icon" aria-hidden="true"><use href="#icon-cross"/></svg></button>
       </header>
       <form id="dialogForm"></form>
-    </dialog>
-    <dialog id="scenarioLibrary" class="scenario-library" aria-labelledby="scenarioLibraryTitle">
-      <header>
-        <h2 id="scenarioLibraryTitle">Choose a scenario</h2>
-        <button type="button" id="closeScenarioLibrary" aria-label="Close scenario library" title="Close dialog"><svg class="icon" aria-hidden="true"><use href="#icon-cross"/></svg></button>
-      </header>
-      <label class="scenario-library-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Search scenarios</span><input id="scenarioLibrarySearch" type="search" placeholder="Search scenarios and steps" autocomplete="off"></label>
-      <div id="scenarioCategories" class="scenario-categories" role="group" aria-label="Scenario category"></div>
-      <div id="scenarioChoices" class="scenario-choices"></div>
     </dialog>
     <div id="announcement" class="sr-only" role="status"></div>
     <noscript>Enable JavaScript to select a scenario and compare responses.</noscript>
