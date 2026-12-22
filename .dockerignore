@@ -7,15 +7,7 @@
 
 !server/
 server/**
-!server/index.js
-!server/http.js
-!server/runner.js
-!server/admission.js
-!server/gateway.js
-!server/telemetry.js
-!server/store.js
-!server/archive.js
-!server/tailscale.js
+!server/*.js
 !server/providers/
 server/providers/**
 !server/providers/*.js
@@ -39,8 +31,7 @@ src/scenarios/**
 src/ui/**
 !src/ui/**/*.js
 !src/ui/kestrel-r1.webp
-!src/ui/scenario-picker.css
-!src/ui/model-settings.css
+!src/ui/**/*.css
 
 !docs/
 docs/**
@@ -63,3 +54,4 @@ docs/**
 !icon-192.png
 !icon-512.png
 !THIRD_PARTY_NOTICES.md
+!LICENSE
