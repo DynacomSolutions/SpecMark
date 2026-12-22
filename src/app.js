@@ -38,6 +38,7 @@ let settings = {};
 let anchorUtc;
 let run;
 let busy = false;
+let refreshingModels = false;
 let playbackSpeed = 1;
 let stopPlayback;
 let replyToReplay;
@@ -86,13 +87,18 @@ const scenarioBrowser = createScenarioPicker({
 const updateModelPicker = setupModelPicker({
   list: byId('setupModelList'), filter: byId('modelFilter'), all: byId('selectAllModels'),
   clear: byId('clearModels'), empty: byId('modelFilterEmpty'), summary: byId('modelSelectionSummary'),
+  providers: byId('modelProviderFilters'),
 }, {
   toggle(id, checked) {
-    selected = checked ? [...selected, id] : selected.filter(item => item !== id);
+    selected = checked ? [...new Set([...selected, id])] : selected.filter(item => item !== id);
     updateControls();
   },
   select(ids) {
     selected = ids;
+    updateControls();
+  },
+  setting(id, name, value) {
+    settings = modelSetting(settings, id, name, value);
     updateControls();
   },
   effort(id, value) {
@@ -102,9 +108,6 @@ const updateModelPicker = setupModelPicker({
   mode(id, value) {
     settings = modelSetting(settings, id, 'mode', value);
     updateControls();
-  },
-  advanced(model) {
-    changeSettings(live, settings, playbackSpeed, model, applySettings);
   },
 });
 
@@ -233,6 +236,10 @@ function updateControls() {
   byId('restore').hidden = !edited || locked;
   for (const id of ['settings', 'scenario', 'browseScenarios', 'answerAutomatically']) byId(id).disabled = locked;
   byId('settings').hidden = live;
+  const refreshButton = byId('refreshModels');
+  refreshButton.hidden = !live;
+  refreshButton.disabled = locked || refreshingModels;
+  refreshButton.replaceChildren(icon('reset'), element('span', '', refreshingModels ? 'Refreshing…' : 'Refresh'));
   for (const id of ['newRun', 'history']) byId(id).disabled = busy || (active && !live);
   byId('criteria').disabled = false;
   prompt.disabled = false;
@@ -541,6 +548,26 @@ byId('newRun').onclick = () => {
   chooseScenario(scenario.id, { stashDraft: false });
 };
 byId('settings').onclick = () => changeSettings(live, settings, playbackSpeed, null, applySettings);
+byId('refreshModels').onclick = async () => {
+  if (!live || refreshingModels) return;
+  refreshingModels = true;
+  notice();
+  updateControls();
+  try {
+    const refreshed = await api.refreshModels();
+    if (refreshed?.models?.length) {
+      models = refreshed.models;
+      selected = selected.filter(id => models.some(model => model.id === id));
+      if (!selected.length) selected = [models[0].id];
+      announce(`Models refreshed (${models.length} available).`);
+    }
+  } catch (error) {
+    notice(`Could not refresh models. ${error.message}`);
+  } finally {
+    refreshingModels = false;
+    updateControls();
+  }
+};
 byId('history').onclick = () => browseHistory(live, live ? api.history : exampleHistory, async item => {
   const saved = live ? await api.run(item.id) : item;
   return () => displaySaved(saved);

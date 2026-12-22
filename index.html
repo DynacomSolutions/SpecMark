@@ -124,12 +124,19 @@
               </div>
             </section>
             <section class="setup-column setup-models" aria-labelledby="modelsHeading">
-              <div class="setup-section-heading"><h3 class="setup-kicker" id="modelsHeading">Models</h3><span class="subtle" id="modelSelectionSummary" role="status"></span></div>
+              <div class="setup-section-heading">
+                <h3 class="setup-kicker" id="modelsHeading">Models</h3>
+                <span class="subtle" id="modelSelectionSummary" role="status"></span>
+                <button type="button" id="refreshModels" class="refresh-models-button" title="Refresh models from gateway" hidden disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span>Refresh</span>
+                </button>
+              </div>
               <div class="setup-model-tools">
                 <label class="setup-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Filter models</span><input id="modelFilter" type="search" placeholder="Filter models" autocomplete="off" disabled></label>
                 <button type="button" id="selectAllModels" disabled>Select all</button>
                 <button type="button" id="clearModels" disabled>Clear</button>
               </div>
+              <div id="modelProviderFilters" class="setup-provider-filters" role="group" aria-label="Filter models by provider" hidden></div>
               <ul id="setupModelList" class="setup-model-list" aria-label="Available models"></ul>
               <p id="modelFilterEmpty" class="subtle" hidden>No matching models.</p>
             </section>

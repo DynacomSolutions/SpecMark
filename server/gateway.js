@@ -17,6 +17,24 @@ const geminiModelName = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 const modeName = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const ultraCode = /^ultra[\s_-]*code$/i;
 const credentialAlias = /^[A-Z][A-Z0-9_]*$/;
+const providerKeyPattern = /^SPECMARK_GATEWAY_KEY_([A-Z][A-Z0-9_]*)$/;
+const nonChatModelPattern = /^(?:text-embedding|embedding|whisper|tts|dall-e|omni-moderation|text-moderation)/i;
+const defaultDiscoveryTtlMs = 5 * 60 * 1000;
+const defaultDiscoveryTimeoutMs = 10_000;
+const providerSpecs = new Map([
+  ['codex', { label: 'OpenAI', protocol: 'responses', route: '/gateway/specmark-codex/v1', modelsPath: '/gateway/specmark-codex/v1/models' }],
+  ['claude', { label: 'Anthropic', protocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', defaultMaxTokens: 8192, headers: { 'anthropic-version': '2023-06-01' } }],
+  ['gemini', { label: 'Google Gemini', protocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
+  ['grok', { label: 'xAI', protocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models' }],
+  ['grokbuild', { label: 'Grok', protocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models' }],
+  ['kimi', { label: 'Kimi', protocol: 'chat-completions', route: '/gateway/specmark-kimi/v1', modelsPath: '/gateway/specmark-kimi/v1/models' }],
+  ['zai', { label: 'Z.ai', protocol: 'chat-completions', route: '/gateway/specmark-zai/v1', modelsPath: '/gateway/specmark-zai/v1/models' }],
+  ['opencode', { label: 'OpenCode', protocol: 'chat-completions', route: '/gateway/specmark-opencode/v1', modelsPath: '/gateway/specmark-opencode/v1/models' }],
+  ['subq', { label: 'SubQ', protocol: 'chat-completions', route: '/gateway/specmark-subq/v1', modelsPath: '/gateway/specmark-subq/v1/models' }],
+  ['basalt', { label: 'Basalt', protocol: 'chat-completions', route: '/gateway/specmark-basalt/v1', modelsPath: '/gateway/specmark-basalt/v1/models' }],
+  ['localllm', { label: 'LocalLLM', protocol: 'chat-completions', route: '/gateway/specmark-localllm/v1', modelsPath: '/gateway/specmark-localllm/v1/models' }],
+  ['bedrock', { label: 'Amazon Bedrock', protocol: 'chat-completions', route: '/gateway/specmark-bedrock/v1', modelsPath: '/gateway/specmark-bedrock/v1/models' }],
+]);
 const tokenFields = ['inputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens', 'reasoningTokens'];
 const tariffFields = ['inputUsdPerMillion', 'cacheReadUsdPerMillion', 'cacheWriteUsdPerMillion',
   'outputUsdPerMillion', 'reasoningUsdPerMillion'];
@@ -128,7 +146,7 @@ function readConfiguration(env) {
   const trust = trustFrom(env.SPECMARK_GATEWAY_URL);
   const project = env.SPECMARK_GATEWAY_PROJECT ?? env.AIS_PROJECT_HEADER_VALUE;
   const validProject = typeof project === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*){1,2}$/.test(project);
-  const empty = { models: [], bindings: new Map(), trust: null };
+  const empty = { models: [], bindings: new Map(), trust: null, staticEntries: [], validProject: false };
   let entries;
   try { entries = JSON.parse(env.SPECMARK_MODELS ?? '[]'); } catch { return empty; }
   if (!Array.isArray(entries)) return empty;
@@ -145,7 +163,101 @@ function readConfiguration(env) {
       }
     }
   }
-  return { models, bindings, trust, project: validProject ? project : undefined };
+  return { models, bindings, trust, project: validProject ? project : undefined, staticEntries: entries, validProject };
+}
+
+function titleFromSlug(slug) {
+  return slug.split('-').filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join(' ');
+}
+
+function discoverableProviders(env) {
+  const providers = [];
+  for (const [name, raw] of Object.entries(env)) {
+    const match = providerKeyPattern.exec(name);
+    if (!match || typeof raw !== 'string') continue;
+    const key = raw.trim();
+    if (!/^[A-Za-z0-9._~+\/=-]+$/.test(key)) continue;
+    const alias = match[1];
+    const slug = alias.toLowerCase().replace(/_/g, '-');
+    const known = providerSpecs.get(slug);
+    providers.push({
+      alias,
+      slug,
+      key,
+      label: known?.label ?? titleFromSlug(slug),
+      protocol: known?.protocol ?? 'chat-completions',
+      route: known?.route ?? `/gateway/specmark-${slug}/v1`,
+      modelsPath: known?.modelsPath ?? `/gateway/specmark-${slug}/v1/models`,
+      defaultMaxTokens: known?.defaultMaxTokens,
+      headers: known?.headers ?? {},
+    });
+  }
+  return providers.sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+function inferEfforts(slug, modelId, rawItem) {
+  const advertised = Array.isArray(rawItem?.efforts) ? rawItem.efforts
+    : Array.isArray(rawItem?.reasoning_efforts) ? rawItem.reasoning_efforts : null;
+  if (advertised) {
+    const cleaned = [...new Set(advertised.filter(value => typeof value === 'string' && value.trim()
+      && !ultraCode.test(value.trim())).map(value => value.trim()))];
+    if (cleaned.length) return cleaned;
+  }
+  const lower = modelId.toLowerCase();
+  if (slug === 'codex' || /^(?:openai[/:])?(?:gpt-[56]|codex|o[134](?:$|[-_.])|astra)/i.test(lower)) {
+    return ['low', 'medium', 'high', 'xhigh'];
+  }
+  if (slug === 'claude' || /(?:^|[/:_-])(?:claude|opus|sonnet|fable)/i.test(lower)) {
+    return ['low', 'medium', 'high', 'max'];
+  }
+  if (slug === 'gemini' || /(?:^|[/:_-])(?:gemini|carbon|neon|helium)/i.test(lower)) {
+    return ['minimal', 'low', 'medium', 'high'];
+  }
+  if (slug === 'kimi' || /(?:^|[/:_-])(?:kimi|moonshot)/i.test(lower)) {
+    return ['low', 'medium', 'high'];
+  }
+  if (slug === 'grok' || slug === 'grokbuild' || /(?:^|[/:_-])grok/i.test(lower)) {
+    return ['low', 'medium', 'high'];
+  }
+  if (/(?:reason|think|r1|qwq|glm-[45]|deepseek-r)/i.test(lower)) {
+    return ['low', 'medium', 'high'];
+  }
+  return [];
+}
+
+function parseDiscoveredModels(body, provider) {
+  const items = Array.isArray(body) ? body
+    : Array.isArray(body?.data) ? body.data
+      : Array.isArray(body?.models) ? body.models : [];
+  const isGemini = provider.protocol === 'gemini-generate-content';
+  const parsed = [];
+  const seen = new Set();
+  for (const raw of items) {
+    const item = typeof raw === 'string' ? { id: raw } : raw;
+    if (!item || typeof item !== 'object') continue;
+    if (isGemini && Array.isArray(item.supportedGenerationMethods)
+      && !item.supportedGenerationMethods.includes('generateContent')) {
+      continue;
+    }
+    const rawId = isGemini
+      ? text(item.id) ?? text(item.name)?.replace(/^models\//, '')
+      : text(item.id) ?? text(item.name);
+    if (!rawId) continue;
+    if (isGemini ? !geminiModelName.test(rawId) : !modelName.test(rawId)) continue;
+    if (!isGemini && nonChatModelPattern.test(rawId)) continue;
+    if (seen.has(rawId)) continue;
+    seen.add(rawId);
+    const label = text(item.displayName) ?? text(item.display_name) ?? text(item.label) ?? rawId;
+    const efforts = inferEfforts(provider.slug, rawId, item);
+    parsed.push({ upstreamModel: rawId, label, efforts });
+  }
+  return parsed;
+}
+
+function positiveIntegerOr(raw, fallback) {
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
 function cancellation(signal) {
@@ -727,9 +839,7 @@ function repeatKey(question) {
   return question.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').replace(/[.?!\s]+$/u, '');
 }
 
-export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
-  const { models, bindings, trust, project } = readConfiguration(env);
-  const redact = redactor(env);
+function buildPublicState(models, bindings, redact, fetchImpl) {
   const directEfforts = new Map(models.filter(model => !model.steps).map(model => [model.id, model.efforts ?? []]));
   const directModes = new Map(models.filter(model => !model.steps).map(model => [model.id, model.modes ?? []]));
   const publicModels = models.map(model => {
@@ -749,11 +859,124 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
   const configured = bindings.size > 0 && models.every(model => model.steps || bindings.has(model.id))
     && typeof fetchImpl === 'function';
   const byId = new Map(models.map((model, index) => [model.id, publicModels[index]]));
+  return { models, bindings, publicModels, byId, configured };
+}
+
+export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
+  const initial = readConfiguration(env);
+  const { trust, project, staticEntries, validProject } = initial;
+  const redact = redactor(env);
+  const providers = trust && validProject ? discoverableProviders(env) : [];
+  const discoveryTtlMs = positiveIntegerOr(env.SPECMARK_MODEL_DISCOVERY_TTL_MS, defaultDiscoveryTtlMs);
+  const discoveryTimeoutMs = positiveIntegerOr(env.SPECMARK_MODEL_DISCOVERY_TIMEOUT_MS, defaultDiscoveryTimeoutMs);
+  let state = buildPublicState(initial.models, initial.bindings, redact, fetchImpl);
+  let lastRefreshedAt = null;
+  let pendingRefresh = null;
+
+  async function fetchProviderModels(provider) {
+    const endpoint = new URL(provider.modelsPath, trust.origin);
+    const signal = AbortSignal.timeout(discoveryTimeoutMs);
+    const response = await fetchImpl(endpoint, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        authorization: `Bearer ${provider.key}`,
+        accept: 'application/json',
+        ...(project && { 'x-ais-project': project }),
+        ...provider.headers,
+      },
+      signal,
+    });
+    validateResponse(response, endpoint);
+    const body = await response.json();
+    return { provider, discovered: parseDiscoveredModels(body, provider) };
+  }
+
+  async function refreshModels({ force = false } = {}) {
+    if (!providers.length || typeof fetchImpl !== 'function') {
+      return { models: structuredClone(state.publicModels), configured: state.configured, refreshedAt: lastRefreshedAt, cached: true };
+    }
+    const now = Date.now();
+    if (!force && lastRefreshedAt !== null && now - lastRefreshedAt < discoveryTtlMs) {
+      return { models: structuredClone(state.publicModels), configured: state.configured, refreshedAt: lastRefreshedAt, cached: true };
+    }
+    if (pendingRefresh) return pendingRefresh;
+    pendingRefresh = (async () => {
+      try {
+        const results = await Promise.allSettled(providers.map(provider => fetchProviderModels(provider)));
+        const nextModels = initial.models.map(model => ({ ...model }));
+        const nextBindings = new Map(initial.bindings);
+        const usedIds = new Set(nextModels.map(model => model.id));
+        const staticByKey = new Map();
+        for (let index = 0; index < staticEntries.length; index++) {
+          const entry = staticEntries[index];
+          if (entry.steps) continue;
+          staticByKey.set(`${entry.credential ?? ''}:${entry.upstreamModel ?? entry.id}`, index);
+        }
+        for (const outcome of results) {
+          if (outcome.status !== 'fulfilled') continue;
+          const { provider, discovered } = outcome.value;
+          for (const item of discovered) {
+            const key = `${provider.alias}:${item.upstreamModel}`;
+            if (staticByKey.has(key)) {
+              const staticIndex = staticByKey.get(key);
+              const staticEntry = staticEntries[staticIndex];
+              if (staticEntry.efforts === undefined && staticEntry.effortMap === undefined
+                && staticEntry.allowEffort !== false && item.efforts.length) {
+                const enriched = { ...staticEntry, efforts: item.efforts };
+                const enrichedModel = safeModel(enriched, trust);
+                const enrichedBinding = enrichedModel ? bindingFor(env, trust, enriched) : null;
+                if (enrichedModel && enrichedBinding && (validProject || !enrichedBinding.appPrefixed)) {
+                  nextModels[staticIndex] = enrichedModel;
+                  nextBindings.set(enrichedModel.id, enrichedBinding);
+                }
+              }
+              continue;
+            }
+            const candidateId = usedIds.has(item.upstreamModel)
+              ? `${provider.slug}/${item.upstreamModel}`
+              : item.upstreamModel;
+            if (usedIds.has(candidateId)) continue;
+            const entry = {
+              id: candidateId,
+              upstreamModel: item.upstreamModel,
+              label: item.label,
+              provider: provider.label,
+              protocol: provider.protocol,
+              route: provider.route,
+              credential: provider.alias,
+              ...(provider.defaultMaxTokens && { maxTokens: provider.defaultMaxTokens }),
+              ...(item.efforts.length ? { efforts: item.efforts } : { allowEffort: false }),
+            };
+            const model = safeModel(entry, trust);
+            const binding = model ? bindingFor(env, trust, entry) : null;
+            if (!model || !binding || (!validProject && binding.appPrefixed)) continue;
+            usedIds.add(model.id);
+            nextModels.push(model);
+            nextBindings.set(model.id, binding);
+          }
+        }
+        state = buildPublicState(nextModels, nextBindings, redact, fetchImpl);
+        lastRefreshedAt = Date.now();
+        return { models: structuredClone(state.publicModels), configured: state.configured, refreshedAt: lastRefreshedAt, cached: false };
+      } finally {
+        pendingRefresh = null;
+      }
+    })();
+    return pendingRefresh;
+  }
 
   return {
-    models: structuredClone(publicModels),
-    configured,
+    get models() { return structuredClone(state.publicModels); },
+    get configured() { return state.configured; },
+    get hasDynamicProviders() { return providers.length > 0; },
+    refreshModels,
+    async ensureModels() {
+      if (!providers.length) return { models: structuredClone(state.publicModels), configured: state.configured, refreshedAt: lastRefreshedAt, cached: true };
+      return refreshModels({ force: false });
+    },
     async run({ modelId, prompt, settings = {}, signal, onEvent, questionMode, onQuestion, runId } = {}) {
+      const { models, bindings, byId, configured } = state;
       if (!configured) throw new GatewayError('NOT_CONFIGURED', 'Gateway is not configured');
       const selected = models.find(model => model.id === modelId);
       if (!selected) throw new GatewayError('UNKNOWN_MODEL', 'Unknown model');

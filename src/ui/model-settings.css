@@ -1,28 +1,163 @@
-.setup-model-row {
-  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+.setup-models {
+  min-width: 0;
+}
+
+.refresh-models-button {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  font-size: .8125rem;
+  color: var(--muted);
+}
+
+.setup-provider-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-bottom: .75rem;
+  min-width: 0;
+}
+
+.setup-provider-pill {
+  padding: .32rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 500;
+  line-height: 1.25;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
+}
+
+.setup-provider-pill:hover:enabled {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.setup-provider-pill.is-active {
+  border-color: var(--accent-fill);
+  background: color-mix(in srgb, var(--accent-fill) 18%, var(--surface));
+  color: var(--text);
+}
+
+.setup-model-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: .65rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.setup-model-card {
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+  min-width: 0;
+  padding: .72rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: var(--surface);
+  transition: border-color .15s ease, background-color .15s ease;
+}
+
+.setup-model-card:hover {
+  border-color: var(--line-strong);
+}
+
+.setup-model-card.is-selected {
+  border-color: var(--accent-fill);
+  background: var(--raised);
+}
+
+.setup-model-card:not(.is-selected) .setup-model-name strong {
+  color: var(--muted);
+}
+
+.setup-model-card-header {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.setup-model-card-header .setup-model-label {
+  flex: 1 1 auto;
+  align-items: flex-start;
+}
+
+.setup-model-card-header .setup-model-label input {
+  margin-top: .18rem;
 }
 
 .setup-model-name,
 .setup-reasoning-state,
 .setup-reasoning-advisory {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.setup-model-controls {
-  flex-wrap: wrap;
-  min-inline-size: 0;
+.setup-model-config {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .45rem;
+  min-width: 0;
+  padding-top: .45rem;
+  border-top: 1px solid var(--line);
 }
 
-.setup-model-controls select {
-  min-inline-size: 0;
-  max-inline-size: 100%;
+.setup-model-field {
+  display: grid;
+  gap: .22rem;
+  min-width: 0;
+}
+
+.setup-model-field-label {
+  color: var(--subtle);
+  font-size: .72rem;
+  font-weight: 600;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+}
+
+.setup-model-field select,
+.setup-model-field input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: .36rem .45rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font-size: .8125rem;
+  line-height: 1.3;
+}
+
+.setup-model-field select:hover:enabled,
+.setup-model-field input:hover:enabled {
+  border-color: var(--line-strong);
+}
+
+.setup-model-field select:focus-visible,
+.setup-model-field input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent-fill);
+}
+
+.setup-model-field input::placeholder {
+  color: var(--subtle);
 }
 
 .setup-reasoning-state {
-  grid-column: 1 / -1;
-  padding-inline-start: 1.65rem;
   color: var(--subtle);
-  font-size: .8125rem;
+  font-size: .78rem;
 }
 
 .setup-reasoning-advisory {
@@ -42,7 +177,7 @@
   color: var(--waiting);
 }
 
-.setup-model-row.reasoning-mismatch .model-effort-select {
+.setup-model-card.reasoning-mismatch .model-effort-select {
   border-color: var(--waiting);
   color: var(--waiting);
 }
@@ -57,13 +192,8 @@
   color: var(--accent);
 }
 
-@media (max-width: 37rem) {
-  .setup-model-row {
+@media (max-width: 24rem) {
+  .setup-model-config {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .setup-model-controls {
-    justify-content: start;
-    padding-inline-start: 1.65rem;
   }
 }
