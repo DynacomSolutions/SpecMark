@@ -1,6 +1,6 @@
 # SpecMark
 
-SpecMark compares model answers and ordered model routes on eight synthetic benchmarks. It also includes five creative briefs for a launch website, launch film, game cinematic, playable WebGL race and 3D product collection. It supports local replay, live gateway runs, saved transcripts, deterministic checks and blind review.
+SpecMark is an abstract benchmark harness that compares model answers and ordered model routes on eight synthetic benchmarks. It invokes unmodified official CLIs (`claude -p`, `codex exec`, `agy -p`) for provider runs, while reserving direct HTTP protocols strictly for genuine billed API-key or self-hosted/local endpoints. It also includes five creative briefs for a launch website, launch film, game cinematic, playable WebGL race and 3D product collection, with local replay, saved transcripts, deterministic checks and blind review.
 
 ## Run locally
 
@@ -30,7 +30,7 @@ The run page renders Markdown, tables and code. Creative answers can show a stat
 
 ## Configure live runs
 
-Configure a trusted HTTPS gateway and at least one direct model on the Node server. Keep all credentials server-side. Live runs can incur charges. The service has no application login. Restrict access to authorised operators. See [runtime configuration](docs/configuration.md), [private deployment](docs/deployment.md) and the [HTTP API](docs/api.md).
+Configure official CLI runners (`claude-cli`, `codex-cli`, `agy-cli`) or a trusted HTTPS gateway for genuine billed API-key and self-hosted/local endpoints on the Node server. Keep all credentials server-side. Live runs can incur charges. The service has no application login. Restrict access to authorised operators. See [model gateway and CLI runners](docs/gateway.md), [runtime configuration](docs/configuration.md), [private deployment](docs/deployment.md) and the [HTTP API](docs/api.md).
 
 See the [benchmark catalogue](docs/benchmark-catalog.md) for scenario versions and checks, and the [benchmark plan](docs/benchmark-plan.md) for comparison rules, evidence limits and planned work.
 

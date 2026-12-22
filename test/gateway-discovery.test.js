@@ -10,6 +10,7 @@ import { createStore } from '../server/store.js';
 const baseEnv = {
   SPECMARK_GATEWAY_URL: 'https://ais.example',
   SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+  SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini',
   SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
   SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
   SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
@@ -116,6 +117,7 @@ test('merges static SPECMARK_MODELS with discovered models and falls back gracef
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
@@ -156,6 +158,7 @@ test('caches discovered models until TTL expires and POST /api/models/refresh fo
     PORT: '0',
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_CODEX: '1',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
     SPECMARK_MODEL_DISCOVERY_TTL_MS: '60000',
   };
@@ -204,6 +207,7 @@ test('discovers Codex slug models with supported_reasoning_levels, skips hidden 
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_CODEX: '1',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
   };
 
@@ -349,6 +353,7 @@ test('enriches multiple static Gemini entries sharing an upstream model when dis
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
     SPECMARK_MODELS: JSON.stringify(staticModels),
   };
@@ -393,6 +398,7 @@ test('infers native fast modes for discovered Claude Opus and Codex models and f
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
     SPECMARK_MODELS: JSON.stringify(staticModels),
@@ -464,6 +470,7 @@ test('collapses Gemini level-suffixed models into one base model with canonical 
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
   };
 
@@ -499,6 +506,7 @@ test('honours aisThinkingLevels on Gemini base models, merges with suffixed vari
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
   };
 
@@ -558,6 +566,7 @@ test('sends thinkingConfig.thinkingLevel on collapsed Gemini base model requests
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
   };
 
@@ -599,7 +608,7 @@ test('sends thinkingConfig.thinkingLevel on collapsed Gemini base model requests
   assert.deepEqual(requests[0].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH', includeThoughts: true });
 });
 
-test('discovered Claude and Codex models inherit baseline instructions while explicit per-model instructions take precedence', async () => {
+test('discovered direct API-key Claude and Codex models inherit baseline instructions while explicit per-model instructions take precedence', async () => {
   const requests = [];
   const staticModels = [
     {
@@ -611,7 +620,7 @@ test('discovered Claude and Codex models inherit baseline instructions while exp
       route: '/gateway/specmark-claude/v1',
       credential: 'CLAUDE',
       maxTokens: 8192,
-      instructions: "You are Claude Code, Anthropic's official CLI for Claude.",
+      instructions: 'Answer the supplied benchmark task concisely.',
       efforts: ['low', 'medium', 'high', 'max'],
     },
     {
@@ -641,6 +650,7 @@ test('discovered Claude and Codex models inherit baseline instructions while exp
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'claude,codex',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
     SPECMARK_MODELS: JSON.stringify(staticModels),
@@ -690,10 +700,10 @@ test('discovered Claude and Codex models inherit baseline instructions while exp
   await gateway.run({ modelId: 'gpt-6.2-sol', prompt: 'Hello Sol', settings: { stream: false } });
 
   assert.deepEqual(requests[0].body.system, [
-    { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
+    { type: 'text', text: 'Answer the supplied benchmark task concisely.' },
   ]);
   assert.deepEqual(requests[1].body.system, [
-    { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
+    { type: 'text', text: 'Answer the supplied benchmark task concisely.' },
   ]);
   assert.deepEqual(requests[2].body.system, [
     { type: 'text', text: 'Custom per-model Claude instructions.' },
@@ -701,11 +711,12 @@ test('discovered Claude and Codex models inherit baseline instructions while exp
   assert.equal(requests[3].body.instructions, 'Answer the supplied benchmark task.');
 });
 
-test('discovered Claude models default to Claude Code instructions even without static baseline entries', async () => {
+test('discovered direct API-key Claude models do not inject spoofed Claude Code system instructions', async () => {
   const requests = [];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_CLAUDE: '1',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
   };
 
@@ -733,10 +744,6 @@ test('discovered Claude models default to Claude Code instructions even without 
   await gateway.run({ modelId: 'claude-haiku-5-5', prompt: 'Hello Haiku', settings: { stream: false } });
 
   assert.equal(requests.length, 2);
-  assert.deepEqual(requests[0].body.system, [
-    { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
-  ]);
-  assert.deepEqual(requests[1].body.system, [
-    { type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." },
-  ]);
+  assert.equal(requests[0].body.system, undefined);
+  assert.equal(requests[1].body.system, undefined);
 });
