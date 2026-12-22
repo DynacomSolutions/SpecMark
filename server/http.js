@@ -227,18 +227,19 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
           throw new RequestError(401, 'Sign in with Tailscale to continue.');
         }
       }
-      if (read && path === '/api/config') return send(200, runner.config);
+      if (read && path === '/api/config') return send(200, await runner.getConfig());
       if (read && path === '/api/runs') return send(200, await runner.list());
       const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews|answers))?$/.exec(path);
       if (read && match && !match[2]) return send(200, await runner.get(match[1]));
       if (req.method === 'POST') {
         const body = await jsonBody(req, maxBytes);
+        if (path === '/api/models/refresh') return send(200, await runner.refreshModels());
         if (path === '/api/runs') return send(202, await runner.create(body));
         if (match?.[2] === 'cancel') return send(200, await runner.cancel(match[1], body));
         if (match?.[2] === 'answers') return send(200, await runner.answer(match[1], body));
         if (match?.[2] === 'reviews') return send(200, await runner.review(match[1], body));
       }
-      if (match || path === '/api/config' || path === '/api/runs') throw new RequestError(405, 'Method not allowed.');
+      if (match || path === '/api/config' || path === '/api/runs' || path === '/api/models/refresh') throw new RequestError(405, 'Method not allowed.');
     } else if (read) {
       const assetPath = path === '/runs/example' || runPage.test(path) ? '/' : path;
       const file = warmed.get(assetPath) ?? await asset(assetPath);
