@@ -55,12 +55,12 @@ function mockDom(t) {
 }
 
 const scenario = { id: 'BM-12', title: 'Playable WebGL race' };
-const live = { scenario, models: [{ id: 'hidden-provider', label: 'Hidden Provider' }] };
+const live = { id: '11111111-1111-4111-8111-111111111111', scenario, models: [{ id: 'hidden-provider', label: 'Hidden Provider' }] };
 const fence = (label, source, marker = '```') => marker + label + '\n' + source + '\n' + marker;
 const poster = body => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 2">' + body + '</svg>';
 const svg = poster('<defs><linearGradient id="shine"><stop stop-color="#fff"/></linearGradient></defs><rect width="3" height="2" fill="url(#shine)"/>');
 
-test('live product downloads the entire HTML fence as inert plain text and uses a static image', t => {
+test('live product renders Open in new tab and downloads built HTML or SVG with real MIME types', t => {
   const downloads = mockDom(t);
   const html = '<!doctype html>\r\n<html lang="en"><body>Hi <script>run()</script></body></html>\r\n';
   const output = [
@@ -71,14 +71,19 @@ test('live product downloads the entire HTML fence as inert plain text and uses 
   const product = finalProduct(live, { output, modelId: 'hidden-provider' });
   const [preview] = product.querySelectorAll('img');
   const [frame] = product.querySelectorAll('iframe');
+  const [openLink] = product.querySelectorAll('a');
   const [button] = product.querySelectorAll('button');
   const [details] = product.querySelectorAll('details');
   assert.equal(preview.src, 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg));
   assert.equal(frame.attributes.get('sandbox'), 'allow-scripts allow-downloads');
   assert.equal(frame.srcdoc, html + '\n');
+  assert.equal(openLink.textContent, 'Open in new tab');
+  assert.equal(openLink.target, '_blank');
+  assert.equal(openLink.rel, 'noopener noreferrer');
+  assert.equal(openLink.href, '/runs/11111111-1111-4111-8111-111111111111/artifacts/hidden-provider');
   assert.equal(button.type, 'button');
-  assert.equal(button.textContent, 'Download HTML as text');
-  assert.match(product.textContent, /text editor/);
+  assert.equal(button.textContent, 'Download');
+  assert.doesNotMatch(product.textContent, /\.html\.txt/);
   assert.equal(details.open, false);
   assert.equal(details.querySelectorAll('script').length, 0);
   assert.equal(details.querySelectorAll('img').length, 0);
@@ -88,10 +93,18 @@ test('live product downloads the entire HTML fence as inert plain text and uses 
 
   button.click();
   const [download] = downloads;
-  assert.equal(download.download, 'final-product.html.txt');
+  assert.equal(download.download, 'final-product.html');
   assert.equal(download.target, undefined);
-  assert.equal(download.href, 'data:text/plain;charset=utf-8,' + encodeURIComponent(html + '\n'));
-  assert.doesNotMatch(product.textContent + download.download + preview.alt, /hidden.provider/i);
+  assert.equal(download.href, 'data:text/html;charset=utf-8,' + encodeURIComponent(html + '\n'));
+  assert.doesNotMatch(download.download + preview.alt, /hidden.provider/i);
+
+  const svgOnly = finalProduct(live, { output: fence('svg', svg), modelId: 'hidden-provider' });
+  const [svgOpen] = svgOnly.querySelectorAll('a');
+  const [svgButton] = svgOnly.querySelectorAll('button');
+  assert.equal(svgOpen.href, '/runs/11111111-1111-4111-8111-111111111111/artifacts/hidden-provider');
+  svgButton.click();
+  assert.equal(downloads[1].download, 'final-product.svg');
+  assert.equal(downloads[1].href, 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg));
 
   preview.listeners.get('error')();
   assert.equal(product.querySelectorAll('img').length, 0);

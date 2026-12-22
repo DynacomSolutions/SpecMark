@@ -32,16 +32,51 @@ function sampleConcept(section, brief, output) {
   section.append(art, copy);
 }
 
-function downloadHtml(source) {
-  const button = node('button', 'product-download', 'Download HTML as text');
+function downloadArtifact(source, filename, mimeType) {
+  const button = node('button', 'product-download', 'Download');
   button.type = 'button';
   button.addEventListener('click', () => {
     const download = node('a');
-    download.download = 'final-product.html.txt';
-    download.href = 'data:text/plain;charset=utf-8,' + encodeURIComponent(source.toWellFormed());
+    download.download = filename;
+    download.href = 'data:' + mimeType + ',' + encodeURIComponent(source.toWellFormed());
     download.click();
   });
   return button;
+}
+
+function openInNewTab(run, lane, source, mimeType) {
+  const link = node('a', 'product-open-tab', 'Open in new tab');
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  if (run.id && lane.modelId) {
+    link.href = '/runs/' + encodeURIComponent(run.id) + '/artifacts/' + encodeURIComponent(lane.modelId);
+  } else {
+    link.href = '#';
+    link.addEventListener('click', event => {
+      event?.preventDefault?.();
+      const blob = new Blob([source.toWellFormed()], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const opened = globalThis.open?.(url, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        const temp = node('a');
+        temp.target = '_blank';
+        temp.rel = 'noopener noreferrer';
+        temp.href = url;
+        temp.click();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    });
+  }
+  return link;
+}
+
+function productActions(run, lane, { html, svg }) {
+  const source = html ?? svg;
+  const filename = html ? 'final-product.html' : 'final-product.svg';
+  const mimeType = html ? 'text/html;charset=utf-8' : 'image/svg+xml;charset=utf-8';
+  const actions = node('div', 'product-actions');
+  actions.append(openInNewTab(run, lane, source, mimeType), downloadArtifact(source, filename, mimeType));
+  return actions;
 }
 
 export function finalProduct(run, lane) {
@@ -75,8 +110,10 @@ export function finalProduct(run, lane) {
     frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
     frame.setAttribute('loading', 'lazy');
     frame.srcdoc = html.toWellFormed();
-    section.append(frame, downloadHtml(html), node('p', 'product-guidance',
-      'Live preview runs in a sandboxed iframe with Three.js and WebGL2 support. Open the .html.txt file in a text editor to inspect the source.'));
+    section.append(frame, productActions(run, lane, { html, svg }), node('p', 'product-guidance',
+      'Live preview runs in a sandboxed iframe with Three.js and WebGL2 support. Use Open in new tab for a full-screen sandboxed view, or Download to save the file locally.'));
+  } else if (svg) {
+    section.append(productActions(run, lane, { html, svg }));
   }
   section.append(details);
   return section;
