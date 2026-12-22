@@ -371,3 +371,142 @@ test('enriches multiple static Gemini entries sharing an upstream model when dis
   assert.deepEqual(byId.get('gemini-helium-a').efforts, ['low', 'medium', 'high', 'xhigh']);
   assert.deepEqual(byId.get('gemini-helium-b').efforts, ['low', 'medium', 'high', 'xhigh']);
 });
+
+test('collapses Gemini level-suffixed models into one base model with canonical efforts and clean labels', async () => {
+  const env = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
+  };
+
+  const gateway = createGateway(env, async url => {
+    const pathname = new URL(url).pathname;
+    assert.equal(pathname, '/gateway/specmark-gemini/v1beta/models');
+    return Response.json({
+      models: [
+        { name: 'models/gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-4-neon-low', displayName: 'Gemini 4 Neon (Low)', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-4-neon-medium', displayName: 'Gemini 4 Neon Medium', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-4-carbon-high', displayName: 'Gemini 4 Carbon - High', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-4-carbon-low', displayName: 'Gemini 4 Carbon Low', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-4-helium-max', displayName: 'Gemini 4 Helium (Max)', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-4-helium-xhigh', displayName: 'Gemini 4 Helium (XHigh)', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-4-helium-minimal', displayName: 'Gemini 4 Helium (Minimal)', supportedGenerationMethods: ['generateContent'] },
+      ],
+    });
+  });
+
+  await gateway.refreshModels({ force: true });
+  assert.deepEqual(gateway.models.map(model => model.id), ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-helium']);
+  const byId = new Map(gateway.models.map(model => [model.id, model]));
+  assert.equal(byId.get('gemini-4-neon').label, 'Gemini 4 Neon');
+  assert.deepEqual(byId.get('gemini-4-neon').efforts, ['low', 'medium', 'high']);
+  assert.equal(byId.get('gemini-4-carbon').label, 'Gemini 4 Carbon');
+  assert.deepEqual(byId.get('gemini-4-carbon').efforts, ['low', 'high']);
+  assert.equal(byId.get('gemini-4-helium').label, 'Gemini 4 Helium');
+  assert.deepEqual(byId.get('gemini-4-helium').efforts, ['minimal', 'xhigh', 'max']);
+});
+
+test('honours aisThinkingLevels on Gemini base models, merges with suffixed variants, and preserves non-level suffixes', async () => {
+  const env = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
+  };
+
+  const gateway = createGateway(env, async url => {
+    const pathname = new URL(url).pathname;
+    assert.equal(pathname, '/gateway/specmark-gemini/v1beta/models');
+    return Response.json({
+      models: [
+        {
+          name: 'models/gemini-4-neon',
+          displayName: 'Gemini 4 Neon',
+          supportedGenerationMethods: ['generateContent'],
+          aisThinkingLevels: ['HIGH', 'LOW'],
+        },
+        {
+          name: 'models/gemini-4-neon-medium',
+          displayName: 'Gemini 4 Neon (Medium)',
+          supportedGenerationMethods: ['generateContent'],
+        },
+        {
+          name: 'models/gemini-3.5-flash-lite',
+          displayName: 'Gemini 3.5 Flash Lite',
+          supportedGenerationMethods: ['generateContent'],
+          aisThinkingLevels: ['minimal', 'low'],
+        },
+        {
+          name: 'models/gemini-3.5-pro-preview',
+          displayName: 'Gemini 3.5 Pro Preview',
+          supportedGenerationMethods: ['generateContent'],
+        },
+        {
+          name: 'models/gemini-3.5-pro-001',
+          displayName: 'Gemini 3.5 Pro 001',
+          supportedGenerationMethods: ['generateContent'],
+        },
+      ],
+    });
+  });
+
+  await gateway.refreshModels({ force: true });
+  const byId = new Map(gateway.models.map(model => [model.id, model]));
+  assert.deepEqual(
+    gateway.models.map(model => model.id),
+    ['gemini-4-neon', 'gemini-3.5-flash-lite', 'gemini-3.5-pro-preview', 'gemini-3.5-pro-001'],
+  );
+  assert.equal(byId.get('gemini-4-neon').label, 'Gemini 4 Neon');
+  assert.deepEqual(byId.get('gemini-4-neon').efforts, ['low', 'medium', 'high']);
+  assert.equal(byId.get('gemini-3.5-flash-lite').label, 'Gemini 3.5 Flash Lite');
+  assert.deepEqual(byId.get('gemini-3.5-flash-lite').efforts, ['minimal', 'low']);
+  assert.equal(byId.get('gemini-3.5-pro-preview').label, 'Gemini 3.5 Pro Preview');
+  assert.deepEqual(byId.get('gemini-3.5-pro-preview').efforts, ['minimal', 'low', 'medium', 'high']);
+  assert.equal(byId.get('gemini-3.5-pro-001').label, 'Gemini 3.5 Pro 001');
+});
+
+test('sends thinkingConfig.thinkingLevel on collapsed Gemini base model requests', async () => {
+  const requests = [];
+  const env = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
+  };
+
+  const gateway = createGateway(env, async (url, init) => {
+    const parsedUrl = new URL(url);
+    if (init.method === 'GET' && parsedUrl.pathname === '/gateway/specmark-gemini/v1beta/models') {
+      return Response.json({
+        models: [
+          { name: 'models/gemini-4-neon-low', displayName: 'Gemini 4 Neon (Low)', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-4-neon-medium', displayName: 'Gemini 4 Neon (Medium)', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)', supportedGenerationMethods: ['generateContent'] },
+        ],
+      });
+    }
+    requests.push({
+      pathname: parsedUrl.pathname,
+      body: JSON.parse(init.body),
+    });
+    return Response.json({
+      modelVersion: 'gemini-4-neon-high',
+      candidates: [{
+        content: { parts: [{ text: 'Gemini answer' }] },
+        finishReason: 'STOP',
+      }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 2 },
+    });
+  });
+
+  await gateway.refreshModels({ force: true });
+  const result = await gateway.run({
+    modelId: 'gemini-4-neon',
+    prompt: 'Hello Gemini',
+    settings: { effort: 'high', stream: false },
+  });
+
+  assert.equal(result.output, 'Gemini answer');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].pathname, '/gateway/specmark-gemini/v1beta/models/gemini-4-neon:generateContent');
+  assert.deepEqual(requests[0].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH' });
+});

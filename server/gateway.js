@@ -14,6 +14,10 @@ const protocols = new Map([
 const safePath = /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/?(?![\s\S])/;
 const modelName = /^[A-Za-z0-9_-][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._:-]*)*$/;
 const geminiModelName = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+const geminiLevelOrder = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const geminiLevelIndex = new Map(geminiLevelOrder.map((level, index) => [level, index]));
+const geminiLevelSuffix = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i;
+const geminiLabelLevelSuffix = /(?:\s*\(\s*(?:minimal|low|medium|high|xhigh|max)\s*\)|(?:\s*[-–—:]\s*|\s+)(?:minimal|low|medium|high|xhigh|max))$/i;
 const modeName = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const ultraCode = /^ultra[\s_-]*code$/i;
 const credentialAlias = /^[A-Z][A-Z0-9_]*$/;
@@ -205,15 +209,50 @@ function extractEffortName(value) {
   return '';
 }
 
+function advertisedEfforts(rawItem) {
+  const advertised = Array.isArray(rawItem?.aisThinkingLevels) ? rawItem.aisThinkingLevels
+    : Array.isArray(rawItem?.supported_reasoning_levels) ? rawItem.supported_reasoning_levels
+      : Array.isArray(rawItem?.reasoning_levels) ? rawItem.reasoning_levels
+        : Array.isArray(rawItem?.efforts) ? rawItem.efforts
+          : Array.isArray(rawItem?.reasoning_efforts) ? rawItem.reasoning_efforts : null;
+  if (!advertised) return null;
+  const cleaned = [...new Set(advertised.map(extractEffortName)
+    .filter(value => value && !ultraCode.test(value)))];
+  return cleaned.length ? cleaned : null;
+}
+
+function canonicalizeGeminiEfforts(levels) {
+  const seen = new Set();
+  const canonical = [];
+  const extra = [];
+  for (const raw of levels) {
+    const name = extractEffortName(raw);
+    if (!name || ultraCode.test(name)) continue;
+    const lower = name.toLowerCase();
+    if (geminiLevelIndex.has(lower)) {
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        canonical.push(lower);
+      }
+    } else if (!seen.has(name)) {
+      seen.add(name);
+      extra.push(name);
+    }
+  }
+  canonical.sort((a, b) => geminiLevelIndex.get(a) - geminiLevelIndex.get(b));
+  return [...canonical, ...extra];
+}
+
+function cleanGeminiLabel(label, rawId, baseId) {
+  if (!label || label === rawId) return baseId;
+  const cleaned = label.replace(geminiLabelLevelSuffix, '').trim();
+  return cleaned || baseId;
+}
+
 function inferEfforts(slug, modelId, rawItem) {
-  const advertised = Array.isArray(rawItem?.supported_reasoning_levels) ? rawItem.supported_reasoning_levels
-    : Array.isArray(rawItem?.reasoning_levels) ? rawItem.reasoning_levels
-      : Array.isArray(rawItem?.efforts) ? rawItem.efforts
-        : Array.isArray(rawItem?.reasoning_efforts) ? rawItem.reasoning_efforts : null;
+  const advertised = advertisedEfforts(rawItem);
   if (advertised) {
-    const cleaned = [...new Set(advertised.map(extractEffortName)
-      .filter(value => value && !ultraCode.test(value)))];
-    if (cleaned.length) return cleaned;
+    return slug === 'gemini' ? canonicalizeGeminiEfforts(advertised) : advertised;
   }
   const lower = modelId.toLowerCase();
   if (slug === 'codex' || /^(?:openai[/:])?(?:gpt-[56]|codex|o[134](?:$|[-_.])|astra)/i.test(lower)) {
@@ -247,23 +286,65 @@ function parseDiscoveredModels(body, provider) {
     : Array.isArray(body?.data) ? body.data
       : Array.isArray(body?.models) ? body.models
         : Array.isArray(body?.items) ? body.items : [];
-  const isGemini = provider.protocol === 'gemini-generate-content';
+  const isGemini = provider.protocol === 'gemini-generate-content' || provider.slug === 'gemini';
+  if (isGemini) {
+    const byBase = new Map();
+    const order = [];
+    for (const raw of items) {
+      const item = typeof raw === 'string' ? { id: raw } : raw;
+      if (!item || typeof item !== 'object') continue;
+      if (isHiddenModel(item)) continue;
+      if (Array.isArray(item.supportedGenerationMethods)
+        && !item.supportedGenerationMethods.includes('generateContent')) {
+        continue;
+      }
+      const rawId = text(item.id) ?? text(item.slug) ?? text(item.name)?.replace(/^models\//, '');
+      if (!rawId || !geminiModelName.test(rawId)) continue;
+      const suffixMatch = geminiLevelSuffix.exec(rawId);
+      const hasSuffix = Boolean(suffixMatch && geminiModelName.test(suffixMatch[1]));
+      const baseId = hasSuffix ? suffixMatch[1] : rawId;
+      const suffixLevel = hasSuffix ? suffixMatch[2].toLowerCase() : null;
+      const explicitLabel = text(item.displayName) ?? text(item.display_name) ?? text(item.label);
+      const itemLabel = suffixLevel ? cleanGeminiLabel(explicitLabel, rawId, baseId) : (explicitLabel ?? baseId);
+      let group = byBase.get(baseId);
+      if (!group) {
+        group = {
+          upstreamModel: baseId,
+          label: itemLabel,
+          hasBaseLabel: !suffixLevel && Boolean(explicitLabel),
+          explicitEfforts: [],
+          firstItem: item,
+        };
+        byBase.set(baseId, group);
+        order.push(group);
+      } else if (!suffixLevel && explicitLabel && !group.hasBaseLabel) {
+        group.label = explicitLabel;
+        group.hasBaseLabel = true;
+      } else if (group.label === baseId && itemLabel !== baseId) {
+        group.label = itemLabel;
+      }
+      if (suffixLevel) group.explicitEfforts.push(suffixLevel);
+      const advertised = advertisedEfforts(item);
+      if (advertised) group.explicitEfforts.push(...advertised);
+    }
+    return order.map(group => ({
+      upstreamModel: group.upstreamModel,
+      label: group.label,
+      efforts: group.explicitEfforts.length
+        ? canonicalizeGeminiEfforts(group.explicitEfforts)
+        : inferEfforts(provider.slug, group.upstreamModel, group.firstItem),
+    }));
+  }
   const parsed = [];
   const seen = new Set();
   for (const raw of items) {
     const item = typeof raw === 'string' ? { id: raw } : raw;
     if (!item || typeof item !== 'object') continue;
     if (isHiddenModel(item)) continue;
-    if (isGemini && Array.isArray(item.supportedGenerationMethods)
-      && !item.supportedGenerationMethods.includes('generateContent')) {
-      continue;
-    }
-    const rawId = isGemini
-      ? text(item.id) ?? text(item.slug) ?? text(item.name)?.replace(/^models\//, '')
-      : text(item.id) ?? text(item.slug) ?? text(item.name);
+    const rawId = text(item.id) ?? text(item.slug) ?? text(item.name);
     if (!rawId) continue;
-    if (isGemini ? !geminiModelName.test(rawId) : !modelName.test(rawId)) continue;
-    if (!isGemini && nonChatModelPattern.test(rawId)) continue;
+    if (!modelName.test(rawId)) continue;
+    if (nonChatModelPattern.test(rawId)) continue;
     if (seen.has(rawId)) continue;
     seen.add(rawId);
     const label = text(item.displayName) ?? text(item.display_name) ?? text(item.label) ?? rawId;
