@@ -366,9 +366,11 @@ dialog textarea { resize: vertical; }
 .setup-grid {
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-  gap: clamp(1.5rem, 4vw, 3.5rem);
+  grid-template-rows: auto 1fr;
+  column-gap: clamp(1.5rem, 4vw, 3.5rem);
   align-items: start;
 }
+.setup-models { grid-area: 1 / 2 / 3 / 3; }
 .setup-kicker, .prompt-heading label { font-size: .9375rem; font-weight: 600; letter-spacing: -.01em; }
 .setup-scenario { position: relative; display: block; margin: .65rem 0 1.1rem; }
 .setup-scenario select, .setup-model-controls select {
@@ -399,8 +401,8 @@ dialog textarea { resize: vertical; }
 .question-mode { display: flex; align-items: start; gap: .55rem; font-size: .9rem; cursor: pointer; }
 .question-mode input, .setup-model-label input { inline-size: 1rem; block-size: 1rem; accent-color: var(--accent-fill); }
 .question-mode input { flex: none; margin: .24rem 0 0; }
-.setup-brief .question-mode { margin-top: 1rem; }
-.setup-brief #questionModeHelp { margin: .1rem 0 0 1.55rem; font-size: .8125rem; }
+.setup-run-settings .question-mode { margin-top: 1rem; }
+#questionModeHelp { margin: .1rem 0 0 1.55rem; font-size: .8125rem; }
 .setup-checks { margin-top: .7rem; }
 .setup-checks > button { padding-inline: 0; font-weight: 600; color: var(--text); }
 .setup-checks > button .icon, #checklist .icon { color: var(--accent); }
@@ -493,8 +495,8 @@ dialog textarea { resize: vertical; }
 #runTiming { font-size: .8125rem; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 50rem) {
-  .setup-grid { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-  .setup-models { padding-top: 1.2rem; border-top: 1px solid var(--line); }
+  .setup-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  .setup-models { grid-area: auto; margin-top: .5rem; padding-top: .75rem; border-top: 1px solid var(--line); }
   .setup-brief #prompt { block-size: 10rem; min-height: 7rem; }
 }
 @media (max-width: 37rem) {
@@ -513,6 +515,9 @@ dialog textarea { resize: vertical; }
   #runPromptDetails p { inset-inline: var(--pad) auto; }
 }
 @media (max-width: 23rem) {
+  .topbar, .topbar nav, .setup-actions { gap: .25rem; }
+  .topbar button, .setup-actions #resumeRun { padding-inline: .25rem; }
+  .setup-actions #runButton { padding-inline: .65rem; }
   .setup-model-row { grid-template-columns: minmax(0, 1fr); }
   .setup-model-controls { justify-content: start; padding-inline-start: 1.65rem; }
 }
