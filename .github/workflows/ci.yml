@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: specmark-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.24.0
+          cache: npm
+
+      - name: Install dependencies and run tests
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test -- --test-concurrency=4
+
+  ci-gate:
+    name: CI gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [test]
+    if: always()
+    steps:
+      - name: Check test job result
+        run: |
+          if [ "${{ needs.test.result }}" != "success" ]; then
+            echo "::error::test job finished with status: ${{ needs.test.result }}"
+            exit 1
+          fi

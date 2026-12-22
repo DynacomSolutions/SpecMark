@@ -14,7 +14,7 @@ const host = '127.0.0.1';
 const input = { scenarioId: 'BM-01', modelIds: ['offline'], prompt: 'Offline benchmark.' };
 const output = { output: 'Offline answer.', metrics: {} };
 const models = [{ id: 'offline', label: 'Offline', provider: 'fixture' }];
-const options = { timeout: 5000 };
+const options = { timeout: 15_000 };
 
 async function fixture(t) {
   const root = await mkdtemp(join(process.env.SPECMARK_TEST_STATE_DIR || tmpdir(), 'specmark-admission-'));

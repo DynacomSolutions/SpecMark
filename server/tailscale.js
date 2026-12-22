@@ -140,7 +140,7 @@ function nodeNameAllowed(nodeName, tailnet) {
   if (!validDnsName(nodeName)) return false;
   if (nodeName.endsWith('.' + tailnet)) return true;
   // Tailscale MagicDNS node names end in .ts.net (e.g. <host>.<tailnet>.ts.net)
-  // even when SPECMARK_TAILSCALE_TAILNET is a custom organisation domain (e.g. dynacom.solutions).
+  // even when SPECMARK_TAILSCALE_TAILNET is a custom organisation domain (e.g. example.com).
   if (!tailnet.endsWith('.ts.net') && nodeName.endsWith('.ts.net') && nodeName.split('.').length >= 4) {
     return true;
   }

@@ -1,0 +1,85 @@
+name: Publish container image to GHCR
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Containerfile"
+      - ".dockerignore"
+      - "package.json"
+      - "package-lock.json"
+      - "index.html"
+      - "favicon.svg"
+      - "manifest.webmanifest"
+      - "icon-192.png"
+      - "icon-512.png"
+      - "THIRD_PARTY_NOTICES.md"
+      - "server/**"
+      - "src/**"
+      - "docs/**"
+      - ".github/workflows/publish-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: specmark-publish-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and publish to GHCR
+    if: >-
+      github.repository == 'DynacomSolutions/SpecMark' &&
+      github.event.repository.fork == false &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.24.0
+          cache: npm
+
+      - name: Install dependencies and run tests
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm test -- --test-concurrency=4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2
+
+      - name: Log in to GHCR
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute short SHA
+        id: meta
+        run: echo "short_sha=${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push image
+        uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/dynacomsolutions/specmark:main
+            ghcr.io/dynacomsolutions/specmark:sha-${{ steps.meta.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/DynacomSolutions/SpecMark
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
