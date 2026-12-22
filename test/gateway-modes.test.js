@@ -29,7 +29,8 @@ test('advertises modes and forwards the mapped upstream model without changing e
   assert.deepEqual(gateway.models[0].modes, ['fast', 'ultracode']);
   const result = await gateway.run({ modelId: 'writer', settings: { mode: 'fast' } });
   assert.equal(calls[0].body.model, 'codex-fast');
-  assert.equal(calls[0].body.reasoning, undefined);
+  assert.deepEqual(calls[0].body.reasoning, { summary: 'auto' });
+  assert.equal(calls[0].body.reasoning.effort, undefined);
   assert.equal(result.metrics.models[0].requestedModel, 'codex-default');
   assert.equal(result.metrics.models[0].forwardedModel, 'codex-fast');
   assert.equal(result.metrics.models[0].appliedMode, 'fast');

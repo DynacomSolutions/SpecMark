@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { renderRichAnswer } from '../src/ui/rich-output.js';
 
@@ -7,7 +8,29 @@ class FakeNode {
     this.tagName = tag.toUpperCase();
     this.childNodes = [];
     this.attributes = new Map();
+    this.listeners = new Map();
     this.className = '';
+    this.classList = {
+      toggle: name => {
+        const list = new Set(this.className.split(/\s+/).filter(Boolean));
+        if (list.has(name)) {
+          list.delete(name);
+          this.className = [...list].join(' ');
+          return false;
+        }
+        list.add(name);
+        this.className = [...list].join(' ');
+        return true;
+      },
+      contains: name => this.className.split(/\s+/).includes(name),
+    };
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+  click() {
+    for (const fn of this.listeners.get('click') ?? []) fn();
   }
   append(...children) {
     for (const child of children.flat()) {
@@ -117,4 +140,36 @@ test('renders long unmatched delimiters as plain text', () => {
   const answer = renderRichAnswer(source);
   assert.equal(answer.textContent, source);
   assert.deepEqual(answer.children.map(child => child.tagName), ['P']);
+});
+
+test('renders compact header and expand toggle for tall fenced code blocks and constrains them in CSS', () => {
+  const shortBlock = renderRichAnswer('```js\nconst x = 1;\n```');
+  const [shortWrapper] = classes(shortBlock, 'answer-code');
+  assert.equal(classes(shortWrapper, 'code-language')[0].textContent, 'js');
+  assert.equal(classes(shortWrapper, 'code-toggle').length, 0);
+
+  const longLines = Array.from({ length: 20 }, (_, i) => `  <rect x="${i}" y="${i}" width="10" height="10" />`).join('\n');
+  const longBlock = renderRichAnswer(`\`\`\`svg\n<svg>\n${longLines}\n</svg>\n\`\`\``);
+  const [longWrapper] = classes(longBlock, 'answer-code');
+  assert.equal(classes(longWrapper, 'code-language')[0].textContent, 'svg');
+  const [toggle] = classes(longWrapper, 'code-toggle');
+  assert.equal(toggle.textContent, 'Expand');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(longWrapper.classList.contains('expanded'), false);
+
+  toggle.click();
+  assert.equal(longWrapper.classList.contains('expanded'), true);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(toggle.textContent, 'Collapse');
+
+  toggle.click();
+  assert.equal(longWrapper.classList.contains('expanded'), false);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(toggle.textContent, 'Expand');
+
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.answer-code\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
+  assert.match(css, /\.answer-code pre\s*\{[^}]*max-height:\s*22rem;[^}]*overflow:\s*auto;/s);
+  assert.match(css, /\.answer-code\.expanded pre\s*\{\s*max-height:\s*none;\s*\}/);
+  assert.match(css, /\.reasoning-content\s*\{[^}]*max-height:\s*16rem;[^}]*overflow-y:\s*auto;/s);
 });

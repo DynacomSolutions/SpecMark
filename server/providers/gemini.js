@@ -2,11 +2,16 @@ import { normalUsage } from './shared.js';
 
 function read(body) {
   const candidate = body.candidates?.[0];
-  const parts = (candidate?.content?.parts ?? []).filter(part => !part.thought);
+  const allParts = candidate?.content?.parts ?? [];
+  const parts = allParts.filter(part => !part.thought);
+  const summaries = allParts
+    .filter(part => part.thought === true && typeof part.text === 'string' && part.text.length > 0)
+    .map(part => part.text);
   const usage = body.usageMetadata;
   return {
     responseModel: body.response_model ?? body.modelVersion,
     output: parts.map(part => part.text).join(''),
+    ...(summaries.length && { summaries }),
     tools: parts.filter(part => part.functionCall)
       .map(({ functionCall }) => ({ name: functionCall.name, id: functionCall.id })),
     usage: normalUsage(usage, {
@@ -28,14 +33,18 @@ export const gemini = {
   versions: ['v1', 'v1beta'],
   path: (model, stream) => `/models/${encodeURIComponent(model)}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
   payload(_model, prompt, { temperature, maxTokens, effort, json }) {
+    const thinkingConfig = typeof effort === 'number'
+      ? { thinkingBudget: effort, ...(effort > 0 && { includeThoughts: true }) }
+      : effort === undefined
+        ? undefined
+        : { thinkingLevel: effort.toUpperCase(), includeThoughts: true };
     return {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         temperature,
         maxOutputTokens: maxTokens,
         responseMimeType: json ? 'application/json' : undefined,
-        thinkingConfig: typeof effort === 'number' ? { thinkingBudget: effort }
-          : effort === undefined ? undefined : { thinkingLevel: effort.toUpperCase() },
+        thinkingConfig,
       },
     };
   },

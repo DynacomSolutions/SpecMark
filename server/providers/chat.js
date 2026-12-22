@@ -6,7 +6,7 @@ function read(body, streaming) {
   return {
     responseModel: body.response_model ?? body.model,
     output: message?.content,
-    summaries: [message?.reasoning_summary ?? body.reasoning_summary],
+    summaries: [message?.reasoning_summary ?? body.reasoning_summary ?? message?.reasoning_content ?? message?.reasoning],
     tools: (message?.tool_calls ?? []).map(call => ({ name: call.function?.name, id: call.id })),
     usage: normalUsage(usage, {
       inputTokens: usage?.prompt_tokens ?? usage?.input_tokens,
