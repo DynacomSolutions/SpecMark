@@ -124,6 +124,28 @@ function candidateLabel(index) {
   return index < 26 ? `Response ${String.fromCharCode(65 + index)}` : `Response ${index + 1}`;
 }
 
+function seededShuffle(items, seedText) {
+  const queue = [...items];
+  let seed = 2166136261;
+  const text = String(seedText ?? '');
+  for (let i = 0; i < text.length; i += 1) {
+    seed ^= text.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  let state = seed >>> 0;
+  const nextRand = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let index = queue.length - 1; index > 0; index -= 1) {
+    const next = Math.floor(nextRand() * (index + 1));
+    [queue[index], queue[next]] = [queue[next], queue[index]];
+  }
+  return queue;
+}
+
 function inertAnswer(output) {
   const answer = renderAnswer(output);
   for (const link of answer.querySelectorAll?.('a') ?? []) {
@@ -209,16 +231,19 @@ function buildBlindStage(candidate, run, onViewChange, onClose) {
   return stage;
 }
 
-export function recordReview(answers, criteria, save, run, { shuffle = true } = {}) {
-  if (!answers?.length) return;
+export function recordReview(answers, criteria, save, run, {
+  shuffle = true,
+  initialIndex = 0,
+  initialView = 'preview',
+  onCandidateChange,
+  onViewChange,
+  onClose,
+} = {}) {
+  if (!answers?.length) return null;
   const { dialog, form, dismiss } = getDialogNodes();
-  const queue = [...answers];
-  if (shuffle) {
-    for (let index = queue.length - 1; index > 0; index--) {
-      const next = Math.floor(Math.random() * (index + 1));
-      [queue[index], queue[next]] = [queue[next], queue[index]];
-    }
-  }
+  const queue = shuffle
+    ? (run?.id ? seededShuffle(answers, run.id) : seededShuffle(answers, String(Math.random())))
+    : [...answers];
   const candidates = queue.map((answer, index) => ({
     answer,
     label: candidateLabel(index),
@@ -229,28 +254,36 @@ export function recordReview(answers, criteria, save, run, { shuffle = true } = 
     score: '',
     reason: '',
   }));
-  let activeIndex = 0;
+  let activeIndex = Math.max(0, Math.min(candidates.length - 1, Number.isInteger(initialIndex) ? initialIndex : 0));
+  if (initialView && ['preview', 'poster', 'source'].includes(initialView)) {
+    candidates[activeIndex].view = initialView;
+  }
   let reviewer = '';
   let saving = false;
+  let suppressCloseCallback = false;
 
   const workspace = document.querySelector('main');
   const announcement = document.getElementById('announcement');
   const restoreWorkspace = () => {
     if (dialog.open) return;
+    const silent = suppressCloseCallback;
+    suppressCloseCallback = false;
     dialog.classList.remove('blind-review-dialog');
     if (workspace) workspace.hidden = false;
     dialog.removeEventListener('close', restoreWorkspace);
     workspace?.querySelector('.answer-review button')?.focus();
     if (announcement) announcement.textContent = 'Blind review closed.';
+    if (!silent) onClose?.();
   };
   dialog.addEventListener('close', restoreWorkspace);
   if (workspace) workspace.hidden = true;
   dialog.classList.add('blind-review-dialog');
   document.getElementById('dialogTitle')?.replaceChildren(icon('edit'), 'Blind review');
 
-  const closeDialog = () => {
-    if (saving) return;
-    dialog.close();
+  const closeDialog = ({ silent = false } = {}) => {
+    if (saving && !silent) return;
+    suppressCloseCallback = silent;
+    if (dialog.open) dialog.close();
   };
 
   function render() {
@@ -290,6 +323,7 @@ export function recordReview(answers, criteria, save, run, { shuffle = true } = 
         if (saving || index === activeIndex) return;
         activeIndex = index;
         render();
+        onCandidateChange?.(activeIndex + 1, candidates[activeIndex].view);
       });
       candidateTabs.append(tab);
     }
@@ -373,7 +407,8 @@ export function recordReview(answers, criteria, save, run, { shuffle = true } = 
       if (candidate.view === nextView) return;
       candidate.view = nextView;
       render();
-    }, closeDialog);
+      onViewChange?.(candidate.view, activeIndex + 1);
+    }, () => closeDialog());
 
     const shell = element('div', 'blind-review-shell', rail, stage);
     form.replaceChildren(shell);
@@ -439,6 +474,7 @@ export function recordReview(answers, criteria, save, run, { shuffle = true } = 
         if (nextIndex >= 0) {
           activeIndex = nextIndex;
           render();
+          onCandidateChange?.(activeIndex + 1, candidates[activeIndex].view);
           if (announcement) announcement.textContent = `Saved ${candidate.label}. Now reviewing ${candidates[nextIndex].label}.`;
         } else {
           dialog.close();
@@ -456,13 +492,55 @@ export function recordReview(answers, criteria, save, run, { shuffle = true } = 
   render();
   dialog.showModal();
   dialog.scrollTop = 0;
+
+  return {
+    runId: run?.id ?? null,
+    count: candidates.length,
+    getState: () => ({ slot: activeIndex + 1, view: candidates[activeIndex].view }),
+    setState: ({ slot, view } = {}) => {
+      if (saving) return;
+      let changed = false;
+      if (Number.isInteger(slot) && slot >= 1) {
+        const nextIndex = Math.max(0, Math.min(candidates.length - 1, slot - 1));
+        if (nextIndex !== activeIndex) {
+          activeIndex = nextIndex;
+          changed = true;
+        }
+      }
+      if (view && ['preview', 'poster', 'source'].includes(view) && candidates[activeIndex].view !== view) {
+        candidates[activeIndex].view = view;
+        changed = true;
+      }
+      if (changed) render();
+    },
+    close: closeDialog,
+    isOpen: () => Boolean(dialog.open && dialog.classList.contains('blind-review-dialog')),
+  };
 }
 
-export async function browseHistory(live, load, select) {
+export async function browseHistory(live, load, select, { onClose } = {}) {
   const { dialog, form } = getDialogNodes();
   const list = element('div', 'options', element('p', 'subtle', 'Loading runs…'));
   const description = live ? 'Previous runs and reviews' : 'Simulated runs saved in this browser';
+  let suppressCloseCallback = false;
+  let selectedRun = false;
+  const handleClose = () => {
+    dialog.removeEventListener('close', handleClose);
+    const silent = suppressCloseCallback;
+    const selected = selectedRun;
+    suppressCloseCallback = false;
+    selectedRun = false;
+    if (!silent) onClose?.({ selected });
+  };
+  dialog.addEventListener('close', handleClose);
   open('history', 'Run history', [element('p', 'subtle', description), list]);
+  const controller = {
+    close: ({ silent = false } = {}) => {
+      suppressCloseCallback = silent;
+      if (dialog.open) dialog.close();
+    },
+    isOpen: () => Boolean(dialog.open && list.isConnected),
+  };
   try {
     const runs = await load();
     list.replaceChildren();
@@ -481,6 +559,7 @@ export async function browseHistory(live, load, select) {
         try {
           const show = await select(run);
           if (dialog.open && list.isConnected) {
+            selectedRun = true;
             show();
             dialog.close();
           }
@@ -495,4 +574,5 @@ export async function browseHistory(live, load, select) {
   } catch (error) {
     list.replaceChildren(element('p', 'empty', `Could not load history. ${error.message}`));
   }
+  return controller;
 }

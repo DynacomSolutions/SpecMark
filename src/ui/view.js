@@ -796,7 +796,7 @@ function summaryLink(label, panel) {
   return link;
 }
 
-function benchmark(run, modelFor, review, saveReview, state) {
+function benchmark(run, modelFor, review, saveReview, state, callbacks = {}) {
   const rows = rankedLanes(run);
   if (!rows.some(lane => lane.modelId === state.selectedId)) {
     state.selectedId = rows.find(lane => lane.output?.trim())?.modelId ?? rows[0]?.modelId;
@@ -908,6 +908,7 @@ function benchmark(run, modelFor, review, saveReview, state) {
       state.selectedId = lane.modelId;
       showSelection();
       liveStatus.textContent = `Showing final product for ${model.label ?? model.id}.`;
+      callbacks.onBenchmarkModelSelect?.(lane.modelId);
     });
     tbody.append(row);
   }
@@ -940,13 +941,15 @@ function modelDraft(state, id) {
   return state.drafts.get(id);
 }
 
-function preserveChatScroll(summary, lanes, state) {
+function preserveChatScroll(summary, lanes, state, onSummaryToggle) {
   const toggle = summary.querySelector('summary');
   let positions;
   toggle.addEventListener('click', () => {
     positions = [...lanes.querySelectorAll('.transcript')].map(transcript => transcript.scrollTop);
   });
   summary.addEventListener('toggle', () => {
+    state.open = summary.open;
+    onSummaryToggle?.(summary.open);
     if (!positions) return;
     const transcripts = [...lanes.querySelectorAll('.transcript')];
     if (summary.open) {
@@ -964,7 +967,8 @@ function preserveChatScroll(summary, lanes, state) {
   });
 }
 
-function showBenchmark(panel, run, modelFor, review, saveReview, lanes) {
+function showBenchmark(panel, run, modelFor, review, saveReview, lanes, options = {}) {
+  const { selectedModelId, summaryOpen, onBenchmarkModelSelect, onBenchmarkSummaryToggle } = options;
   const state = summaryStates.get(panel);
   const previous = panel.querySelector('.review-summary');
   panel.hidden = !run || isActive(run);
@@ -989,8 +993,10 @@ function showBenchmark(panel, run, modelFor, review, saveReview, lanes) {
       current.expanded.set(details.dataset.entry, details.open);
     }
   }
-  const summary = benchmark(run, modelFor, review, saveReview, current);
-  preserveChatScroll(summary, lanes, current);
+  if (selectedModelId) current.selectedId = selectedModelId;
+  if (typeof summaryOpen === 'boolean') current.open = summaryOpen;
+  const summary = benchmark(run, modelFor, review, saveReview, current, { onBenchmarkModelSelect });
+  preserveChatScroll(summary, lanes, current, onBenchmarkSummaryToggle);
   for (const details of summary.querySelectorAll('.benchmark-comparison > details[data-entry]')) {
     if (current.expanded.has(details.dataset.entry)) details.open = current.expanded.get(details.dataset.entry);
   }
@@ -1005,13 +1011,17 @@ function showBenchmark(panel, run, modelFor, review, saveReview, lanes) {
   }
 }
 
-export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review, saveReview, announce, editor, answer, busy }) {
+export function showRun({
+  run, selected, modelFor, lanes, benchmarkPanel, review, saveReview, announce, editor, answer, busy,
+  selectedModelId, summaryOpen, onBenchmarkModelSelect, onBenchmarkSummaryToggle,
+}) {
   const snapshot = run || { lanes: selected.map(modelId => ({ modelId, status: 'ready' })) };
   const sameRun = run && lanes.dataset.run === run.id;
   const scrollTracker = scrollTrackerFor(lanes);
   scrollTracker.syncRun(run?.id ?? null);
+  const benchmarkOptions = { selectedModelId, summaryOpen, onBenchmarkModelSelect, onBenchmarkSummaryToggle };
   if (sameRun && !isActive(run) && lanes.closest('main')?.hidden) {
-    showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes);
+    showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes, benchmarkOptions);
     return;
   }
   const questionFocus = sameRun ? editor.capture(lanes) : null;
@@ -1079,7 +1089,7 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   lanes.dataset.run = run?.id ?? '';
   const left = lanes.scrollLeft;
   lanes.replaceChildren(fragment);
-  showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes);
+  showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes, benchmarkOptions);
   lanes.scrollLeft = sameRun ? left : 0;
   const follow = Boolean(run && (isActive(run) || sameRun));
   for (const [laneId, transcript, previousScrollTop, streaming, previousCodeScrollTops] of scrollTargets) {
