@@ -578,7 +578,12 @@ function benchmark(run, modelFor, review, saveReview, state) {
     table.setAttribute('aria-describedby', note.id);
   }
   const head = element('tr', '');
-  for (const label of ['Model', 'Auto', 'Your score', 'Active / wall', 'Tokens', 'Cost']) {
+  const measures = [
+    ['Active / wall', activeTime],
+    ['Tokens', ({ metrics }) => formatNumber(sumIfKnown([metrics?.inputTokens, metrics?.outputTokens]))],
+    ['Cost', ({ metrics }) => compactCost(metrics)],
+  ];
+  for (const label of ['Model', 'Auto', 'Your score', ...measures.map(([label]) => label)]) {
     const column = element('th', '', label);
     column.scope = 'col';
     head.append(column);
@@ -626,7 +631,6 @@ function benchmark(run, modelFor, review, saveReview, state) {
 
   for (const lane of rows) {
     const model = modelFor(lane.modelId);
-    const metrics = lane.metrics ?? {};
     const pick = reviewControl(element('button', 'benchmark-model', modelName(model)), `model:${lane.modelId}`);
     pick.dataset.modelId = lane.modelId;
     pick.type = 'button';
@@ -634,10 +638,12 @@ function benchmark(run, modelFor, review, saveReview, state) {
     modelCell.scope = 'row';
     const auto = element('td', 'score auto-score', scoreColumn(lane.evaluation?.score));
     const reviewer = element('td', 'score reviewer-score', scoreColumn(lane.reviewedScore));
-    const row = element('tr', '', modelCell, auto, reviewer,
-      element('td', '', activeTime(lane)),
-      element('td', '', formatNumber(sumIfKnown([metrics.inputTokens, metrics.outputTokens]))),
-      element('td', '', compactCost(metrics)));
+    const row = element('tr', '', modelCell, auto, reviewer);
+    for (const [label, value] of measures) {
+      const caption = element('span', 'measure-label', label);
+      caption.setAttribute('aria-hidden', 'true');
+      row.append(element('td', 'measure', caption, value(lane)));
+    }
     row.addEventListener('click', () => {
       if (state.selectedId === lane.modelId) return;
       const { expanded } = modelDraft(state, state.selectedId);
