@@ -66,14 +66,31 @@ export function createScenarioPicker(elements, callbacks) {
   let currentId = '';
   let selectedParts;
   let returnFocus;
+  let suppressCloseCallback = false;
+  let closedBySelection = false;
 
-  const openLibrary = trigger => {
-    returnFocus = trigger;
-    category = 'All';
-    elements.search.value = '';
+  const openLibrary = (trigger, { initialCategory = 'All', initialQuery = '', silent = false } = {}) => {
+    returnFocus = trigger ?? returnFocus;
+    category = initialCategory || 'All';
+    elements.search.value = initialQuery ?? '';
     renderLibrary();
-    elements.dialog.showModal();
-    elements.search.focus();
+    if (!elements.dialog.open) {
+      elements.dialog.showModal();
+      elements.search.focus();
+    }
+    if (!silent) callbacks.onLibraryOpen?.({ category, query: elements.search.value });
+  };
+
+  const closeLibrary = ({ silent = false } = {}) => {
+    if (!elements.dialog.open) return;
+    suppressCloseCallback = silent;
+    elements.dialog.close();
+  };
+
+  const setLibraryFilters = ({ category: nextCategory, query } = {}) => {
+    if (nextCategory !== undefined) category = nextCategory || 'All';
+    if (query !== undefined && elements.search.value !== query) elements.search.value = query;
+    renderLibrary();
   };
 
   const renderParts = () => {
@@ -142,15 +159,24 @@ export function createScenarioPicker(elements, callbacks) {
   if (elements.browse !== elements.feature) elements.browse.addEventListener('click', event => openLibrary(event.currentTarget));
   elements.close.addEventListener('click', () => elements.dialog.close());
   elements.dialog.addEventListener('close', () => {
+    const silent = suppressCloseCallback;
+    const selectedScenario = closedBySelection;
+    suppressCloseCallback = false;
+    closedBySelection = false;
     const trigger = returnFocus?.isConnected ? returnFocus : elements.feature.querySelector('button');
     trigger?.focus();
+    if (!silent) callbacks.onLibraryClose?.({ selectedScenario });
   });
-  elements.search.addEventListener('input', renderLibrary);
+  elements.search.addEventListener('input', () => {
+    renderLibrary();
+    callbacks.onLibraryFilterChange?.({ category, query: elements.search.value });
+  });
   elements.categories.addEventListener('click', event => {
     const button = event.target.closest('[data-category]');
     if (!button) return;
     category = button.dataset.category; renderLibrary();
     elements.categories.querySelector(`[data-category="${CSS.escape(category)}"]`)?.focus();
+    callbacks.onLibraryFilterChange?.({ category, query: elements.search.value });
   });
   elements.choices.addEventListener('click', event => {
     const button = event.target.closest('[data-scenario-id]');
@@ -159,6 +185,7 @@ export function createScenarioPicker(elements, callbacks) {
     const parts = partList(id, callbacks.scenarios, callbacks.getParts).map(part => part.id);
     selectedParts = parts;
     currentId = id;
+    closedBySelection = true;
     elements.dialog.close();
     callbacks.onScenarioChange(id, parts);
   });
@@ -177,7 +204,14 @@ export function createScenarioPicker(elements, callbacks) {
     callbacks.onPartsChange(currentId, selectedParts);
   });
 
-  return { render, renderLibrary };
+  return {
+    render,
+    renderLibrary,
+    openLibrary: options => openLibrary(elements.browse, options),
+    closeLibrary,
+    setLibraryFilters,
+    isLibraryOpen: () => Boolean(elements.dialog.open),
+  };
 }
 
 export { catalogue, imageUrl, imageClass };

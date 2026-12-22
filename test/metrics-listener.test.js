@@ -107,7 +107,7 @@ test('the separate metrics socket accepts only GET and HEAD /metrics', async t =
 
   const index = await http(port, '/');
   assert.equal(index.status, 200);
-  for (const path of [runPath, '/runs/example?source=wizard']) {
+  for (const path of ['/runs', '/scenarios', runPath, `${runPath}/blind-review`, `${runPath}/blind-review/1`, '/runs/example?source=wizard']) {
     const page = await http(port, path);
     assert.equal(page.status, 200);
     assert.equal(page.body, index.body);
@@ -117,7 +117,7 @@ test('the separate metrics socket accepts only GET and HEAD /metrics', async t =
     assert.equal(headPage.body, '');
     assert.equal((await http(port, path, { method: 'POST' })).status, 404);
   }
-  for (const path of ['/runs', '/runs/EXAMPLE', '/runs/not-an-id', runPath + '/extra', '/anything']) {
+  for (const path of ['/runs/EXAMPLE', '/runs/not-an-id', runPath + '/extra', runPath + '/blind-review/model-id', '/anything']) {
     assert.equal((await http(port, path)).status, 404, path);
   }
 });

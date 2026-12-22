@@ -211,6 +211,7 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
   let visible = [];
   let commonLevels = [];
   let activeProvider = 'all';
+  let requestedProvider = 'all';
   let providerTabs = [];
   const message = element('p');
   message.setAttribute('role', 'status');
@@ -246,9 +247,20 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
     list.replaceChildren(...sections.map(section => section.element));
   }
 
+  function syncProviderTabStates() {
+    for (const tab of providerTabs) {
+      const isActive = tab.button.dataset.provider === activeProvider;
+      tab.button.classList.toggle('is-active', isActive);
+      tab.button.setAttribute('aria-selected', String(isActive));
+      tab.button.setAttribute('aria-pressed', String(isActive));
+    }
+  }
+
   function renderProviderFilters() {
     if (!providers) return;
-    if (activeProvider !== 'all' && !sections.some(section => section.group.key === activeProvider)) {
+    if (requestedProvider !== 'all' && sections.some(section => section.group.key === requestedProvider)) {
+      activeProvider = requestedProvider;
+    } else if (activeProvider !== 'all' && !sections.some(section => section.group.key === activeProvider)) {
       activeProvider = 'all';
     }
     providers.hidden = sections.length < 2;
@@ -275,14 +287,12 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
       button.setAttribute('aria-pressed', String(active));
       button.classList.toggle('is-active', active);
       button.onclick = () => {
+        if (activeProvider === group.key) return;
         activeProvider = group.key;
-        for (const tab of providerTabs) {
-          const isActive = tab.button.dataset.provider === activeProvider;
-          tab.button.classList.toggle('is-active', isActive);
-          tab.button.setAttribute('aria-selected', String(isActive));
-          tab.button.setAttribute('aria-pressed', String(isActive));
-        }
+        requestedProvider = group.key;
+        syncProviderTabStates();
         filterCards();
+        callbacks.onProviderChange?.(activeProvider);
       };
       return { key: group.key, button, selectedEl };
     });
@@ -334,7 +344,10 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
     clear.disabled = locked || !visible.length || visible.every(item => !item.checkbox.checked);
   }
 
-  filter.oninput = filterCards;
+  filter.oninput = () => {
+    filterCards();
+    callbacks.onFilterChange?.(filter.value);
+  };
   filter.onkeydown = event => {
     if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) event.preventDefault();
   };
@@ -344,7 +357,7 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
     callbacks.select(selected.filter(id => hidden.has(id)));
   };
 
-  return (models, selection, settings, disabled) => {
+  const update = (models, selection, settings, disabled) => {
     if (catalogue !== models) {
       catalogue = models;
       const labels = new Map(models.map(model => [model.id, model.label ?? model.id]));
@@ -416,4 +429,23 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
     updateSelectionBadges();
     filterCards();
   };
+
+  update.setFilterState = ({ provider, query } = {}) => {
+    if (provider !== undefined) {
+      requestedProvider = provider || 'all';
+      activeProvider = !sections.length || requestedProvider === 'all'
+        || sections.some(section => section.group.key === requestedProvider)
+        ? requestedProvider
+        : 'all';
+      syncProviderTabStates();
+    }
+    if (query !== undefined && filter.value !== query) {
+      filter.value = query;
+    }
+    if (catalogue) filterCards();
+  };
+
+  update.getFilterState = () => ({ provider: activeProvider, query: filter.value });
+
+  return update;
 }
