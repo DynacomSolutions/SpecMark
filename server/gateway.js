@@ -24,7 +24,7 @@ const RAW_OAUTH_HTTP_PROTOCOLS = new Set([
   'gemini-generate-content',
   'responses',
 ]);
-const OAUTH_PROVIDERS = new Set(['claude', 'gemini', 'codex', 'grok']);
+const OAUTH_PROVIDERS = new Set(['claude', 'gemini', 'codex', 'grok', 'grokbuild']);
 const OAUTH_CLI_PROTOCOL_BY_PROVIDER = new Map([
   ['claude', 'claude-cli'],
   ['gemini', 'agy-cli'],
@@ -40,8 +40,9 @@ const OAUTH_PROVIDER_ALIASES = new Map([
   ['codex', 'codex'],
   ['grok', 'grok'],
   ['xai', 'grok'],
+  ['grokbuild', 'grokbuild'],
 ]);
-const OAUTH_ROUTE_PATTERN = /^\/gateway\/(?:specmark-)?(claude|gemini|codex|grok)(?:\/|$)/i;
+const OAUTH_ROUTE_PATTERN = /^\/gateway\/(?:specmark-)?(claude|anthropic|gemini|google|codex|openai|grok|xai|grokbuild)(?:\/|$)/i;
 const CLI_DEFAULT_MODELS = new Map([
   ['claude', [
     { upstreamModel: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], modes: ['fast'], modeMap: { fast: { speed: 'fast' } } },
@@ -77,7 +78,7 @@ const providerSpecs = new Map([
   ['claude', { label: 'Anthropic', protocol: 'claude-cli', directHttpProtocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, headers: { 'anthropic-version': '2023-06-01' } }],
   ['gemini', { label: 'Google', protocol: 'agy-cli', directHttpProtocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
   ['grok', { label: 'xAI', protocol: 'chat-completions', directHttpProtocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
-  ['grokbuild', { label: 'Grok', protocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
+  ['grokbuild', { label: 'Grok', protocol: 'chat-completions', directHttpProtocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
   ['zai', { label: 'Z.ai', protocol: 'chat-completions', route: '/gateway/specmark-zai/v1', modelsPath: '/gateway/specmark-zai/v1/models', fallbackModelsPaths: ['/gateway/specmark-zai/models'] }],
   ['opencode', { label: 'OpenCode', protocol: 'chat-completions', route: '/gateway/specmark-opencode/v1', modelsPath: '/gateway/specmark-opencode/v1/models', fallbackModelsPaths: ['/gateway/specmark-opencode/models'] }],
   ['subq', { label: 'SubQ', protocol: 'chat-completions', route: '/gateway/specmark-subq/v1', modelsPath: '/gateway/specmark-subq/v1/models', fallbackModelsPaths: ['/gateway/specmark-subq/models'] }],
@@ -118,19 +119,34 @@ function isDirectApiKeyProvider(slug, env = {}) {
   return allowedList.includes('*') || allowedList.includes(slug.toLowerCase());
 }
 
+function resolveOAuthProviderSlug(value) {
+  if (typeof value !== 'string') return null;
+  const norm = value.trim().toLowerCase().replace(/_/g, '-');
+  if (!norm) return null;
+  if (OAUTH_PROVIDER_ALIASES.has(norm)) return OAUTH_PROVIDER_ALIASES.get(norm);
+  if (OAUTH_PROVIDERS.has(norm)) return norm;
+  return null;
+}
+
 function detectOAuthProvider(entry, protocol) {
   const credSlug = typeof entry?.credential === 'string'
     ? entry.credential.toLowerCase().replace(/_/g, '-')
     : '';
-  if (OAUTH_PROVIDERS.has(credSlug)) return credSlug;
+  const credOAuth = resolveOAuthProviderSlug(credSlug);
+  if (credOAuth) return credOAuth;
   const routeMatch = typeof entry?.route === 'string' ? OAUTH_ROUTE_PATTERN.exec(entry.route) : null;
-  if (routeMatch) return routeMatch[1].toLowerCase();
+  if (routeMatch) {
+    const routeOAuth = resolveOAuthProviderSlug(routeMatch[1]);
+    if (routeOAuth) return routeOAuth;
+  }
   const providerNorm = typeof entry?.provider === 'string' ? entry.provider.trim().toLowerCase() : '';
-  if (OAUTH_PROVIDER_ALIASES.has(providerNorm)) return OAUTH_PROVIDER_ALIASES.get(providerNorm);
+  const providerOAuth = resolveOAuthProviderSlug(providerNorm);
+  if (providerOAuth) return providerOAuth;
   if (entry?.authMode === 'oauth') {
     if (protocol === 'anthropic-messages') return 'claude';
     if (protocol === 'gemini-generate-content') return 'gemini';
     if (protocol === 'responses') return 'codex';
+    return credSlug || providerNorm || 'oauth';
   }
   return null;
 }
@@ -295,12 +311,16 @@ function discoverableProviders(env, { hasHttpGateway = true } = {}) {
     const alias = match[1];
     const slug = alias.toLowerCase().replace(/_/g, '-');
     const known = providerSpecs.get(slug);
-    const directApiKey = Boolean(known?.directHttpProtocol && isDirectApiKeyProvider(slug, env));
+    const oauthSlug = resolveOAuthProviderSlug(slug);
+    const directApiKey = Boolean(
+      known?.directHttpProtocol
+      && (isDirectApiKeyProvider(slug, env) || (oauthSlug && isDirectApiKeyProvider(oauthSlug, env)))
+    );
     const protocol = directApiKey ? known.directHttpProtocol : (known?.protocol ?? 'chat-completions');
     const adapter = protocols.get(protocol);
     const transport = adapter?.transport === 'cli' ? 'cli' : 'http';
     if (transport === 'http' && !hasHttpGateway) continue;
-    if (transport === 'http' && OAUTH_PROVIDERS.has(slug) && !directApiKey) continue;
+    if (transport === 'http' && oauthSlug && !directApiKey) continue;
     providersBySlug.set(slug, {
       alias,
       slug,

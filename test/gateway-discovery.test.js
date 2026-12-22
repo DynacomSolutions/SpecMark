@@ -278,7 +278,7 @@ test('discovers OpenCode, Grok, Z.ai, and GrokBuild models across /v1/models fal
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'grok',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'grok,grokbuild',
     SPECMARK_GATEWAY_KEY_OPENCODE: 'opencode-key',
     SPECMARK_GATEWAY_KEY_GROK: 'grok-key',
     SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
@@ -779,27 +779,9 @@ test('blocks raw HTTP inference and /models discovery on OAuth-backed grok lane'
   assert.equal(fetchCalls, 0);
 });
 
-test('allows direct API-key grok via directApiKey flag or SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS', async () => {
+test('allows direct API-key grok via directApiKey flag, authMode api-key, and SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS while authMode oauth overrides opt-in', async () => {
   let fetchCalls = 0;
-  const envFlag = {
-    SPECMARK_GATEWAY_URL: 'https://ais.example',
-    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_GATEWAY_KEY_GROK: 'grok-direct-key',
-    SPECMARK_MODELS: JSON.stringify([
-      {
-        id: 'grok-direct-model',
-        upstreamModel: 'grok-4-reasoning',
-        label: 'Grok 4 Direct',
-        provider: 'xAI',
-        protocol: 'chat-completions',
-        route: '/gateway/specmark-grok/xai/v1',
-        credential: 'GROK',
-        directApiKey: true,
-      },
-    ]),
-  };
-
-  const gatewayFlag = createGateway(envFlag, async (url, init) => {
+  const okFetch = async (url, init) => {
     fetchCalls += 1;
     assert.equal(init.method, 'POST');
     assert.equal(new URL(url).pathname, '/gateway/specmark-grok/xai/v1/chat/completions');
@@ -808,9 +790,128 @@ test('allows direct API-key grok via directApiKey flag or SPECMARK_ALLOW_DIRECT_
       choices: [{ message: { role: 'assistant', content: 'Grok direct ok' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 4, completion_tokens: 2 },
     });
-  });
+  };
 
-  const result = await gatewayFlag.run({ modelId: 'grok-direct-model', prompt: 'Hello Grok', settings: { stream: false } });
-  assert.equal(result.output, 'Grok direct ok');
+  const baseModel = {
+    id: 'grok-direct-model',
+    upstreamModel: 'grok-4-reasoning',
+    label: 'Grok 4 Direct',
+    provider: 'xAI',
+    protocol: 'chat-completions',
+    route: '/gateway/specmark-grok/xai/v1',
+    credential: 'GROK',
+  };
+
+  const gatewayFlag = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-direct-key',
+    SPECMARK_MODELS: JSON.stringify([{ ...baseModel, directApiKey: true }]),
+  }, okFetch);
+  const resFlag = await gatewayFlag.run({ modelId: 'grok-direct-model', prompt: 'Hello Grok', settings: { stream: false } });
+  assert.equal(resFlag.output, 'Grok direct ok');
   assert.equal(fetchCalls, 1);
+
+  const gatewayAuthMode = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-direct-key',
+    SPECMARK_MODELS: JSON.stringify([{ ...baseModel, authMode: 'api-key' }]),
+  }, okFetch);
+  const resAuthMode = await gatewayAuthMode.run({ modelId: 'grok-direct-model', prompt: 'Hello Grok', settings: { stream: false } });
+  assert.equal(resAuthMode.output, 'Grok direct ok');
+  assert.equal(fetchCalls, 2);
+
+  const gatewayEnv = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-direct-key',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'grok',
+    SPECMARK_MODELS: JSON.stringify([baseModel]),
+  }, okFetch);
+  const resEnv = await gatewayEnv.run({ modelId: 'grok-direct-model', prompt: 'Hello Grok', settings: { stream: false } });
+  assert.equal(resEnv.output, 'Grok direct ok');
+  assert.equal(fetchCalls, 3);
+
+  const gatewayOAuthOverride = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-direct-key',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'grok',
+    SPECMARK_MODELS: JSON.stringify([{ ...baseModel, directApiKey: true, authMode: 'oauth' }]),
+  }, okFetch);
+  await assert.rejects(
+    () => gatewayOAuthOverride.run({ modelId: 'grok-direct-model', prompt: 'Hello Grok', settings: { stream: false } }),
+    error => error.code === 'INVALID_SETTINGS' && /OAuth-backed "grok" lane/.test(error.message),
+  );
+  assert.equal(fetchCalls, 3);
+});
+
+test('blocks OAuth-backed grokbuild, alias credentials (XAI), and explicit authMode oauth on chat-completions', async () => {
+  let fetchCalls = 0;
+  const failFetch = async () => {
+    fetchCalls += 1;
+    throw new Error('fetch must not be called for OAuth-backed lanes');
+  };
+
+  const gateway = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GROKBUILD: 'grokbuild-key',
+    SPECMARK_GATEWAY_KEY_XAI: 'xai-alias-key',
+    SPECMARK_MODELS: JSON.stringify([
+      {
+        id: 'grokbuild-oauth',
+        upstreamModel: 'cursor-grok-build',
+        label: 'GrokBuild OAuth',
+        provider: 'Grok',
+        protocol: 'chat-completions',
+        route: '/gateway/specmark-grokbuild/v1',
+        credential: 'GROKBUILD',
+      },
+      {
+        id: 'xai-alias-oauth',
+        upstreamModel: 'grok-4',
+        label: 'xAI Alias',
+        provider: 'CustomLabel',
+        protocol: 'chat-completions',
+        route: '/gateway/custom/v1',
+        credential: 'XAI',
+      },
+    ]),
+  }, failFetch);
+
+  await gateway.refreshModels({ force: true });
+  assert.equal(fetchCalls, 0);
+
+  for (const modelId of ['grokbuild-oauth', 'xai-alias-oauth']) {
+    await assert.rejects(
+      () => gateway.run({ modelId, prompt: 'Hi', settings: { stream: false } }),
+      error => error.code === 'INVALID_SETTINGS' && /Raw HTTP protocol "chat-completions" is not allowed/.test(error.message),
+    );
+  }
+
+  const customGateway = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_CUSTOM: 'custom-key',
+    SPECMARK_MODELS: JSON.stringify([
+      {
+        id: 'custom-authmode-oauth',
+        upstreamModel: 'custom-model',
+        label: 'Custom OAuth',
+        provider: 'CustomProvider',
+        protocol: 'chat-completions',
+        route: '/gateway/custom/v1',
+        credential: 'CUSTOM',
+        authMode: 'oauth',
+      },
+    ]),
+  }, failFetch);
+
+  await assert.rejects(
+    () => customGateway.run({ modelId: 'custom-authmode-oauth', prompt: 'Hi', settings: { stream: false } }),
+    error => error.code === 'INVALID_SETTINGS' && /Raw HTTP protocol "chat-completions" is not allowed/.test(error.message),
+  );
+  assert.equal(fetchCalls, 0);
 });
