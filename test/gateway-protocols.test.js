@@ -642,6 +642,7 @@ test('dynamically discovered claude-fable-5-2 resolves to max_tokens 128000 by d
   const gateway = createGateway({
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_CLAUDE: '1',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
   }, async (url, init) => {
     const pathname = new URL(url).pathname;

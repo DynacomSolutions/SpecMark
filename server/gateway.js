@@ -1,4 +1,7 @@
 import { chat } from './providers/chat.js';
+import { cliAgy } from './providers/cli-agy.js';
+import { cliClaude } from './providers/cli-claude.js';
+import { cliCodex } from './providers/cli-codex.js';
 import { gemini } from './providers/gemini.js';
 import { messages } from './providers/messages.js';
 import { responses } from './providers/responses.js';
@@ -11,6 +14,45 @@ const protocols = new Map([
   ['responses', responses],
   ['anthropic-messages', messages],
   ['gemini-generate-content', gemini],
+  ['claude-cli', cliClaude],
+  ['agy-cli', cliAgy],
+  ['codex-cli', cliCodex],
+]);
+const RAW_OAUTH_HTTP_PROTOCOLS = new Set([
+  'anthropic-messages',
+  'gemini-generate-content',
+  'responses',
+]);
+const OAUTH_CLI_PROTOCOL_BY_PROVIDER = new Map([
+  ['claude', 'claude-cli'],
+  ['gemini', 'agy-cli'],
+  ['codex', 'codex-cli'],
+]);
+const OAUTH_PROVIDER_ALIASES = new Map([
+  ['anthropic', 'claude'],
+  ['claude', 'claude'],
+  ['google', 'gemini'],
+  ['google gemini', 'gemini'],
+  ['gemini', 'gemini'],
+  ['openai', 'codex'],
+  ['codex', 'codex'],
+]);
+const OAUTH_ROUTE_PATTERN = /^\/gateway\/(?:specmark-)?(claude|gemini|codex)(?:\/|$)/i;
+const CLI_DEFAULT_MODELS = new Map([
+  ['claude', [
+    { upstreamModel: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], modes: ['fast'], modeMap: { fast: { speed: 'fast' } } },
+    { upstreamModel: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high', 'max'] },
+    { upstreamModel: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', efforts: ['low', 'medium', 'high'] },
+  ]],
+  ['gemini', [
+    { upstreamModel: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['minimal', 'low', 'medium', 'high'] },
+    { upstreamModel: 'gemini-4-carbon', label: 'Gemini 4 Carbon', efforts: ['minimal', 'low', 'medium', 'high'] },
+    { upstreamModel: 'gemini-4-helium', label: 'Gemini 4 Helium', efforts: ['minimal', 'low', 'medium', 'high'] },
+  ]],
+  ['codex', [
+    { upstreamModel: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { upstreamModel: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  ]],
 ]);
 const safePath = /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/?(?![\s\S])/;
 const modelName = /^[A-Za-z0-9_-][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._:-]*)*$/;
@@ -26,11 +68,10 @@ const providerKeyPattern = /^SPECMARK_GATEWAY_KEY_([A-Z][A-Z0-9_]*)$/;
 const nonChatModelPattern = /^(?:text-embedding|embedding|whisper|tts|dall-e|omni-moderation|text-moderation)/i;
 const defaultDiscoveryTtlMs = 5 * 60 * 1000;
 const defaultDiscoveryTimeoutMs = 10_000;
-const defaultClaudeInstructions = "You are Claude Code, Anthropic's official CLI for Claude.";
 const providerSpecs = new Map([
-  ['codex', { label: 'OpenAI', protocol: 'responses', route: '/gateway/specmark-codex/v1', modelsPath: '/gateway/specmark-codex/models', fallbackModelsPaths: ['/gateway/specmark-codex/v1/models'] }],
-  ['claude', { label: 'Anthropic', protocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, defaultInstructions: defaultClaudeInstructions, headers: { 'anthropic-version': '2023-06-01' } }],
-  ['gemini', { label: 'Google', protocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
+  ['codex', { label: 'OpenAI', protocol: 'codex-cli', directHttpProtocol: 'responses', route: '/gateway/specmark-codex/v1', modelsPath: '/gateway/specmark-codex/models', fallbackModelsPaths: ['/gateway/specmark-codex/v1/models'] }],
+  ['claude', { label: 'Anthropic', protocol: 'claude-cli', directHttpProtocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, headers: { 'anthropic-version': '2023-06-01' } }],
+  ['gemini', { label: 'Google', protocol: 'agy-cli', directHttpProtocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
   ['grok', { label: 'xAI', protocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
   ['grokbuild', { label: 'Grok', protocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
   ['kimi', { label: 'Kimi', protocol: 'chat-completions', route: '/gateway/specmark-kimi/v1', modelsPath: '/gateway/specmark-kimi/v1/models', fallbackModelsPaths: ['/gateway/specmark-kimi/models'] }],
@@ -64,15 +105,59 @@ class GatewayError extends Error {
   }
 }
 
+function isDirectApiKeyProvider(slug, env = {}) {
+  if (!slug) return false;
+  const directFlag = env[`SPECMARK_DIRECT_API_KEY_${slug.toUpperCase().replace(/-/g, '_')}`];
+  if (directFlag === '1' || directFlag === 'true') return true;
+  const allowedList = typeof env.SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS === 'string'
+    ? env.SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS.split(',').map(item => item.trim().toLowerCase()).filter(Boolean)
+    : [];
+  return allowedList.includes('*') || allowedList.includes(slug.toLowerCase());
+}
+
+function detectOAuthProvider(entry, protocol) {
+  const credSlug = typeof entry?.credential === 'string'
+    ? entry.credential.toLowerCase().replace(/_/g, '-')
+    : '';
+  if (OAUTH_CLI_PROTOCOL_BY_PROVIDER.has(credSlug)) return credSlug;
+  const routeMatch = typeof entry?.route === 'string' ? OAUTH_ROUTE_PATTERN.exec(entry.route) : null;
+  if (routeMatch) return routeMatch[1].toLowerCase();
+  const providerNorm = typeof entry?.provider === 'string' ? entry.provider.trim().toLowerCase() : '';
+  if (OAUTH_PROVIDER_ALIASES.has(providerNorm)) return OAUTH_PROVIDER_ALIASES.get(providerNorm);
+  if (entry?.authMode === 'oauth') {
+    if (protocol === 'anthropic-messages') return 'claude';
+    if (protocol === 'gemini-generate-content') return 'gemini';
+    if (protocol === 'responses') return 'codex';
+  }
+  return null;
+}
+
+function assertProtocolAllowed(entry, env = {}) {
+  const protocol = entry?.protocol ?? 'chat-completions';
+  if (!RAW_OAUTH_HTTP_PROTOCOLS.has(protocol)) return;
+  const oauthProvider = detectOAuthProvider(entry, protocol);
+  if (!oauthProvider) return;
+  if (entry?.authMode !== 'oauth'
+    && (entry?.directApiKey === true || entry?.authMode === 'api-key' || isDirectApiKeyProvider(oauthProvider, env))) {
+    return;
+  }
+  const recommended = OAUTH_CLI_PROTOCOL_BY_PROVIDER.get(oauthProvider);
+  throw new GatewayError(
+    'INVALID_SETTINGS',
+    `Raw HTTP protocol "${protocol}" is not allowed for OAuth-backed "${oauthProvider}" lane. Use "${recommended}" instead, or explicitly mark a direct API-key endpoint.`,
+  );
+}
+
 function validModeMapping(entry, mode, mapping, trust) {
   const adapter = protocols.get(entry.protocol ?? 'chat-completions');
   if (typeof mapping === 'string') {
-    return (adapter === gemini ? geminiModelName : modelName).test(mapping);
+    return (adapter === gemini || adapter?.providerSlug === 'gemini' ? geminiModelName : modelName).test(mapping);
   }
   if (mode !== 'fast' || !mapping || typeof mapping !== 'object' || Array.isArray(mapping)
-    || Object.keys(mapping).length !== 1 || !routeFor(entry, trust, adapter)) return false;
-  if (adapter === responses) return mapping.serviceTier === 'priority' || mapping.serviceTier === 'fast';
-  return adapter === messages && mapping.speed === 'fast';
+    || Object.keys(mapping).length !== 1) return false;
+  if (adapter?.transport !== 'cli' && !routeFor(entry, trust, adapter)) return false;
+  if (adapter === responses || adapter === cliCodex) return mapping.serviceTier === 'priority' || mapping.serviceTier === 'fast';
+  return (adapter === messages || adapter === cliClaude) && mapping.speed === 'fast';
 }
 
 function normalizeProvider(value) {
@@ -143,7 +228,14 @@ function routeFor(entry, trust, adapter) {
 
 function bindingFor(env, trust, entry) {
   const adapter = protocols.get(entry.protocol ?? 'chat-completions');
+  if (!adapter) return null;
   const model = entry.upstreamModel ?? entry.id;
+  if (adapter.transport === 'cli') {
+    if (typeof model !== 'string' || !(adapter.providerSlug === 'gemini' ? geminiModelName : modelName).test(model)) {
+      return null;
+    }
+    return { adapter, model, key: '', entry, base: '', appPrefixed: false, transport: 'cli' };
+  }
   const route = routeFor(entry, trust, adapter);
   if (!route || typeof model !== 'string' || !(adapter === gemini ? geminiModelName : modelName).test(model)) return null;
 
@@ -152,7 +244,7 @@ function bindingFor(env, trust, entry) {
   const variable = alias === undefined ? 'SPECMARK_GATEWAY_KEY' : `SPECMARK_GATEWAY_KEY_${alias}`;
   const key = Object.hasOwn(env, variable) && typeof env[variable] === 'string' ? env[variable].trim() : '';
   if (!/^[A-Za-z0-9._~+\/=-]+$/.test(key)) return null;
-  return { adapter, model, key, entry, ...route };
+  return { adapter, model, key, entry, transport: 'http', ...route };
 }
 
 function readConfiguration(env) {
@@ -168,8 +260,14 @@ function readConfiguration(env) {
   const direct = new Set(models.filter(model => !model.steps).map(model => model.id));
   if (models.some(model => model.steps?.some(id => !direct.has(id)))) return empty;
   const bindings = new Map();
-  if (trust && (project === undefined || validProject)) {
-    for (const entry of entries.filter(model => direct.has(model.id))) {
+  for (const entry of entries.filter(model => direct.has(model.id))) {
+    const adapter = protocols.get(entry.protocol ?? 'chat-completions');
+    if (adapter?.transport === 'cli') {
+      const binding = bindingFor(env, trust, entry);
+      if (binding) bindings.set(entry.id, binding);
+      continue;
+    }
+    if (trust && (project === undefined || validProject)) {
       const binding = bindingFor(env, trust, entry);
       if (binding && (validProject || !binding.appPrefixed)) {
         bindings.set(entry.id, binding);
@@ -183,8 +281,9 @@ function titleFromSlug(slug) {
   return slug.split('-').filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join(' ');
 }
 
-function discoverableProviders(env) {
-  const providers = [];
+function discoverableProviders(env, { hasHttpGateway = true } = {}) {
+  const providersBySlug = new Map();
+
   for (const [name, raw] of Object.entries(env)) {
     const match = providerKeyPattern.exec(name);
     if (!match || typeof raw !== 'string') continue;
@@ -193,21 +292,51 @@ function discoverableProviders(env) {
     const alias = match[1];
     const slug = alias.toLowerCase().replace(/_/g, '-');
     const known = providerSpecs.get(slug);
-    providers.push({
+    const directApiKey = Boolean(known?.directHttpProtocol && isDirectApiKeyProvider(slug, env));
+    const protocol = directApiKey ? known.directHttpProtocol : (known?.protocol ?? 'chat-completions');
+    const adapter = protocols.get(protocol);
+    const transport = adapter?.transport === 'cli' ? 'cli' : 'http';
+    if (transport === 'http' && !hasHttpGateway) continue;
+    providersBySlug.set(slug, {
       alias,
       slug,
       key,
       label: known?.label ?? titleFromSlug(slug),
-      protocol: known?.protocol ?? 'chat-completions',
+      protocol,
+      transport,
+      directApiKey,
       route: known?.route ?? `/gateway/specmark-${slug}/v1`,
       modelsPath: known?.modelsPath ?? `/gateway/specmark-${slug}/v1/models`,
       fallbackModelsPaths: known?.fallbackModelsPaths ?? [`/gateway/specmark-${slug}/models`],
       defaultMaxTokens: known?.defaultMaxTokens,
-      defaultInstructions: known?.defaultInstructions,
       headers: known?.headers ?? {},
     });
   }
-  return providers.sort((a, b) => a.slug.localeCompare(b.slug));
+
+  const cliProviders = typeof env.SPECMARK_CLI_PROVIDERS === 'string'
+    ? env.SPECMARK_CLI_PROVIDERS.split(',').map(item => item.trim().toLowerCase()).filter(Boolean)
+    : [];
+  for (const slug of cliProviders) {
+    if (providersBySlug.has(slug)) continue;
+    const known = providerSpecs.get(slug);
+    if (!known || protocols.get(known.protocol)?.transport !== 'cli') continue;
+    providersBySlug.set(slug, {
+      alias: slug.toUpperCase(),
+      slug,
+      key: '',
+      label: known.label,
+      protocol: known.protocol,
+      transport: 'cli',
+      directApiKey: false,
+      route: known.route,
+      modelsPath: known.modelsPath,
+      fallbackModelsPaths: known.fallbackModelsPaths ?? [],
+      defaultMaxTokens: known.defaultMaxTokens,
+      headers: {},
+    });
+  }
+
+  return [...providersBySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
 function extractEffortName(value) {
@@ -288,7 +417,7 @@ function inferEfforts(slug, modelId, rawItem) {
 
 function inferModes(provider, modelId) {
   const lower = modelId.toLowerCase();
-  if (provider.protocol === 'anthropic-messages'
+  if ((provider.protocol === 'anthropic-messages' || provider.protocol === 'claude-cli')
     && /(?:^|[/:_-])claude-opus(?:$|[-_.])|(?:^|[/:_-])opus(?:$|[-_.])/i.test(lower)) {
     return { modes: ['fast'], modeMap: { fast: { speed: 'fast' } } };
   }
@@ -438,8 +567,9 @@ function settingsFor(settings, { entry, adapter, model: bindingModel }, isRoute,
     maxTokens,
     explicitMaxTokens,
     effort,
-    json: adapter !== messages && (format === 'json_object' || format?.type === 'json_object'),
-    instructions: text(entry.instructions) ?? (adapter === messages ? defaultClaudeInstructions : undefined),
+    json: adapter !== messages && adapter.transport !== 'cli' && (format === 'json_object' || format?.type === 'json_object'),
+    instructions: text(entry.instructions),
+    explicitInstructions: Boolean(text(entry.instructions)),
     reasoningSummaries: entry.reasoningSummaries !== false,
   };
 }
@@ -851,11 +981,13 @@ function timeRemaining(budgets, stepDeadline, fallback = Infinity) {
   return { timeoutMs: Math.min(route, step), timeoutScope: scope };
 }
 
-async function callModel({ trust, project, runId, binding, model, prompt, settings, requestedMode, budgets, stepDeadline, isRoute,
+async function callModel({ env, trust, project, runId, binding, model, prompt, settings, requestedMode, budgets, stepDeadline, isRoute,
   questionMode, signal, redact, emit, fetchImpl }) {
   cancellation(signal);
   const { adapter, key, base, entry } = binding;
-  const stream = entry.streamOnly === true || settings.stream !== false;
+  assertProtocolAllowed(entry, env);
+  const isCli = adapter.transport === 'cli';
+  const stream = isCli || entry.streamOnly === true || settings.stream !== false;
   const requestSettings = settingsFor(settings, binding, isRoute, requestedMode);
   if (adapter.needsMaxTokens && (!Number.isSafeInteger(requestSettings.maxTokens) || requestSettings.maxTokens <= 0)) {
     throw new GatewayError('INVALID_SETTINGS', 'This model requires a positive output token limit');
@@ -896,40 +1028,51 @@ async function callModel({ trust, project, runId, binding, model, prompt, settin
       ...(questionMode && { questionMode }),
     },
   };
-  const endpoint = new URL(base + adapter.path(requestSettings.model ?? binding.model, stream), trust.origin);
   const startedAt = performance.now();
   let response;
   const collectorOptions = { model, adapter, provenance, redact, emit, startedAt, signal: requestSignal, questionMode };
   let result = collector({ ...collectorOptions, streaming: stream });
   try {
-    response = await withAbort(requestSignal, () => fetchImpl(endpoint, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        authorization: `Bearer ${key}`,
-        'content-type': 'application/json',
-        accept: stream ? 'text/event-stream, application/json' : 'application/json',
-        ...(project && { 'x-ais-project': project }),
-        ...(runId && { 'x-session-id': runId }),
-        ...adapter.headers,
-      },
-      body: JSON.stringify(adapter.payload(requestSettings.model ?? binding.model, wirePrompt, requestSettings, stream)),
-      signal: requestSignal,
-    }));
-    cancellation(requestSignal);
-    validateResponse(response, endpoint);
-    const contentType = response.headers?.get('content-type')?.toLowerCase();
-    if (!stream || contentType?.includes('application/json')) {
-      result = collector({ ...collectorOptions, streaming: false });
-      let frame;
-      try { frame = adapter.json(await withAbort(requestSignal, () => response.json())); } catch {
-        cancellation(requestSignal);
-        throw new GatewayError('INVALID_UPSTREAM_RESPONSE', 'Gateway returned invalid JSON');
-      }
-      cancellation(requestSignal);
-      await result.apply(frame);
+    if (isCli) {
+      await adapter.run({
+        model: requestSettings.model ?? binding.model,
+        prompt: wirePrompt,
+        settings: requestSettings,
+        env,
+        signal: requestSignal,
+        consume: result.apply,
+      });
     } else {
-      await withAbort(requestSignal, () => readSse(response, adapter, result.apply, requestSignal));
+      const endpoint = new URL(base + adapter.path(requestSettings.model ?? binding.model, stream), trust.origin);
+      response = await withAbort(requestSignal, () => fetchImpl(endpoint, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          authorization: `Bearer ${key}`,
+          'content-type': 'application/json',
+          accept: stream ? 'text/event-stream, application/json' : 'application/json',
+          ...(project && { 'x-ais-project': project }),
+          ...(runId && { 'x-session-id': runId }),
+          ...adapter.headers,
+        },
+        body: JSON.stringify(adapter.payload(requestSettings.model ?? binding.model, wirePrompt, requestSettings, stream)),
+        signal: requestSignal,
+      }));
+      cancellation(requestSignal);
+      validateResponse(response, endpoint);
+      const contentType = response.headers?.get('content-type')?.toLowerCase();
+      if (!stream || contentType?.includes('application/json')) {
+        result = collector({ ...collectorOptions, streaming: false });
+        let frame;
+        try { frame = adapter.json(await withAbort(requestSignal, () => response.json())); } catch {
+          cancellation(requestSignal);
+          throw new GatewayError('INVALID_UPSTREAM_RESPONSE', 'Gateway returned invalid JSON');
+        }
+        cancellation(requestSignal);
+        await result.apply(frame);
+      } else {
+        await withAbort(requestSignal, () => readSse(response, adapter, result.apply, requestSignal));
+      }
     }
     cancellation(requestSignal);
     const completed = await result.finish();
@@ -943,8 +1086,12 @@ async function callModel({ trust, project, runId, binding, model, prompt, settin
     } else if (error?.name === 'AbortError') {
       error = new GatewayError('CANCELLED', 'Gateway request cancelled');
     } else if (!(error instanceof GatewayError)) {
-      error = response ? new GatewayError('UPSTREAM_ERROR', 'Gateway response failed')
-        : new GatewayError('UPSTREAM_UNAVAILABLE', 'Gateway is unavailable');
+      if (error?.cliCode) {
+        error = new GatewayError(error.cliCode, error.message || 'CLI request failed', error.cliDetails ?? {});
+      } else {
+        error = response ? new GatewayError('UPSTREAM_ERROR', 'Gateway response failed')
+          : new GatewayError('UPSTREAM_UNAVAILABLE', 'Gateway is unavailable');
+      }
     }
     error.metrics = result.metrics();
     throw error;
@@ -1026,8 +1173,9 @@ function buildPublicState(models, bindings, redact, fetchImpl) {
       ...(modes?.length && { modes: modes.map(redact.text) }),
     };
   });
+  const needsFetch = [...bindings.values()].some(binding => binding.transport !== 'cli');
   const configured = bindings.size > 0 && models.every(model => model.steps || bindings.has(model.id))
-    && typeof fetchImpl === 'function';
+    && (!needsFetch || typeof fetchImpl === 'function');
   const byId = new Map(models.map((model, index) => [model.id, publicModels[index]]));
   return { models, bindings, publicModels, byId, configured };
 }
@@ -1036,7 +1184,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
   const initial = readConfiguration(env);
   const { trust, project, staticEntries, validProject } = initial;
   const redact = redactor(env);
-  const providers = trust && validProject ? discoverableProviders(env) : [];
+  const providers = discoverableProviders(env, { hasHttpGateway: Boolean(trust && validProject) });
   const discoveryTtlMs = positiveIntegerOr(env.SPECMARK_MODEL_DISCOVERY_TTL_MS, defaultDiscoveryTtlMs);
   const discoveryTimeoutMs = positiveIntegerOr(env.SPECMARK_MODEL_DISCOVERY_TIMEOUT_MS, defaultDiscoveryTimeoutMs);
   let state = buildPublicState(initial.models, initial.bindings, redact, fetchImpl);
@@ -1044,6 +1192,22 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
   let pendingRefresh = null;
 
   async function fetchProviderModels(provider) {
+    if (provider.transport === 'cli') {
+      // Never issue raw HTTP /models fetches against OAuth-backed CLI lanes.
+      const defaults = CLI_DEFAULT_MODELS.get(provider.slug) ?? [];
+      return {
+        provider,
+        discovered: defaults.map(item => ({
+          upstreamModel: item.upstreamModel,
+          label: item.label,
+          efforts: [...item.efforts],
+          ...(item.modes && item.modeMap ? { modes: [...item.modes], modeMap: structuredClone(item.modeMap) } : {}),
+        })),
+      };
+    }
+    if (!trust || typeof fetchImpl !== 'function') {
+      throw new GatewayError('NOT_CONFIGURED', 'HTTP gateway is not configured');
+    }
     const paths = [provider.modelsPath, ...(provider.fallbackModelsPaths ?? [])];
     let lastError;
     for (let index = 0; index < paths.length; index++) {
@@ -1077,7 +1241,8 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
   }
 
   async function refreshModels({ force = false } = {}) {
-    if (!providers.length || typeof fetchImpl !== 'function') {
+    const hasCliProviders = providers.some(provider => provider.transport === 'cli');
+    if (!providers.length || (!hasCliProviders && typeof fetchImpl !== 'function')) {
       return { models: structuredClone(state.publicModels), configured: state.configured, refreshedAt: lastRefreshedAt, cached: true };
     }
     const now = Date.now();
@@ -1113,9 +1278,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
         for (const outcome of results) {
           if (outcome.status !== 'fulfilled') continue;
           const { provider, discovered } = outcome.value;
-          const inheritedInstructions = baselineInstructionsByCredential.get(provider.alias)
-            ?? provider.defaultInstructions
-            ?? (provider.slug === 'claude' || provider.protocol === 'anthropic-messages' ? defaultClaudeInstructions : undefined);
+          const inheritedInstructions = baselineInstructionsByCredential.get(provider.alias);
           const inheritedMaxTokens = baselineMaxTokensByCredential.get(provider.alias) ?? provider.defaultMaxTokens;
           for (const item of discovered) {
             const key = `${provider.alias}:${item.upstreamModel}`;
@@ -1182,6 +1345,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
     get configured() { return state.configured; },
     get hasDynamicProviders() { return providers.length > 0; },
     refreshModels,
+    listModels: refreshModels,
     async ensureModels() {
       if (!providers.length) return { models: structuredClone(state.publicModels), configured: state.configured, refreshedAt: lastRefreshedAt, cached: true };
       return refreshModels({ force: false });
@@ -1249,7 +1413,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
             attempt += 1;
             const requestPrompt = questionMode ? clarificationPrompt(priorContext, questionMode, clarifications, allowQuestion) : stepPrompt;
             const publish = questionMode ? event => emit({ ...event, step, attempt }) : emit;
-            result = await callModel({ trust, project, runId: safeRun, binding, model, prompt: requestPrompt, settings,
+            result = await callModel({ env, trust, project, runId: safeRun, binding, model, prompt: requestPrompt, settings,
               requestedMode, budgets, stepDeadline, isRoute: Boolean(selected.steps), questionMode, signal, redact, emit: publish, fetchImpl });
             knownSpend = sumCosts([knownSpend, result.metrics.knownCostUsd ?? 0]);
             if (history) {

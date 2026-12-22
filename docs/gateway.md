@@ -1,13 +1,18 @@
-# Model gateway
+# Model gateway and official CLI runners
 
-SpecMark reads gateway configuration from the server environment. Give each provider its dedicated app path and inject its bearer key from the server secret manager.
+SpecMark is an abstract benchmark harness. It invokes unmodified official provider CLIs (`claude -p`, `codex exec`, `agy -p`) for OAuth-backed provider lanes (`claude`, `codex`, `gemini`) and refuses raw HTTP calls on those lanes by default. Direct HTTP protocols (`chat-completions`, `responses`, `anthropic-messages`, `gemini-generate-content`) remain available strictly for genuine billed API-key or self-hosted/local endpoints.
 
 | Variable | Value |
 | --- | --- |
-| `SPECMARK_GATEWAY_URL` | Trusted HTTPS origin or base URL. Each request uses this origin. |
-| `SPECMARK_GATEWAY_PROJECT` | Project label for `X-AIS-Project`, such as `ExampleOrg/BenchmarkProject`. Required for app-prefixed paths. The server also accepts `AIS_PROJECT_HEADER_VALUE` as a fallback. |
-| `SPECMARK_GATEWAY_KEY` | Default bearer key for direct models without a credential alias. |
-| `SPECMARK_GATEWAY_KEY_<ALIAS>` | Bearer key for models that specify that alias. Aliases start with an uppercase letter and contain uppercase letters, digits or underscores. A missing alias key disables live runs. |
+| `SPECMARK_CLAUDE_BIN` | Path to the official Claude Code CLI binary (default `claude`). |
+| `SPECMARK_CODEX_BIN` | Path to the official Codex CLI binary (default `codex`). |
+| `SPECMARK_AGY_BIN` | Path to the official `agy` CLI binary (default `agy`). |
+| `SPECMARK_CLI_PROVIDERS` | Optional comma-separated list of CLI providers (`claude,codex,gemini`) to register locally without an HTTP gateway URL. |
+| `SPECMARK_GATEWAY_URL` | Trusted HTTPS origin or base URL for direct API-key or self-hosted/local HTTP endpoints. |
+| `SPECMARK_GATEWAY_PROJECT` | Project label for `X-AIS-Project`, such as `ExampleOrg/BenchmarkProject`. Required for app-prefixed HTTP paths. The server also accepts `AIS_PROJECT_HEADER_VALUE` as a fallback. |
+| `SPECMARK_GATEWAY_KEY` | Default bearer key for direct HTTP models without a credential alias. |
+| `SPECMARK_GATEWAY_KEY_<ALIAS>` | Bearer key for models that specify that alias. Aliases start with an uppercase letter and contain uppercase letters, digits or underscores. |
+| `SPECMARK_DIRECT_API_KEY_<PROVIDER>` | Set to `1` or `true` (or set `directApiKey: true` on a model entry) only when routing `claude`, `codex` or `gemini` to a genuine billed API-key HTTP endpoint. |
 | `SPECMARK_MODELS` | JSON array of direct models and ordered routes. |
 
 Use the raw token value for each key. A direct model's `route` is a base path on the trusted origin. The adapter appends the protocol endpoint to this path.
@@ -72,12 +77,15 @@ The public catalogue contains model IDs, labels, provider labels, tariffs, effor
 
 ## Protocols and settings
 
-| Protocol | Request path after the configured base | Settings |
+| Protocol | Transport | Settings |
 | --- | --- | --- |
-| `chat-completions` | `/chat/completions` | The default protocol. Supports streamed output, buffered output and JSON object requests. |
-| `responses` | `/responses` | Sends list-shaped input with storage disabled. Supports streamed output, buffered output where available, JSON object requests and optional reasoning summaries. |
-| `anthropic-messages` | `/messages` | Supports streamed and buffered output. Supply a positive `maxTokens` in the model configuration or run settings. |
-| `gemini-generate-content` | `/models/<model>:generateContent` or `/models/<model>:streamGenerateContent?alt=sse` | Accepts `v1` or `v1beta` routes. Supports JSON output and numeric thinking budgets or named thinking levels. |
+| `claude-cli` | Unmodified `claude -p --output-format stream-json --verbose --include-partial-messages --no-session-persistence --tools ""` | Default for `claude`. Streams real-time thinking, text deltas, usage and cost. Never issues raw HTTP calls. |
+| `codex-cli` | Unmodified `codex exec --json --sandbox read-only --ephemeral --skip-git-repo-check -` | Default for `codex`. Streams reasoning, text deltas and usage from stdin. Never sets `service_tier` to `fast`. |
+| `agy-cli` | Unmodified `agy -p --output-format stream-json --disable-slash-commands` | Default for `gemini`. Strips `AGY_LLM_GATEWAY_URL`, `AGY_ACP_ENABLE_GATEWAY_AUTH` and all proxy variables. |
+| `chat-completions` | HTTP `/chat/completions` | Default for non-OAuth HTTP endpoints. Supports streamed output, buffered output and JSON object requests. |
+| `responses` | HTTP `/responses` | Reserved for genuine billed API-key or self-hosted/local endpoints. Sends list-shaped input with storage disabled. |
+| `anthropic-messages` | HTTP `/messages` | Reserved for genuine billed API-key or self-hosted/local endpoints. Supply a positive `maxTokens` in the model configuration or run settings. |
+| `gemini-generate-content` | HTTP `/models/<model>:generateContent` or `:streamGenerateContent?alt=sse` | Reserved for genuine billed API-key or self-hosted/local endpoints. Accepts `v1` or `v1beta` routes. |
 
 Set `instructions` to supply Responses instructions or the first Messages system block. Use `streamOnly` for upstreams that require streaming. Set `allowTemperature` or `allowMaxTokens` to false to omit fields the selected model rejects. When the run omits a setting, the server uses the model's `temperature`, `maxTokens` or `effort` default if configured.
 

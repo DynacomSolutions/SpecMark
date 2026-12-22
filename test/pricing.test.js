@@ -48,6 +48,7 @@ test('estimates USD cost from reference pricing table on subscription/pool crede
   const gateway = createGateway({
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
@@ -152,6 +153,7 @@ test('prefers gateway-reported cost_usd over reference pricing table', async () 
       route: '/gateway/specmark-claude/v1',
       upstreamModel: 'claude-opus-5-6',
       credential: 'CLAUDE',
+      directApiKey: true,
     }]),
   }, async () => json({
     type: 'message',
