@@ -7,6 +7,8 @@ COPY --chown=1000:1000 package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM base AS clean-base
+RUN apk add --no-cache --repository=https://dl-cdn.alpinelinux.org/alpine/v3.25/main \
+    busybox=1.38.0-r13 busybox-binsh=1.38.0-r13 ssl_client=1.38.0-r13
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/corepack \
     && test ! -e /usr/local/lib/node_modules/npm \
