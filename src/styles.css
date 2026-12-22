@@ -405,8 +405,13 @@ dialog textarea { resize: vertical; }
 .setup-checks > button { padding-inline: 0; font-weight: 600; color: var(--text); }
 .setup-checks > button .icon, #checklist .icon { color: var(--accent); }
 #checklist { color: var(--muted); font-size: .875rem; }
-#checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .15rem .9rem; }
-#checklist > * { min-width: 0; }
+#criteria[aria-expanded="true"] .icon:last-child { transform: rotate(180deg); }
+#checklist .checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 30ch), 1fr));
+  gap: .15rem .9rem;
+}
+#checklist li { min-width: 0; }
 #checklist strong { color: var(--text); }
 .setup-section-heading { display: flex; align-items: center; gap: .6rem; margin-bottom: .65rem; }
 #modelSelectionSummary { font-size: .8125rem; font-variant-numeric: tabular-nums; }
@@ -493,7 +498,6 @@ dialog textarea { resize: vertical; }
   .setup-brief #prompt { block-size: 10rem; min-height: 7rem; }
 }
 @media (max-width: 37rem) {
-  #checklist { grid-template-columns: minmax(0, 1fr); }
   .topbar { min-height: 3.25rem; flex-wrap: wrap; }
   .run-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .2rem .45rem; }
   .run-heading { display: contents; }

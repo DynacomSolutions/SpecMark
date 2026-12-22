@@ -449,7 +449,13 @@ function showChecklist(show) {
   byId('checklist').hidden = !show;
   byId('criteria').setAttribute('aria-expanded', String(show));
 }
-byId('criteria').onclick = () => showChecklist(byId('checklist').hidden);
+const compactSetup = window.matchMedia?.('(max-width: 50rem)');
+const defaultChecklist = () => showChecklist(!compactSetup?.matches);
+byId('criteria').onclick = () => {
+  // Once the user chooses, keep their preference across orientation changes.
+  compactSetup?.removeEventListener?.('change', defaultChecklist);
+  showChecklist(byId('checklist').hidden);
+};
 byId('newRun').onclick = () => {
   settings = {};
   autoAnswer.checked = true;
@@ -536,7 +542,8 @@ async function restoreRoute() {
 }
 
 async function start() {
-  showChecklist(!window.matchMedia?.('(max-width: 52rem)').matches);
+  defaultChecklist();
+  compactSetup?.addEventListener?.('change', defaultChecklist);
   for (const item of scenarios) scenarioPicker.add(new Option(item.title, item.id));
   let config;
   try { config = await api.config(); }
