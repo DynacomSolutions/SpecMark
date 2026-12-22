@@ -1,0 +1,381 @@
+import { metricNumber } from '../scenarios/common.js';
+
+// View data is always derived from one server snapshot, including its recorded criteria.
+export const ratingLabels = ['Poor', 'Weak', 'Fair', 'Good', 'Excellent'];
+
+export function modeLabel(value) {
+  if (value === 'fast') return 'Fast';
+  if (value === 'ultracode') return 'UltraCode';
+  return value;
+}
+
+export const isActive = run => ['queued', 'running'].includes(run?.status);
+export const laneScore = lane => lane.reviewedScore ?? lane.evaluation?.score ?? null;
+export const formatNumber = value => Number.isFinite(value)
+  ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—';
+
+export function duration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${formatNumber(ms)} ms`;
+  if (ms < 60_000) return `${formatNumber(ms / 1000)} s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.floor(ms / 1000) % 60}s`;
+}
+
+export function wallMs(record, now = Date.now()) {
+  if (Number.isFinite(record?.wallMs) && record.wallMs >= 0) return record.wallMs;
+  if (Number.isFinite(record?.elapsedMs) && record.elapsedMs >= 0) return record.elapsedMs;
+  const start = Date.parse(record?.startedAt);
+  if (!Number.isFinite(start)) return null;
+  const finish = Date.parse(record?.finishedAt);
+  const end = Number.isFinite(finish) ? finish : now;
+  return Math.max(0, end - start);
+}
+
+export function money(usd) {
+  if (!Number.isFinite(usd)) return '—';
+  if (usd > 0 && usd < .000001) return '<$0.000001';
+  return usd.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+}
+
+export function costText(metrics = {}) {
+  const cost = metricNumber(metrics, 'costUsd');
+  const known = metricNumber(metrics, 'knownCostUsd');
+  const basis = metrics?.costBasis === 'gateway_reported' ? 'reported'
+    : metrics?.costBasis === 'tariff_estimate' ? 'tariff estimate'
+      : metrics?.costBasis === 'mixed' ? 'mixed basis' : '';
+  if (cost !== null) return `${money(cost)}${basis ? ` · ${basis}` : ''}`;
+  if (known !== null) return `Known spend subtotal ${money(known)}${basis ? ` · ${basis}` : ''}`;
+  return 'Unknown';
+}
+
+export function sumIfKnown(items) {
+  return items.length && items.every(Number.isFinite) ? items.reduce((a, b) => a + b, 0) : null;
+}
+
+export function firstPassClean(run, lane) {
+  if (lane.status === 'failed' || lane.status === 'cancelled') return false;
+  if (lane.status && lane.status !== 'completed') return null;
+  if (run.events?.some(event => event.laneId === lane.modelId && event.type === 'lane.retried')) return false;
+  return lane.evaluation?.firstPassClean ?? null;
+}
+
+function rankTier(run, lane) {
+  if (firstPassClean(run, lane) === true) return 3;
+  if (lane.evaluation?.gatePassed === true) return 2;
+  if (lane.evaluation?.gatePassed === false || ['failed', 'cancelled'].includes(lane.status)) return 0;
+  return 1;
+}
+
+function sharedScore(lane, weights) {
+  const { quality, coverage } = lane.evaluation?.dimensions ?? {};
+  if (!weights || !Number.isFinite(quality) || !Number.isFinite(coverage)) return -1;
+  return (quality * weights.quality + coverage * weights.coverage) / (weights.quality + weights.coverage);
+}
+
+export function rankedLanes(run) {
+  const groups = Map.groupBy(run.lanes, lane => rankTier(run, lane));
+  return [3, 2, 1, 0].flatMap(tier => {
+    const lanes = groups.get(tier) ?? [];
+    const bases = new Set(lanes.filter(lane => laneScore(lane) !== null)
+      .map(lane => Number.isFinite(lane.reviewedScore) ? 'reviewed' : lane.evaluation?.scoreBasis));
+    const comparable = bases.size <= 1;
+    const score = lane => comparable ? laneScore(lane) ?? -1 : sharedScore(lane, run.scenario?.weights);
+    return lanes.sort((a, b) => score(b) - score(a));
+  });
+}
+
+export function checkSummary(evaluation) {
+  const checks = [...(evaluation?.checks ?? []), ...(evaluation?.manualChecks ?? [])];
+  if (!checks.length) return '—';
+  const reviewed = checks.filter(check => typeof check.passed === 'boolean');
+  if (!reviewed.length) return 'Manual review';
+  const passed = reviewed.filter(check => check.passed).length;
+  const pending = checks.length - reviewed.length;
+  return `${passed}/${reviewed.length} passed` + (pending ? ` · ${pending} pending` : '');
+}
+
+export function runTotals(run) {
+  const metrics = run.lanes.map(lane => lane.metrics);
+  const finalMetrics = run.lanes.map(lane => ['queued', 'running'].includes(lane.status) ? null : lane.metrics);
+  const costUsd = sumIfKnown(finalMetrics.map(usage => metricNumber(usage, 'costUsd')));
+  const knownCosts = metrics.flatMap(usage => {
+    const direct = metricNumber(usage, 'costUsd') ?? metricNumber(usage, 'knownCostUsd');
+    if (direct !== null) return [{ amount: direct, basis: usage.costBasis }];
+    const steps = Array.isArray(usage?.models) ? usage.models : [];
+    return steps.map(step => ({ amount: metricNumber(step, 'costUsd'), basis: step?.costBasis }))
+      .filter(({ amount }) => amount !== null);
+  });
+  const knownCostUsd = sumIfKnown(knownCosts.map(({ amount }) => amount));
+  const bases = new Set(knownCosts.map(({ basis }) => basis).filter(Boolean));
+  const costBasis = bases.size > 1 ? 'mixed' : bases.values().next().value ?? null;
+  const firstPasses = run.lanes.map(lane => firstPassClean(run, lane));
+  const firstPassCleanCount = firstPasses.filter(clean => clean === true).length;
+  return {
+    wall: duration(wallMs(run)),
+    tokens: formatNumber(sumIfKnown(finalMetrics.flatMap(m => [metricNumber(m, 'inputTokens'), metricNumber(m, 'outputTokens')]))),
+    cost: money(costUsd),
+    costUsd,
+    knownCostUsd,
+    costBasis,
+    partialSpend: costUsd === null && knownCostUsd !== null,
+    firstPassCleanCount,
+    firstPassUnknownCount: firstPasses.filter(clean => clean === null).length,
+    costPerCleanPass: costUsd !== null && firstPassCleanCount > 0 ? costUsd / firstPassCleanCount : null,
+  };
+}
+
+export function runSpendText(run) {
+  const totals = runTotals(run);
+  return totals.partialSpend ? costText(totals) : `Spend ${costText(totals)}`;
+}
+
+export function settingsFrom(fields) {
+  const settings = {};
+  for (const name of ['temperature', 'maxTokens', 'effort', 'mode', 'deadlineMs', 'timeoutMs', 'maxCostUsd']) {
+    const value = String(fields.get(name) ?? '').trim();
+    if (value) settings[name] = name === 'effort' || name === 'mode' ? value : Number(value);
+  }
+  return settings;
+}
+
+export function requestBody(scenario, anchorUtc, modelIds, prompt, settings, questionMode) {
+  return {
+    scenarioId: scenario.id, scenarioVersion: scenario.version, anchorUtc,
+    modelIds: [...modelIds], prompt, settings: { ...settings },
+    ...(scenario.partIds && { partIds: [...scenario.partIds] }),
+    ...(questionMode !== undefined && { questionMode }),
+  };
+}
+
+export function modelIcon(model) {
+  if (model.steps?.length) return 'branch';
+  const name = [model.provider, model.id, model.label].join(' ').toLowerCase();
+  if (/anthropic|claude|opus|sonnet/.test(name)) return 'anthropic';
+  if (/openai|gpt|astra/.test(name)) return 'openai';
+  if (/google|gemini|helium|neon/.test(name)) return 'google';
+  return 'model';
+}
+
+function formatJson(text) {
+  if (!/^\s*[\[{]/.test(text)) return null;
+  try {
+    JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  // Change spacing between tokens without reserialising numbers, strings or keys.
+  const tokens = text.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g);
+  const parts = [];
+  let depth = 0;
+  let previous;
+  for (const token of tokens) {
+    const opens = token === '{' || token === '[';
+    const closes = token === '}' || token === ']';
+    const afterOpen = previous === '{' || previous === '[';
+    if (closes) depth--;
+    if ((closes && !afterOpen) || (afterOpen && !closes) || previous === ',') {
+      parts.push('\n', '  '.repeat(depth));
+    } else if (previous === ':') {
+      parts.push(' ');
+    }
+    parts.push(token);
+    if (opens) depth++;
+    previous = token;
+  }
+  return parts.join('');
+}
+
+export function answerBlocks(text) {
+  const json = formatJson(text);
+  if (json !== null) return [{ kind: 'code', language: 'json', text: json }];
+
+  const blocks = [];
+  let start = 0;
+  let fence;
+  for (const { 0: line, index } of text.matchAll(/[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$/g)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
+    if (!marker) continue;
+    const [, delimiter, info] = marker;
+    if (fence) {
+      if (delimiter[0] !== fence.delimiter[0] || delimiter.length < fence.delimiter.length || info.trim()) continue;
+      const code = text.slice(start, index);
+      blocks.push({
+        kind: 'code', language: fence.language,
+        text: fence.language === 'json' ? formatJson(code) ?? code : code,
+      });
+      fence = null;
+    } else {
+      if (delimiter[0] === '`' && info.includes('`')) continue;
+      if (index > start) blocks.push({ kind: 'prose', text: text.slice(start, index) });
+      const language = info.trim().split(/\s+/, 1)[0];
+      fence = { delimiter, language: /^[\w+#.-]+$/.test(language) ? language.toLowerCase() : '' };
+    }
+    start = index + line.length;
+  }
+  if (fence) blocks.push({ kind: 'code', language: fence.language, text: text.slice(start) });
+  else if (start < text.length) blocks.push({ kind: 'prose', text: text.slice(start) });
+  return blocks;
+}
+
+const eventKinds = {
+  'lane.queued': ['clock', 'Queued'],
+  'lane.started': ['run', 'Started'],
+  'lane.retried': ['reset', 'Retry'],
+  'lane.retrying': ['reset', 'Retry'],
+  'lane.failed': ['error', 'Request failed'],
+  'lane.cancelled': ['stop', 'Cancelled'],
+  'agent.started': ['agent', 'Agent started'],
+  'agent.completed': ['branch', 'Agent response'],
+  'agent.failed': ['error', 'Agent failed'],
+  'plan.created': ['task', 'Plan'],
+  'reasoning.summary': ['thought', 'Reasoning summary'],
+  'tool.called': ['tool', 'Tool call'],
+  'tool.completed': ['event', 'Tool result'],
+  'tool.failed': ['error', 'Tool failed'],
+  'output.delta': ['message', 'Response'],
+  'output.image': ['image', 'Image'],
+  'question.asked': ['message', 'Clarification'],
+  'question.answered': ['check', 'Answer'],
+  'question.auto_resolved': ['check', 'Clarification answered automatically'],
+  'question.cancelled': ['stop', 'Clarification cancelled'],
+};
+
+// Keep the transcript chronological, with a single block for adjacent streaming fragments.
+// Only provider summaries are displayed. Unknown event payloads never enter the DOM.
+export function timeline(run, lane) {
+  const items = [];
+  const laneId = lane.id ?? lane.modelId;
+  const matchesLane = event => event.laneId === laneId || event.laneId === lane.modelId;
+  const pending = new Map((isActive(run) ? run.pendingQuestions ?? [] : [])
+    .filter(matchesLane).map(question => [question.id, question]));
+  const events = (run.events ?? []).filter(matchesLane)
+    .sort((a, b) => a.sequence - b.sequence);
+  const latestAgent = events.findLast(event => event.type === 'agent.completed');
+  const finalAgent = lane.status === 'completed' && latestAgent?.output === lane.output ? latestAgent : null;
+  const snapshots = new Set();
+  let stepHasOutput = lane.status === 'completed' && Boolean(lane.output);
+  for (const event of [...events].reverse()) {
+    if (event.type === 'agent.completed') stepHasOutput = Boolean(event.output);
+    if (event.type === 'output.delta' && stepHasOutput) snapshots.add(event);
+    if (event.type === 'agent.started') stepHasOutput = false;
+  }
+  for (const event of events) {
+    if (!Object.hasOwn(eventKinds, event.type)) continue;
+    const { type, sequence, occurredAt } = event;
+    if (type === 'lane.queued' && lane.status !== 'queued') continue;
+    if (event === finalAgent || snapshots.has(event)) continue;
+    const [icon, name] = eventKinds[type];
+    const questionId = event.questionId ?? event.question?.id;
+    if (type === 'question.asked') {
+      const question = pending.get(questionId);
+      pending.delete(questionId);
+      items.push({ sequence, occurredAt, icon, title: name, type, question, modelId: event.modelId,
+        scope: question?.scope ?? event.scope ?? event.question?.scope,
+        step: question?.step ?? event.step ?? event.question?.step,
+        blocking: question?.blocking ?? event.blocking ?? event.question?.blocking,
+        runBlocked: event.runBlocked, reused: event.reused,
+        text: question?.text ?? event.text ?? event.question?.text ?? '' });
+      continue;
+    }
+    if (type === 'question.answered') {
+      const automatic = event.source === 'auto' || event.mode === 'auto' || event.automatic === true;
+      const answer = event.answer ?? event.text ?? '';
+      const title = event.reused ? 'Previous answer reused' : automatic ? 'Automatic answer' : 'Your answer';
+      items.push({ sequence, occurredAt, icon, title,
+        type, modelId: event.modelId, text: answer });
+      continue;
+    }
+    const label = type.startsWith('agent.') ? event.label ?? event.modelId
+      : type.startsWith('tool.') ? event.tool : '';
+    const title = label ? `${name} · ${label}` : name;
+    const text = event.text ?? event.output ?? event.toolCallId ?? '';
+    const previous = items.at(-1);
+    if (['output.delta', 'reasoning.summary'].includes(type) && previous?.type === type
+      && previous.modelId === event.modelId) {
+      previous.text += text;
+      continue;
+    }
+    items.push({ sequence, occurredAt, icon, title, text, type, modelId: event.modelId,
+      image: type === 'output.image' ? safeImage(event.url) : null });
+  }
+  for (const question of pending.values()) {
+    items.push({ occurredAt: question.askedAt, icon: 'message', title: 'Clarification', type: 'question.asked',
+      text: question.text, scope: question.scope, step: question.step, blocking: question.blocking,
+      modelId: question.modelId, question });
+  }
+  if (lane.error && !items.some(item => item.type === 'lane.failed')) {
+    items.push({ type: 'lane.failed', icon: 'error', title: 'Request failed', text: lane.error });
+  }
+  return items;
+}
+
+// Never load a model-generated URL. Only accept an inline raster or a stored run attachment.
+export function safeImage(value) {
+  if (typeof value !== 'string') return null;
+  if (/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/]+={0,2}$/i.test(value)) return value;
+  return /^\/api\/runs\/[\w-]+\/attachments\/[\w-]+(?:\.(?:png|jpg|webp))?$/.test(value) ? value : null;
+}
+
+function byteSize(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  const index = bytes > 0 ? Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
+  return `${formatNumber(bytes / 1024 ** index)} ${units[index]}`;
+}
+
+const counters = {
+  cpuTime: 'CPU time', ioRead: 'Disk read', ioWrite: 'Disk written',
+  networkRx: 'Network received', networkTx: 'Network sent',
+  pressureCpuSome: 'CPU stalls', pressureMemorySome: 'Memory stalls', pressureIoSome: 'I/O stalls',
+};
+
+export function resourceRows(resources) {
+  const samples = resources.samples ?? [];
+  const start = samples[0];
+  const finish = samples.at(-1);
+  const rows = [];
+  for (const [key, label] of Object.entries(counters)) {
+    const before = start?.[key];
+    const after = finish?.[key];
+    const valid = samples.length > 1 && Number.isFinite(before?.value) && Number.isFinite(after?.value)
+      && before.unit === after.unit && before.provenance === after.provenance && after.value >= before.value;
+    const value = valid ? after.value - before.value : null;
+    rows.push([label, value === null ? '—' : after.unit === 'bytes' ? byteSize(value)
+      : after.unit === 'µs' ? duration(value / 1000) : `${formatNumber(value)} ${after.unit}`, after?.provenance]);
+  }
+  for (const [key, label] of [['memory', 'Final memory'], ['peakMemory', 'Environment peak memory']]) {
+    const counter = finish?.[key];
+    rows.push([label, Number.isFinite(counter?.value) ? byteSize(counter.value) : '—', counter?.provenance]);
+  }
+  rows.push(['Stored data', Number.isFinite(resources.storageBytes) ? byteSize(resources.storageBytes) : '—']);
+  rows.push(['Storage cost', money(resources.storageCostUsd?.value), resources.storageCostUsd?.provenance]);
+  return rows;
+}
+
+export function apiClient(fetchRequest = fetch) {
+  async function request(path, body) {
+    const options = { cache: 'no-store', mode: 'same-origin', redirect: 'error' };
+    if (body !== undefined) {
+      options.method = 'POST';
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetchRequest(`./api/${path}`, options);
+    const data = await response.json().catch(() => null);
+    if (!response.ok || data === null) {
+      const details = typeof data?.error === 'string' ? data.error : `Server returned ${response.status}.`;
+      throw new Error(details);
+    }
+    return data;
+  }
+  const path = id => `runs/${encodeURIComponent(id)}`;
+  return {
+    config: () => request('config'),
+    history: () => request('runs'),
+    run: id => request(path(id)),
+    create: input => request('runs', input),
+    cancel: id => request(`${path(id)}/cancel`, {}),
+    answer: (id, questionId, answer) => request(`${path(id)}/answers`, { questionId, answer }),
+    review: (id, input) => request(`${path(id)}/reviews`, input),
+  };
+}

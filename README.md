@@ -1,31 +1,39 @@
 # SpecMark
 
-SpecMark is a public workspace for repeatable model benchmarks and orchestration experiments.
-
-The initial prototype shows the complete baseline flow with anonymised fixture data.
-
-1. Write or paste a benchmark prompt.
-2. Select model lanes with the same scenario and acceptance criteria.
-3. Run independent lanes in parallel.
-4. Inspect subtasks, reasoning excerpts, tool events, usage, cost, latency, and errors.
-5. Review a transparent scorecard against the acceptance criteria.
+SpecMark compares model answers and ordered model routes on eight synthetic benchmarks. It also includes five creative briefs for a launch website, launch film, game cinematic, playable WebGL race and 3D product collection. It supports local replay, live gateway runs, saved transcripts, deterministic checks and blind review.
 
 ## Run locally
 
-The prototype uses no build dependency or secret.
+Use Node.js 22.16 or newer and npm.
 
 ```sh
-python3 -m http.server 4173
+npm ci
+npm start
 ```
 
-Open `http://localhost:4173`.
+Open <http://127.0.0.1:4173>. Without a configured gateway, the app replays fictional answers and simulated metrics. Replay history and reviews stay in this browser. Replay models, timings, usage and rates are illustrative. Creative replays score sample product data. Their displayed concepts illustrate the briefs.
 
-Use `npm run check` to run the JavaScript syntax check.
+Run `npm run check` for syntax checks and offline tests. Replay and tests contact no model provider.
 
-## Scope
+## Use the workspace
 
-The current UI uses fictional fixture events. It does not call AIS Gateway, persist run data, or expose a cluster endpoint. The gateway adapter and TailScale-protected deployment are the next implementation slice. The benchmark contract is in [docs/benchmark-plan.md](docs/benchmark-plan.md).
+1. In setup, choose a scenario from **Browse scenarios**, then select the steps to run. Choose one or more models or routes. Use **Settings** to adjust each lane.
+2. Use the built-in prompt for automated benchmark scoring. Edit the shared prompt for a human-scored run. **Restore** reinstates the built-in prompt. An edited prompt is marked **Edited · Manual scoring**.
+3. Leave **Answer automatically** selected to let models resolve ambiguities independently. Clear it to answer clarification questions from the transcript. The affected lane waits while other lanes continue.
+4. Start the run. The run page shows status, timing and horizontally scrollable transcripts. Open **Checks and review history** for evidence, notes and usage.
+5. Compare the **Auto** benchmark score with **Your score**. Each value shows /100. Select a model row in the score table to show its final product, evidence and review form. Product selection uses the row, with no separate dropdown.
+6. For a blind review, select **Start blind review**. Completed answers appear in random order with model metadata, scores and usage hidden. Rate each criterion from 1 to 5 and add an optional note for each score. Creative briefs also support a visible review in **Summary**.
 
-## Public-data rule
+For a short first run, select **BM-08 Release handover brief** and one model. The answer includes a release decision and a Markdown handover table.
 
-Keep prompts, fixtures, screenshots, and run exports anonymised. Never commit keys, private URLs, customer content, source code from private projects, or raw provider headers.
+The run page renders Markdown, tables and code. Creative answers can show a static preview in **Final product**. **Download HTML as text** saves the detected HTML as `final-product.html.txt`. Inspect scripts and external references before any isolated offline test. **History** reopens saved runs. Live run history is stored on the server.
+
+## Configure live runs
+
+Configure a trusted HTTPS gateway and at least one direct model on the Node server. Keep all credentials server-side. Live runs can incur charges. The service has no application login. Restrict access to authorised operators. See [runtime configuration](docs/configuration.md), [private deployment](docs/deployment.md) and the [HTTP API](docs/api.md).
+
+See the [benchmark catalogue](docs/benchmark-catalog.md) for scenario versions and checks, and the [benchmark plan](docs/benchmark-plan.md) for comparison rules, evidence limits and planned work.
+
+## Public data
+
+Use invented entities and synthetic prompts, fixtures, screenshots and exports. Keep credentials, private URLs, personal data, customer content, private source code and raw provider headers out of the repository.

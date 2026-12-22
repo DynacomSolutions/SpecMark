@@ -1,72 +1,37 @@
 # SpecMark benchmark plan
 
-SpecMark is a public, anonymised workspace for comparing model answers and orchestration recipes through AIS Gateway.
+## Implemented workflow
 
-## Baseline release
+The setup page selects a versioned scenario, shared prompt, models and lane-specific settings. Selected lanes run concurrently. Each configured route runs its direct-model steps in order and passes the previous answer forward.
 
-The first release supports one prompt, a selected set of independent model lanes, live run events, acceptance checks, a final scorecard, and a saved run record. The UI may use fixture events while the gateway adapter is implemented. Fixture data must remain fictional and contain no customer names, source code, credentials, or internal URLs.
+The run page shows chronological transcripts and final answers. Answers render Markdown, tables, JSON and code without interpreting raw HTML. Public summaries, tool notices, usage and criterion evidence appear in expandable details. Live history stores the run snapshot and ordered, redacted events. The snapshot records the scenario version, prompt and hash, UTC anchor, model metadata, settings and question mode.
 
-### Baseline scenario: product brief review
+Replay uses fictional answers and simulated metrics stored in the browser. Live mode sends requests through the server gateway and persists records in SQLite or PostgreSQL. Optional private archives capture terminal run data. See [runtime configuration](configuration.md) and [archives](archives.md).
 
-**Prompt**
+For a short individual baseline, run BM-08 with one direct model and its built-in prompt. Inspect the Markdown decision and action table first, then compare the four checks with the brief. Review the rationale, actionability and any unsupported claims separately.
 
-> Review this anonymised product brief and propose three implementation options. Explain the key trade-offs, identify risks, and recommend one option against the acceptance criteria.
+## Clarifications and time
 
-**Acceptance criteria**
+**Answer automatically** asks each model to make reasonable assumptions and proceed independently. If a model still uses the clarification protocol, the gateway asks it to resolve the question itself. Both modes instruct models to avoid approval requests, credentials and external actions.
 
-1. Names at least three viable options.
-2. States concrete trade-offs for each option.
-3. Addresses every supplied risk.
-4. Makes a recommendation that is traceable to the criteria.
+With automatic answers off, the asking step waits for an operator reply while other lanes continue. The journal records the question, answer, route step, scope and which lanes can continue. It labels the first step as main and later steps as subagent. The runner reuses the first accepted answer for matching questions in the same run. Reloading the run restores pending questions while its original worker is active.
 
-**Default lanes**
+Lane active time excludes that lane's human wait. Run active time excludes the union of intervals in which all remaining work is blocked by human questions. Wall time still includes waits. Model latency for automated scoring excludes human wait. Clarification requests count towards usage and spend. See the [HTTP API](api.md) and [gateway reference](gateway.md).
 
-- Claude Opus 5.5
-- GPT-6 Astra
-- Gemini Helium
-- Gemini Neon
+## Comparison and review
 
-All lanes receive the same prompt, scenario version, criteria, and run settings. A lane record includes model identity, provider, configuration, prompt hash, event sequence, output, input tokens, output tokens, estimated cost, latency, retries, errors, and criterion results.
+Use the same scenario version, prompt, UTC anchor and question mode for comparisons. Record effective model settings and route steps. Use the built-in prompt for automated checks. Editing it leaves those checks and scores pending human review.
 
-## Scoring
+Check gate results and first-pass status before comparing scores. Compare like score bases. The results table uses common quality and coverage within the same ranking tier when score bases differ. The [catalogue](benchmark-catalog.md) gives the check and scoring rules.
 
-Each lane receives a 0–100 score with a stored explanation for every criterion.
+Blind review presents completed answers in random order with model metadata, scores and usage hidden. Answer text remains visible and can contain self-identification. Reviewers enter a name or alias and rate each criterion from 1 to 5. They can add a separate note to each rating. For creative briefs, the Summary also offers a direct review of the visible final product. The review record indicates whether the model name was hidden. The saved automatic result and gate evidence remain available.
 
-- Decision quality 45%: correctness, useful trade-offs, and recommendation strength.
-- Criteria coverage 35%: explicit evidence for every acceptance criterion.
-- Efficiency 20%: normalised quality per token and estimated cost, with a latency tie-break.
+## Cost and telemetry
 
-The overall run score is the weighted mean of lane scores. Human review can override a score, but the override must include a reason and reviewer identity.
+Reported charges take precedence over tariff estimates. Include known spend from failed or cancelled attempts when the gateway records it. If the total is incomplete, report the known subtotal and mark it partial. Cost per clean first pass divides complete spend by the number of confirmed clean answers. The table also reports unknown first-pass outcomes.
 
-## Orchestration scenarios
+Gateway tokens, request latency and time to first token describe the model requests. Runner CPU, memory, I/O, pressure, network and storage samples describe the execution environment and can include unrelated activity. Use [resource metrics](resource-metrics.md) for their provenance. BM-07 scores interpretation of a supplied trace. Use independent evidence to review live resource claims.
 
-1. **Independent baseline**. Fan the same prompt to selected models in parallel.
-2. **Lead and workers**. A lead creates subtasks, assigns workers, and merges results.
-3. **Router comparison**. Compare a fixed route against a learned or rule-based route using identical inputs.
-4. **Critic loop**. Draft with one model, critique with a second, then revise with the first.
-5. **Escalation route**. Start with a lower-cost model and escalate only when a criterion fails or confidence is low.
-6. **Consensus route**. Collect independent answers, then ask a synthesis model to resolve disagreement.
+## Proposed work
 
-Every orchestration scenario defines its graph, model settings, dispatch policy, stop condition, retry policy, acceptance criteria, and scoring weights before a run starts.
-
-## Event contract
-
-The gateway adapter emits append-only events. Recommended event kinds are `run.started`, `plan.created`, `lane.queued`, `lane.started`, `tool.called`, `tool.completed`, `output.delta`, `usage.recorded`, `criterion.checked`, `lane.failed`, `lane.retried`, `lane.completed`, `summary.delta`, and `run.completed`.
-
-Each event carries `runId`, `laneId` when relevant, monotonic `sequence`, `occurredAt`, and a redacted payload. The server stores provider request IDs separately from the public run record. Secrets and raw provider headers never enter the run record.
-
-## Privacy and safety
-
-- Prompts and fixtures use invented entities and generic descriptions.
-- The public repository contains no gateway keys, cluster hostnames, customer data, or private report extracts.
-- Logs redact prompt content when a run is marked private and always redact credentials.
-- Model names are configuration data. They are not hard-coded into scoring logic.
-- The cluster deployment will sit behind TailScale and use AIS Gateway with a dedicated least-privilege key. Deployment wiring is intentionally outside this initial static prototype.
-
-## Next implementation slices
-
-1. Replace fixture events with a server-side AIS Gateway adapter.
-2. Persist scenario versions, run events, lane results, and score explanations.
-3. Add a scenario editor and routing graph view.
-4. Add exportable JSON and CSV benchmark reports.
-5. Add human review, pairwise comparison, and regression thresholds.
+Research goals include general lead-and-worker graphs, learned routing and sandboxed runner workloads. The implemented route is an ordered model sequence. The application relies on an external access-control layer. Provider billing reconciliation and application accounts remain outside the current scope.

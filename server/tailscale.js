@@ -1,0 +1,148 @@
+import { request as httpRequest } from 'node:http';
+import { BlockList, isIP } from 'node:net';
+import { RequestError } from './runner.js';
+
+const WHOIS_PATH = '/localapi/v0/whois?addr=';
+
+const clientRange = new BlockList();
+clientRange.addSubnet('100.64.0.0', 10, 'ipv4');
+clientRange.addSubnet('fd7a:115c:a1e0::', 48, 'ipv6');
+
+function addressFamily(address) {
+  if (typeof address !== 'string' || address.includes('%')) return null;
+  const version = isIP(address);
+  return version ? 'ipv' + version : null;
+}
+
+function contains(addresses, address) {
+  const family = addressFamily(address);
+  return family !== null && addresses.check(address, family);
+}
+
+function validDnsName(value) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 253) return false;
+  return value.split('.').every(label => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label));
+}
+
+function parseNetwork(value) {
+  const [address, prefix, ...extra] = value.split('/');
+  const family = addressFamily(address);
+  if (!family || extra.length) return null;
+  const maxBits = family === 'ipv4' ? 32 : 128;
+  const bits = prefix === undefined ? maxBits : Number(prefix);
+  if (prefix !== undefined && (!/^\d+$/.test(prefix) || bits < 1 || bits > maxBits)) return null;
+  return { address, family, bits, maxBits };
+}
+
+function optionalList(value, key) {
+  if (value === undefined) return [];
+  if (typeof value !== 'string') throw new Error('Invalid ' + key + '.');
+  const values = value.split(',').map(item => item.trim());
+  if (values.some(item => !item)) throw new Error('Invalid ' + key + '.');
+  return values;
+}
+
+function configured(env) {
+  const requested = Object.keys(env).some(key => key.startsWith('SPECMARK_TAILSCALE_'));
+  if (!requested) return null;
+  const socket = env.SPECMARK_TAILSCALE_SOCKET;
+  const proxies = env.SPECMARK_TAILSCALE_TRUSTED_PROXIES;
+  const tailnet = env.SPECMARK_TAILSCALE_TAILNET;
+  const values = [socket, proxies, tailnet];
+  if (!values.every(value => typeof value === 'string' && value.trim())) {
+    throw new Error('SPECMARK_TAILSCALE_SOCKET, SPECMARK_TAILSCALE_TRUSTED_PROXIES and SPECMARK_TAILSCALE_TAILNET are required together.');
+  }
+  if (!socket.startsWith('/') || socket.includes('\0')) throw new Error('Invalid SPECMARK_TAILSCALE_SOCKET.');
+  const trustedProxies = new BlockList();
+  for (const value of proxies.split(',')) {
+    const network = parseNetwork(value.trim());
+    if (!network) throw new Error('SPECMARK_TAILSCALE_TRUSTED_PROXIES must contain valid addresses or CIDRs.');
+    trustedProxies.addSubnet(network.address, network.bits, network.family);
+  }
+  const normalizedTailnet = tailnet.trim().toLowerCase().replace(/\.$/, '');
+  if (!validDnsName(normalizedTailnet)) throw new Error('SPECMARK_TAILSCALE_TAILNET must be a valid DNS name.');
+  const allowedUsers = optionalList(env.SPECMARK_TAILSCALE_USERS, 'SPECMARK_TAILSCALE_USERS')
+    .map(user => user.toLowerCase());
+  const excludedIPs = new BlockList();
+  for (const address of optionalList(env.SPECMARK_TAILSCALE_EXCLUDED_IPS, 'SPECMARK_TAILSCALE_EXCLUDED_IPS')) {
+    const family = addressFamily(address);
+    if (!family) throw new Error('SPECMARK_TAILSCALE_EXCLUDED_IPS must contain valid IP addresses.');
+    excludedIPs.addAddress(address, family);
+  }
+  return { socket, trustedProxies, tailnet: normalizedTailnet, allowedUsers, excludedIPs };
+}
+
+function immediatePeer(req, config) {
+  if (!contains(config.trustedProxies, req.socket.remoteAddress)) {
+    throw new RequestError(403, 'Unauthorised gateway peer.');
+  }
+  const headers = req.headersDistinct['x-forwarded-for'];
+  if (headers?.length !== 1) throw new RequestError(403, 'A trusted client address is required.');
+  // The trusted edge appends the actual TCP client after any earlier entries.
+  const chain = headers[0].split(',').map(value => value.trim());
+  const client = chain.at(-1);
+  if (chain.some(address => !addressFamily(address)) ||
+      !contains(clientRange, client) || contains(config.excludedIPs, client)) {
+    throw new RequestError(403, 'Invalid trusted client address.');
+  }
+  return client;
+}
+
+function whois(socket, address) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ socketPath: socket,
+      path: WHOIS_PATH + encodeURIComponent(address),
+      headers: { Host: 'local-tailscaled.sock' },
+      signal: AbortSignal.timeout(2000) }, response => {
+      const chunks = [];
+      response.setEncoding('utf8');
+      response.on('error', reject);
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => {
+        if (response.statusCode !== 200) return reject(new Error('WhoIs request failed.'));
+        try { resolve(JSON.parse(chunks.join(''))); } catch { reject(new Error('Invalid WhoIs response.')); }
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function identityAllowed(data, config, address) {
+  const node = data?.Node;
+  const profile = data?.UserProfile;
+  if (!Number.isSafeInteger(node?.User) || node.User <= 0 || profile?.ID !== node.User) return false;
+  if (node.Sharer !== undefined && node.Sharer !== 0) return false;
+  if (node.Tags !== undefined && (!Array.isArray(node.Tags) || node.Tags.length !== 0)) return false;
+
+  if (typeof profile.LoginName !== 'string' || !profile.LoginName || /[\s\p{Cc}]/u.test(profile.LoginName)) return false;
+  const login = profile.LoginName.toLowerCase();
+  if (/^(tag|svc|service):/.test(login)) return false;
+  if (config.allowedUsers.length && !config.allowedUsers.includes(login)) return false;
+
+  const nodeName = typeof node.Name === 'string' ? node.Name.toLowerCase().replace(/\.$/, '') : '';
+  if (!validDnsName(nodeName) || !nodeName.endsWith('.' + config.tailnet)) return false;
+
+  // Compare with the directly assigned addresses, never with subnet routes.
+  if (!Array.isArray(node.Addresses)) return false;
+  const assigned = new BlockList();
+  for (const value of node.Addresses) {
+    const network = typeof value === 'string' ? parseNetwork(value) : null;
+    if (!network || !value.includes('/') || network.bits !== network.maxBits) return false;
+    assigned.addAddress(network.address, network.family);
+  }
+  return contains(assigned, address);
+}
+
+export function createTailscaleAuthenticator(env) {
+  const config = configured(env);
+  if (!config) return null;
+  return async req => {
+    const address = immediatePeer(req, config);
+    let data;
+    try { data = await whois(config.socket, address); } catch { throw new RequestError(403, 'Tailscale identity could not be verified.'); }
+    if (!identityAllowed(data, config, address)) throw new RequestError(403, 'Tailscale identity is not authorised.');
+  };
+}
+
+export const _test = { configured, immediatePeer };

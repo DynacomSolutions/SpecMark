@@ -6,73 +6,169 @@
     <meta name="description" content="SpecMark model benchmark and orchestration workspace" />
     <title>SpecMark · Benchmark workspace</title>
     <link rel="icon" href="/favicon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/src/ui/scenario-picker.css" />
+    <link rel="stylesheet" href="/src/ui/model-settings.css" />
   </head>
   <body>
-    <div class="app-shell">
-      <aside class="sidebar" aria-label="Workspace navigation">
-        <div class="brand"><span class="brand-mark">S</span><span>SpecMark</span><span class="beta">BETA</span></div>
-        <div class="workspace-picker"><span class="workspace-dot"></span><span>Model lab</span><span class="chevron">⌄</span></div>
-        <nav class="nav-group" aria-label="Primary">
-          <p class="nav-label">Workspace</p>
-          <a class="nav-item active" href="#run"><span class="nav-icon">◈</span>Run workspace</a>
-          <a class="nav-item" href="#scenarios"><span class="nav-icon">◇</span>Scenarios <span class="nav-count">12</span></a>
-          <a class="nav-item" href="#benchmarks"><span class="nav-icon">▦</span>Benchmarks</a>
-          <a class="nav-item" href="#history"><span class="nav-icon">↗</span>Run history</a>
-        </nav>
-        <nav class="nav-group" aria-label="Manage">
-          <p class="nav-label">Manage</p>
-          <a class="nav-item" href="#models"><span class="nav-icon">✦</span>Model catalogue</a>
-          <a class="nav-item" href="#routing"><span class="nav-icon">⌘</span>Routing recipes</a>
-          <a class="nav-item" href="#settings"><span class="nav-icon">⚙</span>Settings</a>
-        </nav>
-        <div class="sidebar-bottom">
-          <div class="gateway-status"><span class="status-dot live"></span><div><strong>AIS Gateway</strong><small>Connected · private network</small></div><span class="signal">◔</span></div>
-          <div class="user-chip"><span class="avatar avatar-user">TM</span><div><strong>Test operator</strong><small>Workspace owner</small></div><span class="more">•••</span></div>
-        </div>
-      </aside>
+    <svg class="icon-sprite" aria-hidden="true">
+      <symbol id="icon-import" viewBox="0 0 16 16"><path d="M8 2v9m0 0 3-3m-3 3L5 8M3 13h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-save" viewBox="0 0 16 16"><path d="M3 2h8l2 2v10H3zM5 2v4h5V2M5 11h6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-edit" viewBox="0 0 16 16"><path d="m3 11-.5 3 3-.5L13 6l-2.5-2.5zM9.5 4.5 12 7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-manage" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h10M6 3v2M10 7v2M7 11v2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+      <symbol id="icon-run" viewBox="0 0 16 16"><path d="m5 3 7 5-7 5z" fill="currentColor"/></symbol>
+      <symbol id="icon-reset" viewBox="0 0 16 16"><path d="M4 6a5 5 0 1 1 0 4M4 6V2m0 4h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+      <symbol id="icon-event" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m5.5 8 1.7 1.7L10.8 6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+      <symbol id="icon-shield" viewBox="0 0 16 16"><path d="M8 1.5 13 3.5v4c0 3-2 5.5-5 7-3-1.5-5-4-5-7v-4Z M5.5 8l1.6 1.6L10.5 6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-check" viewBox="0 0 16 16"><path d="m3 8 3.5 3.5L13 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-cross" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-clock" viewBox="0 0 16 16"><path d="M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM8 4.5V8l2.4 1.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-tool" viewBox="0 0 16 16"><path d="m5 5-3 3 3 3m6-6 3 3-3 3M9 3 7 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-thought" viewBox="0 0 16 16"><path d="M5.5 11c0-2-2-2.7-2-5a4.5 4.5 0 1 1 9 0c0 2.3-2 3-2 5h-5Zm1 3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-message" viewBox="0 0 16 16"><path d="M2 3h12v9H7l-4 2v-2H2ZM5 6h6M5 9h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-task" viewBox="0 0 16 16"><path d="M3 2h10v12H3ZM6 5h4M6 8h4M6 11h2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-layers" viewBox="0 0 16 16"><path d="M2 5 8 2l6 3-6 3ZM2 8l6 3 6-3M2 11l6 3 6-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-chart" viewBox="0 0 16 16"><path d="M2 2v12h12M5 10V8m3 2V4m3 6V6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-command" viewBox="0 0 16 16"><path d="M6 6H4a2 2 0 1 1 2-2v8a2 2 0 1 1-2-2h8a2 2 0 1 1-2 2V4a2 2 0 1 1 2 2H6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-enter" viewBox="0 0 16 16"><path d="M14 3v7H3m4 4-4-4 4-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="icon-mark" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></symbol>
+      <symbol id="icon-chevron" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></symbol>
+      <symbol id="icon-next" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></symbol>
+      <symbol id="icon-previous" viewBox="0 0 16 16"><path d="m10 4-4 4 4 4"/></symbol>
+      <symbol id="icon-stop" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor"/></symbol>
+      <symbol id="icon-copy" viewBox="0 0 16 16"><rect x="6" y="6" width="8" height="8" rx="1.5"/><path d="M10 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"/></symbol>
+      <symbol id="icon-history" viewBox="0 0 16 16"><path d="M2 3v4h4M2 7a6 6 0 1 1 1 4.4M8 5v3l2.4 1.4"/></symbol>
+      <symbol id="icon-expand" viewBox="0 0 16 16"><path d="M9 2h5v5M8.5 7.5 14 2M7 14H2V9m5.5-.5L2 14"/></symbol>
+      <symbol id="icon-collapse" viewBox="0 0 16 16"><path d="M14 6H10V2m0 4 4-4M2 10h4v4m0-4-4 4"/></symbol>
+      <symbol id="icon-model" viewBox="0 0 16 16"><path d="M2 4.5 8 1l6 3.5v7L8 15l-6-3.5ZM2 4.5l6 3.6 6-3.6M8 8.1V15"/></symbol>
+      <symbol id="icon-agent" viewBox="0 0 16 16"><path d="M8 5V2m-1 0h2M2 8H1m14 0h-1M5.5 8v2m5-2v2"/><rect x="2" y="5" width="12" height="9" rx="2"/></symbol>
+      <symbol id="icon-error" viewBox="0 0 16 16"><path d="M8 2 1 14h14zM8 6v3m0 2.5v.2"/></symbol>
+      <symbol id="icon-usage" viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="6" ry="2.3"/><path d="M2 4v8a6 2.3 0 0 0 12 0V4M2 8a6 2.3 0 0 0 12 0"/></symbol>
+      <symbol id="icon-cost" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.7"/><path d="M10 5.5H7a1.25 1.25 0 0 0 0 2.5h2a1.25 1.25 0 0 1 0 2.5H6M8 4v8"/></symbol>
+      <symbol id="icon-activity" viewBox="0 0 16 16"><path d="M1 8h3l2.5-6L10 14l2-6h3"/></symbol>
+      <symbol id="icon-branch" viewBox="0 0 16 16"><path d="M4 4v8m0-2c0-4 8-1 8-6"/><circle cx="4" cy="3" r="1.6"/><circle cx="4" cy="13" r="1.6"/><circle cx="12" cy="3" r="1.6"/></symbol>
+      <symbol id="icon-flask" viewBox="0 0 16 16"><path d="M5 2h6M6 2v4l-4 7q-.4 1 1 1h10q1.4 0 1-1l-4-7V2M4 9h8"/></symbol>
+      <symbol id="icon-image" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="1"/><circle cx="6" cy="6" r="1"/><path d="m3 12 4-4 2 2 2-2 3 4"/></symbol>
+      <symbol id="icon-search" viewBox="0 0 16 16"><circle cx="6.8" cy="6.8" r="4.8"/><path d="m10.5 10.5 4 4"/></symbol>
+    </svg>
 
-      <main class="main-content" id="run">
-        <header class="topbar"><div class="breadcrumbs"><span>Run workspace</span><span class="slash">/</span><strong>New comparison</strong></div><div class="top-actions"><button class="icon-button" aria-label="Notifications">♧<span class="notification-dot"></span></button><button class="avatar avatar-user" aria-label="Account">TM</button></div></header>
+    <header class="topbar" id="topbar">
+      <h1><svg class="icon brand" aria-hidden="true"><use href="#icon-mark"/></svg>SpecMark</h1>
+      <nav aria-label="Runs">
+        <button id="history" disabled title="Run history">
+          <svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg><span>History</span>
+        </button>
+        <button id="newRun" disabled title="New run">
+          <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span>New run</span>
+        </button>
+      </nav>
+    </header>
 
-        <section class="page-heading"><div><div class="eyebrow"><span class="eyebrow-mark">✦</span>MODEL EVALUATION</div><h1>Compare models with confidence.</h1><p>Turn a real prompt into a repeatable benchmark. Inspect every decision, measure the trade-offs, and keep the evidence.</p></div><div class="heading-actions"><button class="button secondary">Import scenario</button><button class="button primary" id="saveScenario">＋ Save scenario</button></div></section>
-
-        <section class="prompt-card panel" aria-labelledby="prompt-title">
-          <div class="prompt-card-head"><div><span class="step-label">01 / PROMPT</span><h2 id="prompt-title">What should the models solve?</h2></div><div class="prompt-meta"><span class="privacy-chip">◉ Anonymised fixture</span><span class="mono">SCN-014</span></div></div>
-          <textarea id="promptInput" aria-label="Benchmark prompt">Review this anonymised product brief and propose three implementation options. Explain the key trade-offs, identify risks, and recommend one option against the acceptance criteria.</textarea>
-          <div class="prompt-footer"><div class="prompt-tags"><button class="tag active">Product reasoning</button><button class="tag">No tools</button><button class="tag">Structured output</button><button class="tag add-tag">＋</button></div><div class="prompt-hint"><span class="kbd">⌘ ↵</span> to run</div></div>
-        </section>
-
-        <section class="setup-grid">
-          <div class="panel setup-panel"><div class="panel-head"><div><span class="step-label">02 / SCENARIO</span><h2>Evaluation setup</h2></div><button class="text-button">Edit scenario <span>↗</span></button></div>
-            <div class="scenario-row"><span class="scenario-icon">◎</span><div><strong>Product brief review</strong><small>Reasoning · consistency · decision quality</small></div><span class="scenario-state">Ready</span></div>
-            <div class="criteria-list"><div class="criteria-head"><span>Acceptance criteria</span><span class="mono">4 checks</span></div><label><input type="checkbox" checked /> Names at least three viable options</label><label><input type="checkbox" checked /> States concrete trade-offs</label><label><input type="checkbox" checked /> Addresses every supplied risk</label><label><input type="checkbox" checked /> Recommendation is traceable to criteria</label></div>
+    <main>
+      <section id="setupScreen" aria-label="Benchmark setup">
+        <form id="composer" aria-labelledby="setupTitle">
+          <h2 class="sr-only" id="setupTitle">New benchmark</h2>
+          <div class="setup-grid">
+            <section class="setup-column setup-brief" aria-labelledby="scenarioHeading">
+              <div class="setup-section-heading"><h3 class="setup-kicker" id="scenarioHeading">Scenario</h3><button type="button" id="browseScenarios" class="browse-scenarios" aria-haspopup="dialog">Browse scenarios <span aria-hidden="true">›</span></button></div>
+              <label class="scenario-picker setup-scenario">
+                <span class="sr-only">Scenario</span>
+                <select id="scenario" disabled></select>
+                <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
+              </label>
+              <div id="scenarioFeature" class="scenario-feature" aria-live="polite"></div>
+              <div class="scenario-step-heading">
+                <h4>Steps to run</h4>
+                <span id="scenarioScope" class="subtle" role="status"></span>
+                <button type="button" id="selectAllScenarioParts">Select all</button>
+              </div>
+              <div id="scenarioParts" class="scenario-parts" role="group" aria-label="Steps to run"></div>
+              <div class="prompt-composer">
+                <div class="prompt-heading">
+                  <label for="prompt">Prompt</label>
+                  <span class="subtle" id="revision"></span>
+                  <span id="custom" hidden>Edited · Manual review</span>
+                  <button type="button" id="restore" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg>Restore</button>
+                  <button type="button" id="expand" aria-expanded="false" aria-controls="prompt" title="Expand prompt" aria-label="Expand prompt"><svg class="icon" aria-hidden="true"><use href="#icon-expand"/></svg></button>
+                </div>
+                <textarea id="prompt" required disabled rows="9" spellcheck="false" placeholder="Choose a scenario or write a shared prompt"></textarea>
+              </div>
+              <div class="setup-checks">
+                <button type="button" id="criteria" aria-expanded="true" aria-controls="checklist" disabled><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks">Acceptance checks</span></button>
+                <section id="checklist" aria-label="Acceptance criteria"></section>
+              </div>
+              <section class="setup-run-settings" aria-labelledby="runSettingsHeading">
+                <h3 class="setup-kicker" id="runSettingsHeading">Run settings</h3>
+                <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
+                  <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
+                  <span>Answer automatically</span>
+                </label>
+                <p id="questionModeHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
+              </section>
+            </section>
+            <section class="setup-column setup-models" aria-labelledby="modelsHeading">
+              <div class="setup-section-heading"><h3 class="setup-kicker" id="modelsHeading">Models</h3><span class="subtle" id="modelSelectionSummary" role="status"></span></div>
+              <div class="setup-model-tools">
+                <label class="setup-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Filter models</span><input id="modelFilter" type="search" placeholder="Filter models" autocomplete="off" disabled></label>
+                <button type="button" id="selectAllModels" disabled>Select all</button>
+                <button type="button" id="clearModels" disabled>Clear</button>
+              </div>
+              <ul id="setupModelList" class="setup-model-list" aria-label="Available models"></ul>
+              <p id="modelFilterEmpty" class="subtle" hidden>No matching models.</p>
+            </section>
           </div>
-          <div class="panel setup-panel"><div class="panel-head"><div><span class="step-label">03 / MODELS</span><h2>Choose the lanes</h2></div><button class="text-button" id="manageModels">Manage <span>↗</span></button></div>
-            <div class="model-select-list">
-              <label class="model-select selected"><input type="checkbox" checked data-model="opus" /><span class="model-avatar opus">O</span><span><strong>Claude Opus 5.5</strong><small>Anthropic · frontier</small></span><span class="model-check">✓</span></label>
-              <label class="model-select selected"><input type="checkbox" checked data-model="astra" /><span class="model-avatar astra">A</span><span><strong>GPT-6 Astra</strong><small>OpenAI · frontier</small></span><span class="model-check">✓</span></label>
-              <label class="model-select selected"><input type="checkbox" checked data-model="helium" /><span class="model-avatar helium">H</span><span><strong>Gemini Helium</strong><small>Google · large</small></span><span class="model-check">✓</span></label>
-              <label class="model-select selected"><input type="checkbox" checked data-model="neon" /><span class="model-avatar neon">N</span><span><strong>Gemini Neon</strong><small>Google · frontier</small></span><span class="model-check">✓</span></label>
+          <div class="controls setup-actions">
+            <button type="button" id="settings" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg>Replay settings</button>
+            <button type="button" id="resumeRun" hidden><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg>Open current run</button>
+            <button type="submit" class="primary" id="runButton" aria-keyshortcuts="Control+Enter Meta+Enter" disabled><svg class="icon" aria-hidden="true"><use href="#icon-run"/></svg>Start</button>
+          </div>
+        </form>
+      </section>
+      <div class="notice" id="notice" role="alert" hidden></div>
+      <section id="runScreen" aria-label="Run results" hidden>
+        <div class="run-toolbar">
+          <div class="run-heading" id="runHeader">
+            <button id="backToSetup" type="button" title="Back to setup"><svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg>Setup</button>
+            <h2 id="runSummary"></h2>
+            <div class="run-state">
+              <span id="status" role="status">Connecting…</span>
+              <span id="mode" class="mode"></span>
             </div>
-            <div class="model-footer"><span><span class="status-dot ready"></span><b id="selectedCount">4</b> lanes selected</span><span class="mono">Concurrency 4</span></div>
+            <span id="runTiming" class="subtle" hidden></span>
+            <button type="button" id="waitingQuestions" aria-controls="lanes" hidden></button>
+            <button type="button" id="runCancel" hidden>Cancel run</button>
+            <details id="runPromptDetails"><summary><svg class="icon" aria-hidden="true"><use href="#icon-message"/></svg>Shared prompt<svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><p id="runPrompt" tabindex="0"></p></details>
+            <div id="navigation" hidden>
+              <button id="previous" aria-label="Previous model" title="Previous model"><svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg></button>
+              <button id="next" aria-label="Next model" title="Next model"><svg class="icon" aria-hidden="true"><use href="#icon-next"/></svg></button>
+            </div>
           </div>
-        </section>
+        </div>
+        <div class="lanes" id="lanes" role="region" aria-label="Model transcripts" tabindex="0"></div>
+        <section class="benchmark" id="benchmark" aria-label="Benchmark results" hidden></section>
+      </section>
+    </main>
 
-        <section class="run-toolbar"><div class="run-context"><span class="run-status-dot"></span><div><strong id="runState">Ready to run</strong><small>Baseline · independent lanes · same prompt</small></div></div><div class="run-actions"><button class="button ghost" id="resetRun">Reset</button><button class="button run-button" id="runButton"><span class="run-play">▶</span><span id="runButtonLabel">Run benchmark</span><span class="kbd dark">⌘ ↵</span></button></div></section>
-
-        <section class="results-section" aria-labelledby="results-title"><div class="results-head"><div><span class="step-label">04 / OBSERVE</span><h2 id="results-title">Parallel run</h2></div><div class="results-tools"><button class="view-toggle active" data-view="lanes">Lanes</button><button class="view-toggle" data-view="compare">Compare</button><span class="divider"></span><button class="icon-button small" aria-label="More options">•••</button></div></div>
-          <div class="lead-strip"><div class="lead-mark">L</div><div class="lead-copy"><div><strong>Lead evaluator</strong><span class="lead-model">SpecMark ruleset v0.1</span></div><p>Fan out the same prompt, collect evidence from each lane, then score the final answers against the acceptance criteria.</p></div><div class="lead-metrics"><span><b id="wallTime">00:00</b><small>wall time</small></span><span><b id="totalTokens">0</b><small>tokens</small></span><span><b id="totalCost">$0.00</b><small>estimated cost</small></span></div></div>
-          <div class="lane-grid" id="laneGrid"></div>
-        </section>
-
-        <section class="summary-panel panel"><div class="summary-head"><div><span class="step-label">05 / SCORE</span><h2>Cross-lane scorecard</h2></div><span class="pending-chip" id="scoreState">Awaiting run</span></div><div class="score-grid"><div class="score-overview"><div class="score-ring"><span id="overallScore">—</span><small>/ 100</small></div><div><strong>Overall benchmark score</strong><p>Weighted across quality, criteria coverage, and reliability.</p></div></div><div class="score-bars"><div class="score-line"><span>Decision quality</span><div class="bar"><i id="qualityBar" style="width:0%"></i></div><b id="qualityScore">—</b></div><div class="score-line"><span>Criteria coverage</span><div class="bar"><i id="coverageBar" style="width:0%"></i></div><b id="coverageScore">—</b></div><div class="score-line"><span>Efficiency</span><div class="bar"><i id="efficiencyBar" style="width:0%"></i></div><b id="efficiencyScore">—</b></div></div></div><div class="recommendation" id="recommendation"><span class="recommendation-icon">✦</span><div><strong>Run the benchmark to generate a recommendation.</strong><p>Scores are explainable. Every point links back to a criterion and a lane event.</p></div></div></section>
-        <footer class="footer"><span>SpecMark <span class="mono">v0.1</span></span><span>Public fixtures only · No sensitive data</span><span><a href="docs/benchmark-plan.md">Benchmark specification</a><span class="footer-dot">•</span><a href="#docs">API contract</a></span></footer>
-      </main>
-    </div>
+    <dialog id="dialog" aria-labelledby="dialogTitle">
+      <header>
+        <h2 id="dialogTitle"></h2>
+        <button id="dismiss" aria-label="Close dialog" title="Close dialog"><svg class="icon" aria-hidden="true"><use href="#icon-cross"/></svg></button>
+      </header>
+      <form id="dialogForm"></form>
+    </dialog>
+    <dialog id="scenarioLibrary" class="scenario-library" aria-labelledby="scenarioLibraryTitle">
+      <header>
+        <h2 id="scenarioLibraryTitle">Choose a scenario</h2>
+        <button type="button" id="closeScenarioLibrary" aria-label="Close scenario library" title="Close dialog"><svg class="icon" aria-hidden="true"><use href="#icon-cross"/></svg></button>
+      </header>
+      <label class="scenario-library-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Search scenarios</span><input id="scenarioLibrarySearch" type="search" placeholder="Search scenarios and steps" autocomplete="off"></label>
+      <div id="scenarioCategories" class="scenario-categories" role="group" aria-label="Scenario category"></div>
+      <div id="scenarioChoices" class="scenario-choices"></div>
+    </dialog>
+    <div id="announcement" class="sr-only" role="status"></div>
+    <noscript>Enable JavaScript to select a scenario and compare responses.</noscript>
     <script type="module" src="/src/app.js"></script>
   </body>
 </html>

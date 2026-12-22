@@ -1,0 +1,235 @@
+name: Build and publish private SpecMark image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Containerfile"
+      - ".dockerignore"
+      - "package.json"
+      - "package-lock.json"
+      - "index.html"
+      - "favicon.svg"
+      - "manifest.webmanifest"
+      - "icon-192.png"
+      - "icon-512.png"
+      - "THIRD_PARTY_NOTICES.md"
+      - "server/**"
+      - "src/**"
+      - "docs/**"
+      - ".github/workflows/private-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: specmark-private-image
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPOSITORY: ${{ vars.PRIVATE_IMAGE_REPOSITORY }}
+
+jobs:
+  image:
+    name: Build, scan and publish
+    if: >-
+      github.repository == 'DynacomSolutions/SpecMark' &&
+      github.event.repository.private == true &&
+      github.event.repository.fork == false &&
+      github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.PRIVATE_RUNNER_LABEL }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify privileged release target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REPOSITORY" = "DynacomSolutions/SpecMark" ] || {
+            echo 'Fork releases are disabled' >&2
+            exit 1
+          }
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo '::error::The checkout does not match the release source commit'
+            exit 1
+          fi
+          printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+            curl --fail --silent --show-error --header @- "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY" |
+            jq -e '.visibility == "private" and .fork == false and .default_branch == "main"' >/dev/null
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.24.0
+          cache: npm
+
+      - name: Run application checks
+        timeout-minutes: 10
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+
+      - name: Build or reuse the source image
+        id: image
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${REGISTRY_USER:?Runwarden registry user is required}"
+          : "${REGISTRY_PASSWORD:?Runwarden registry password is required}"
+          if [[ ! "${CI_REGISTRY_CACHE:-}" =~ ^[a-z0-9.-]+\.svc\.cluster\.local:[0-9]+$ ]]; then
+            echo "::error::CI_REGISTRY_CACHE must identify an internal registry service"
+            exit 1
+          fi
+          if [[ ! "$IMAGE_REPOSITORY" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo "::error::PRIVATE_IMAGE_REPOSITORY must be a single lowercase repository component"
+            exit 1
+          fi
+          repository="release/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE_REPOSITORY"
+          tag="sha-$GITHUB_SHA"
+          image="$CI_REGISTRY_CACHE/$repository:$tag"
+
+          # The broker's owner account can read release images. Only the OIDC account can write them.
+          scan_config="$(mktemp -d "$RUNNER_TEMP/specmark-scan-auth.XXXXXXXX")"
+          printf 'scan_config=%s\n' "$scan_config" >> "$GITHUB_OUTPUT"
+          read_auth="$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 -w 0)"
+          printf '::add-mask::%s\n' "$read_auth"
+          jq -n --arg host "$CI_REGISTRY_CACHE" --rawfile auth <(printf '%s' "$read_auth") \
+            '{auths: {($host): {auth: $auth}}}' > "$scan_config/config.json"
+
+          manifest_headers() {
+            printf 'Authorization: Basic %s\n' "$read_auth" |
+              curl --silent --show-error --max-time 30 --head --header @- \
+                --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+                --write-out '%{http_code}' "http://$CI_REGISTRY_CACHE/v2/$repository/manifests/$tag"
+          }
+
+          headers="$(manifest_headers)"
+          case "${headers##*$'\n'}" in
+            200) echo 'Reusing the image for this source commit' ;;
+            404)
+              : "${CI_BUILDKIT_TLS_DIR:?Runwarden BuildKit mutual TLS is required}"
+              : "${RUNWARDEN_RELEASE_LOGIN_URL:?Runwarden release login URL is required}"
+              : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC request token is required}"
+              : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub OIDC request URL is required}"
+              if [[ ! "${CI_BUILDKIT_ADDR:-}" =~ ^tcp://[a-zA-Z0-9.-]+:[0-9]+$ ]]; then
+                echo "::error::Expected a remote Runwarden BuildKit endpoint"
+                exit 1
+              fi
+              for file in ca.crt tls.crt tls.key; do
+                if [[ ! -s "$CI_BUILDKIT_TLS_DIR/$file" || ! -r "$CI_BUILDKIT_TLS_DIR/$file" ]]; then
+                  echo "::error::Runwarden BuildKit mutual TLS credentials are incomplete"
+                  exit 1
+                fi
+              done
+
+              # Exchange GitHub OIDC for the trusted default-branch release credential.
+              audience="$(jq -rn --arg value "${RUNWARDEN_RELEASE_LOGIN_AUDIENCE:-runwarden-registry}" '$value | @uri')"
+              oidc_token="$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+                curl --fail --silent --show-error --max-time 30 --header @- \
+                  "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" |
+                jq -er '.value | strings | select(length > 0)')"
+              printf '::add-mask::%s\n' "$oidc_token"
+              release_credentials="$(printf 'Authorization: Bearer %s\n' "$oidc_token" |
+                curl --fail --silent --show-error --max-time 30 --retry 5 --retry-connrefused \
+                  --request POST --header @- "$RUNWARDEN_RELEASE_LOGIN_URL")"
+              release_auth="$(jq -er '
+                [.username, .password] | select(all(.[]; type == "string" and length > 0))
+                | join(":") | @base64' <<< "$release_credentials")"
+              printf '::add-mask::%s\n' "$release_auth"
+              unset oidc_token release_credentials
+
+              # Limit release auth and Buildx state to this step's private directory.
+              build_config="$(mktemp -d "$RUNNER_TEMP/specmark-build-auth.XXXXXXXX")"
+              trap 'rm -rf -- "$build_config"' EXIT
+              export DOCKER_CONFIG="$build_config"
+              jq -n --arg host "$CI_REGISTRY_CACHE" --rawfile auth <(printf '%s' "$release_auth") \
+                '{auths: {($host): {auth: $auth}}}' > "$DOCKER_CONFIG/config.json"
+              unset release_auth
+
+              docker buildx create --name specmark-release --driver remote \
+                --driver-opt "cacert=$CI_BUILDKIT_TLS_DIR/ca.crt,cert=$CI_BUILDKIT_TLS_DIR/tls.crt,key=$CI_BUILDKIT_TLS_DIR/tls.key" \
+                "$CI_BUILDKIT_ADDR" >/dev/null
+              docker buildx inspect --bootstrap specmark-release >/dev/null
+              cache="$CI_REGISTRY_CACHE/buildcache/$repository:main"
+              docker buildx build --builder specmark-release --progress plain --file Containerfile \
+                --cache-from "type=registry,ref=$cache" \
+                --cache-to "type=registry,ref=$cache,mode=max,image-manifest=true,oci-mediatypes=true" \
+                --output "type=image,name=$image,push=true,oci-mediatypes=true" \
+                --metadata-file "$DOCKER_CONFIG/build-metadata.json" .
+              built_digest="$(jq -er '."containerimage.digest"' "$DOCKER_CONFIG/build-metadata.json")"
+              headers="$(manifest_headers)"
+              ;;
+            *) echo "::error::Registry manifest lookup failed (HTTP ${headers##*$'\n'})"; exit 1 ;;
+          esac
+          digest="$(awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' <<< "$headers")"
+          if [[ "${headers##*$'\n'}" != 200 || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ||
+                ( -n "${built_digest:-}" && "$digest" != "$built_digest" ) ]]; then
+            echo "::error::Registry did not return the expected image digest"
+            exit 1
+          fi
+          {
+            printf 'repository=%s\ntag=%s\ndigest=%s\n' "$repository" "$tag" "$digest"
+            printf 'scan_ref=%s/%s@%s\n' "$CI_REGISTRY_CACHE" "$repository" "$digest"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Scan published image
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        env:
+          DOCKER_CONFIG: ${{ steps.image.outputs.scan_config }}
+          TRIVY_IMAGE_SRC: remote
+          TRIVY_INSECURE: "true"
+        with:
+          image-ref: ${{ steps.image.outputs.scan_ref }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "1"
+
+      - name: Record scanned image
+        env:
+          IMAGE_REPOSITORY: ${{ steps.image.outputs.repository }}
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          jq -n --arg repository "$IMAGE_REPOSITORY" --arg tag "$IMAGE_TAG" \
+            --arg digest "$IMAGE_DIGEST" --arg source_sha "$GITHUB_SHA" \
+            '{repository: $repository, tag: $tag, digest: $digest, source_sha: $source_sha}' \
+            > "$RUNNER_TEMP/specmark-release.json"
+          {
+            echo '### Scanned SpecMark image'
+            echo "- Image: \`$IMAGE_REPOSITORY@$IMAGE_DIGEST\`"
+            echo "- Tag: \`$IMAGE_TAG\`"
+            echo "- Source commit: \`$GITHUB_SHA\`"
+            printf -- '- Actions artefact: %s (%s)\n' "\`specmark-release\`" "\`specmark-release.json\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload scanned image metadata
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: specmark-release
+          path: ${{ runner.temp }}/specmark-release.json
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Remove scanner credentials
+        if: ${{ always() && steps.image.outputs.scan_config != '' }}
+        env:
+          SCAN_CONFIG: ${{ steps.image.outputs.scan_config }}
+        run: |
+          rm -f -- "$SCAN_CONFIG/config.json"
+          rmdir -- "$SCAN_CONFIG"

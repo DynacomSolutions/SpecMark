@@ -1,0 +1,69 @@
+.setup-model-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+}
+
+.setup-model-name,
+.setup-reasoning-state,
+.setup-reasoning-advisory {
+  overflow-wrap: anywhere;
+}
+
+.setup-model-controls {
+  flex-wrap: wrap;
+  min-inline-size: 0;
+}
+
+.setup-model-controls select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.setup-reasoning-state {
+  grid-column: 1 / -1;
+  padding-inline-start: 1.65rem;
+  color: var(--subtle);
+  font-size: .8125rem;
+}
+
+.setup-reasoning-advisory {
+  margin-block: .25rem .65rem;
+  border-inline-start: 2px solid var(--line-strong);
+  padding-inline-start: .65rem;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.setup-reasoning-advisory p {
+  margin: 0;
+}
+
+.setup-reasoning-advisory.reasoning-mismatch {
+  border-inline-start-color: var(--waiting);
+  color: var(--waiting);
+}
+
+.setup-model-row.reasoning-mismatch .model-effort-select {
+  border-color: var(--waiting);
+  color: var(--waiting);
+}
+
+.setup-reasoning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+}
+
+.setup-reasoning-actions button {
+  color: var(--accent);
+}
+
+@media (max-width: 37rem) {
+  .setup-model-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .setup-model-controls {
+    justify-content: start;
+    padding-inline-start: 1.65rem;
+  }
+}
