@@ -1,6 +1,6 @@
 import { normalUsage, text } from './shared.js';
 
-const DEFAULT_MAX_TOKENS = 32768;
+const DEFAULT_MAX_TOKENS = 64000;
 const HIGH_EFFORT_MAX_TOKENS = 64000;
 const LEGACY_DEFAULT_MAX_TOKENS = 8192;
 
@@ -39,7 +39,7 @@ export const messages = {
   headers: { 'anthropic-version': '2023-06-01' },
   needsMaxTokens: true,
   resolveMaxTokens: (maxTokens, effort, explicit) => resolveClaudeMaxTokens(maxTokens, effort, { explicit }),
-  payload(model, prompt, { temperature, maxTokens, effort, instructions, nativeMode, explicitMaxTokens }, stream) {
+  payload(model, prompt, { temperature, maxTokens, effort, instructions, nativeMode, explicitMaxTokens, reasoningSummaries }, stream) {
     return {
       model,
       messages: [{ role: 'user', content: prompt }],
@@ -48,6 +48,7 @@ export const messages = {
       ...(instructions && { system: [{ type: 'text', text: instructions }] }),
       temperature,
       max_tokens: resolveClaudeMaxTokens(maxTokens, effort, { explicit: explicitMaxTokens === true }),
+      ...(reasoningSummaries && temperature === undefined && { thinking: { type: 'adaptive', display: 'summarized' } }),
       ...(effort !== undefined && { output_config: { effort } }),
     };
   },

@@ -169,22 +169,52 @@ function appendCode(code, text, language) {
   }
 }
 
-function appendCodeBlock(answer, block) {
+function appendCodeBlock(answer, block, index, options) {
   const wrapper = node('div', 'answer-code');
+  if (wrapper.dataset) wrapper.dataset.codeIndex = String(index);
+  wrapper.setAttribute('data-code-index', String(index));
   const header = node('div', 'code-header');
-  header.append(node('span', 'code-language', block.language || 'code'));
-  const lineCount = block.text.split(/\r\n?|\n/).length;
+  const meta = node('div', 'code-meta');
+  meta.append(node('span', 'code-language', block.language || 'code'));
+  const lineCount = block.text ? block.text.replace(/\r?\n$/, '').split(/\r\n?|\n/).length : 0;
+  meta.append(node('span', 'code-lines', `${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`));
+  if (options.streaming && options.isLastCodeBlock) {
+    meta.append(node('span', 'code-streaming', 'Streaming…'));
+  }
+  header.append(meta);
+
+  const actions = node('div', 'code-actions');
+  if (options.showCopy) {
+    const copy = node('button', 'code-copy', 'Copy');
+    copy.setAttribute('type', 'button');
+    copy.addEventListener?.('click', async () => {
+      try {
+        await navigator?.clipboard?.writeText(block.text);
+        copy.textContent = 'Copied';
+        options.onCopy?.('Code copied.');
+        setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+      } catch {
+        copy.textContent = 'Copy';
+      }
+    });
+    actions.append(copy);
+  }
+
   if (lineCount > 12) {
-    const toggle = node('button', 'code-toggle', 'Expand');
+    const initiallyExpanded = Boolean(options.expandedBlocks?.get(index));
+    if (initiallyExpanded) wrapper.classList?.toggle('expanded', true);
+    const toggle = node('button', 'code-toggle', initiallyExpanded ? 'Collapse' : 'Expand');
     toggle.setAttribute('type', 'button');
-    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-expanded', String(initiallyExpanded));
     toggle.addEventListener?.('click', () => {
       const expanded = wrapper.classList?.toggle('expanded') ?? false;
       toggle.setAttribute('aria-expanded', String(expanded));
       toggle.textContent = expanded ? 'Collapse' : 'Expand';
+      options.onToggleExpand?.(index, expanded);
     });
-    header.append(toggle);
+    actions.append(toggle);
   }
+  header.append(actions);
   wrapper.append(header);
   const pre = node('pre');
   pre.setAttribute('tabindex', '0');
@@ -195,12 +225,26 @@ function appendCodeBlock(answer, block) {
   answer.append(wrapper);
 }
 
-export function renderRichAnswer(text) {
+export function renderRichAnswer(text, options = {}) {
   const answer = node('div', 'answer');
   const source = typeof text === 'string' ? text : String(text ?? '');
-  for (const block of answerBlocks(source)) {
-    if (block.kind === 'code') appendCodeBlock(answer, block);
-    else appendProse(answer, block.text);
+  const blocks = answerBlocks(source);
+  let lastCodeBlockIndex = -1;
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (blocks[i].kind === 'code') lastCodeBlockIndex = i;
+  }
+  let codeIndex = 0;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    if (block.kind === 'code') {
+      appendCodeBlock(answer, block, codeIndex, {
+        ...options,
+        isLastCodeBlock: i === lastCodeBlockIndex,
+      });
+      codeIndex += 1;
+    } else {
+      appendProse(answer, block.text);
+    }
   }
   return answer;
 }

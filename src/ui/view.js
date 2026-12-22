@@ -1,6 +1,6 @@
 import { creativeBriefs } from '../scenarios/creative-briefs.js';
 import {
-  checkSummary, costText, duration, firstPassClean, formatNumber, isActive, modeLabel, money,
+  checkSummary, compactElapsed, costText, duration, firstPassClean, formatNumber, isActive, modeLabel, money,
   rankedLanes, ratingLabels, resourceRows, runTotals, sumIfKnown, timeline, wallMs,
 } from './runs.js';
 import { providerLogo } from './logos.js';
@@ -77,10 +77,72 @@ function metric(symbol, value, legend) {
   return cell;
 }
 
-function buildActivity(activity, run, lane, editor, answer, busy) {
+function parseTime(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function laneStartedAtMs(run, lane) {
+  return parseTime(lane?.startedAt) ?? parseTime(run?.startedAt) ?? parseTime(run?.createdAt);
+}
+
+function isLaneConnected(run, lane) {
+  const laneId = lane?.id ?? lane?.modelId;
+  const events = run?.events ?? [];
+  if (lane?.metrics?.responseModel) return true;
+  return events.some(event => (event.laneId === laneId || event.laneId === lane?.modelId) && (
+    event.type === 'usage.recorded'
+    || event.type === 'message_start'
+    || event.type === 'response.created'
+    || event.type === 'response.in_progress'
+    || event.type === 'tool.called'
+  ));
+}
+
+function formatThoughtDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 1000) return '<1s';
+  return compactElapsed(ms);
+}
+
+function reasoningTiming(item, activity, index, run, lane, liveThinking, now) {
+  const startMs = parseTime(item.occurredAt) ?? laneStartedAtMs(run, lane);
+  if (liveThinking) {
+    return {
+      startMs,
+      elapsedMs: startMs !== null ? Math.max(0, now - startMs) : null,
+      durationMs: null,
+    };
+  }
+  const nextEvent = activity.slice(index + 1).find(next => parseTime(next.occurredAt) !== null);
+  const endMs = parseTime(nextEvent?.occurredAt) ?? parseTime(lane?.finishedAt) ?? parseTime(item.endedAt);
+  return {
+    startMs,
+    elapsedMs: null,
+    durationMs: startMs !== null && endMs !== null ? Math.max(0, endMs - startMs) : null,
+  };
+}
+
+export function updateLiveTimers(root, now = Date.now()) {
+  if (!root?.querySelectorAll) return;
+  for (const timer of root.querySelectorAll('[data-timer-start]')) {
+    const startMs = Number(timer.dataset?.timerStart ?? timer.getAttribute?.('data-timer-start'));
+    if (!Number.isFinite(startMs)) continue;
+    const prefix = timer.dataset?.timerPrefix ?? timer.getAttribute?.('data-timer-prefix') ?? '';
+    timer.textContent = `${prefix}${compactElapsed(Math.max(0, now - startMs))}`;
+  }
+}
+
+function buildActivity(activity, run, lane, editor, answer, busy, options = {}) {
+  const { announce, expandedCodeBlocks, onToggleCodeExpand, now = Date.now() } = options;
   const thread = element('div', 'chat-activity');
   const routine = item => item.type.startsWith('tool.')
     || item.type.startsWith('lane.') || item.type === 'agent.started';
+  let lastOutputDeltaIndex = -1;
+  for (let i = 0; i < activity.length; i += 1) {
+    if (activity[i].type === 'output.delta') lastOutputDeltaIndex = i;
+  }
   for (let index = 0; index < activity.length; index += 1) {
     const item = activity[index];
     if (item.type === 'reasoning.summary') {
@@ -88,8 +150,18 @@ function buildActivity(activity, run, lane, editor, answer, busy) {
       const hasLaterOutput = activity.slice(index + 1)
         .some(next => next.type === 'output.delta' || next.type === 'agent.completed');
       const liveThinking = lane?.status === 'running' && !hasLaterOutput && !lane?.output?.trim();
-      const details = disclosure('thought', liveThinking ? 'Thinking…' : 'Thinking');
-      details.className = 'reasoning-block';
+      const timing = reasoningTiming(item, activity, index, run, lane, liveThinking, now);
+      const labelNode = element('span', liveThinking ? 'reasoning-label reasoning-shimmer' : 'reasoning-label',
+        liveThinking ? 'Thinking…'
+          : (formatThoughtDuration(timing.durationMs) ? `Thought for ${formatThoughtDuration(timing.durationMs)}` : 'Thought'));
+      let elapsedNode = null;
+      if (liveThinking && timing.startMs !== null) {
+        elapsedNode = element('span', 'reasoning-elapsed', `· ${compactElapsed(timing.elapsedMs)}`);
+        elapsedNode.dataset.timerStart = String(timing.startMs);
+        elapsedNode.dataset.timerPrefix = '· ';
+      }
+      const summary = element('summary', '', icon('thought'), labelNode, elapsedNode, icon('chevron'));
+      const details = element('details', liveThinking ? 'reasoning-block is-thinking' : 'reasoning-block', summary);
       details.dataset.entry = `reasoning-${item.sequence ?? index}`;
       details.dataset.type = 'reasoning.summary';
       details.open = liveThinking;
@@ -116,6 +188,7 @@ function buildActivity(activity, run, lane, editor, answer, busy) {
       while (index + 1 < activity.length && routine(activity[index + 1])) group.push(activity[++index]);
       const count = `${group.length} update${group.length === 1 ? '' : 's'}`;
       const details = disclosure('activity', 'Activity', element('span', 'subtle', count));
+      details.className = 'activity-disclosure';
       details.dataset.entry = `activity-${group[0].sequence ?? index}`;
       details.dataset.type = 'activity';
       for (const entry of group) {
@@ -130,7 +203,21 @@ function buildActivity(activity, run, lane, editor, answer, busy) {
     }
     if (!item.text && !item.image) continue;
     if (item.type === 'output.delta') {
-      thread.append(renderAnswer(item.text));
+      const isStreaming = lane?.status === 'running' && index === lastOutputDeltaIndex;
+      const message = element('div', isStreaming ? 'chat-message is-streaming' : 'chat-message',
+        renderAnswer(item.text, {
+          streaming: isStreaming,
+          showCopy: true,
+          expandedBlocks: expandedCodeBlocks,
+          onToggleExpand: onToggleCodeExpand,
+          onCopy: announce,
+        }));
+      if (isStreaming) {
+        const pulse = element('span', 'status-pulse');
+        pulse.setAttribute('aria-hidden', 'true');
+        message.append(element('div', 'chat-streaming-indicator', pulse, element('span', '', 'Streaming…')));
+      }
+      thread.append(message);
       continue;
     }
     const entry = disclosure(item.icon, item.title);
@@ -138,7 +225,7 @@ function buildActivity(activity, run, lane, editor, answer, busy) {
     entry.dataset.type = item.type;
     entry.open = item.icon === 'error' || Boolean(item.image);
     if (item.text) entry.append(item.type === 'agent.completed'
-      ? renderAnswer(item.text) : element('p', 'event-text', item.text));
+      ? renderAnswer(item.text, { showCopy: true, onCopy: announce }) : element('p', 'event-text', item.text));
     if (item.image) {
       const image = element('img', 'attachment');
       image.src = item.image;
@@ -248,7 +335,8 @@ function evidenceFor(run, lane, reviews) {
   return details;
 }
 
-function buildLane(run, lane, model, announce, editor, answer, busy) {
+export function buildLane(run, lane, model, announce, editor, answer, busy, options = {}) {
+  const { expandedCodeBlocks, onToggleCodeExpand, now = Date.now() } = options;
   const heading = element('h3', '', modelName(model));
   const article = element('article', 'lane');
   const status = waitingForLane(run, lane) ? 'waiting' : lane.status;
@@ -257,7 +345,9 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   article.setAttribute('aria-label', model.label ?? model.id);
   article.append(element('header', 'lane-header', heading, stateLabel(status)));
   const activity = timeline(run, lane);
-  const body = element('div', 'transcript', buildActivity(activity, run, lane, editor, answer, busy));
+  const body = element('div', 'transcript', buildActivity(activity, run, lane, editor, answer, busy, {
+    announce, expandedCodeBlocks, onToggleCodeExpand, now,
+  }));
   if (run.id) {
     body.tabIndex = 0;
     body.setAttribute('role', 'region');
@@ -267,14 +357,34 @@ function buildLane(run, lane, model, announce, editor, answer, busy) {
   const hasThinking = activity.some(item => item.type === 'reasoning.summary' && item.text?.trim());
   const completed = lane.status === 'completed';
   if (lane.output?.trim() && (completed || !hasStream)) {
-    const response = renderAnswer(lane.output);
+    const response = renderAnswer(lane.output, {
+      streaming: false,
+      showCopy: true,
+      expandedBlocks: expandedCodeBlocks,
+      onToggleExpand: onToggleCodeExpand,
+      onCopy: announce,
+    });
     const title = completed ? 'Final response' : 'Partial response';
-    body.append(element('h4', 'response-heading', icon('message'), element('span', '', title),
-      copyResponse(lane.output, response, announce)), response);
+    const message = element('div', 'chat-message chat-message-final',
+      element('h4', 'response-heading', icon('message'), element('span', '', title),
+        copyResponse(lane.output, response, announce)),
+      response);
+    body.append(message);
   } else if (completed) {
     body.append(element('p', 'subtle', 'No text returned.'));
   } else if (lane.status === 'running' && !hasStream && !hasThinking && !activity.some(item => item.question)) {
-    body.append(element('p', 'pending', 'Waiting for output…'));
+    const connected = isLaneConnected(run, lane);
+    const startMs = laneStartedAtMs(run, lane);
+    const elapsedMs = startMs !== null ? Math.max(0, now - startMs) : 0;
+    const pulse = element('span', 'status-pulse');
+    pulse.setAttribute('aria-hidden', 'true');
+    const label = element('span', 'chat-status-label reasoning-shimmer',
+      connected ? 'Connected · model is thinking…' : 'Connecting to provider…');
+    const timer = element('span', 'chat-elapsed', compactElapsed(elapsedMs));
+    if (startMs !== null) timer.dataset.timerStart = String(startMs);
+    const statusRow = element('div', 'chat-status-row', pulse, label, timer);
+    statusRow.dataset.phase = connected ? 'thinking' : 'connecting';
+    body.append(statusRow);
   }
   article.append(body);
   return article;
@@ -410,12 +520,18 @@ export function isNearBottom(element, threshold = STICKY_SCROLL_THRESHOLD_PX) {
 
 export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX) {
   const stickyByLane = new Map();
+  const codeStickyByKey = new Map();
+  const codeExpandedByLane = new Map();
+  const userToggledDetails = new Map();
   let runId = null;
 
   function syncRun(nextRunId) {
     if (runId !== nextRunId) {
       runId = nextRunId ?? null;
       stickyByLane.clear();
+      codeStickyByKey.clear();
+      codeExpandedByLane.clear();
+      userToggledDetails.clear();
     }
   }
 
@@ -423,14 +539,68 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
     return stickyByLane.has(laneId) ? stickyByLane.get(laneId) : true;
   }
 
+  function isCodeSticky(laneId, codeIndex) {
+    const key = `${laneId}:${codeIndex}`;
+    return codeStickyByKey.has(key) ? codeStickyByKey.get(key) : true;
+  }
+
+  function expandedCodes(laneId) {
+    if (!codeExpandedByLane.has(laneId)) codeExpandedByLane.set(laneId, new Map());
+    return codeExpandedByLane.get(laneId);
+  }
+
+  function setCodeExpanded(laneId, codeIndex, expanded) {
+    expandedCodes(laneId).set(codeIndex, Boolean(expanded));
+  }
+
+  function setDetailToggled(laneId, entry, open) {
+    if (!entry) return;
+    userToggledDetails.set(`${laneId}:${entry}`, Boolean(open));
+  }
+
+  function detailToggle(laneId, entry) {
+    if (!entry) return undefined;
+    const key = `${laneId}:${entry}`;
+    return userToggledDetails.has(key) ? userToggledDetails.get(key) : undefined;
+  }
+
   function bind(laneId, transcript) {
     if (!stickyByLane.has(laneId)) stickyByLane.set(laneId, true);
     transcript.addEventListener?.('scroll', () => {
       stickyByLane.set(laneId, isNearBottom(transcript, threshold));
     }, { passive: true });
+    const codeBlocks = transcript.querySelectorAll?.('.answer-code') ?? [];
+    for (let i = 0; i < codeBlocks.length; i += 1) {
+      const block = codeBlocks[i];
+      const pre = block.querySelector?.('pre');
+      if (!pre) continue;
+      const rawIndex = block.dataset?.codeIndex ?? block.getAttribute?.('data-code-index');
+      const codeIndex = rawIndex !== undefined && rawIndex !== null ? Number(rawIndex) : i;
+      const key = `${laneId}:${codeIndex}`;
+      if (!codeStickyByKey.has(key)) codeStickyByKey.set(key, true);
+      pre.addEventListener?.('scroll', () => {
+        codeStickyByKey.set(key, isNearBottom(pre, threshold));
+      }, { passive: true });
+    }
   }
 
-  function apply(laneId, transcript, previousScrollTop, { follow = true } = {}) {
+  function applyCodeScrolls(laneId, transcript, { streaming = false, previousCodeScrollTops } = {}) {
+    const codeBlocks = transcript.querySelectorAll?.('.answer-code') ?? [];
+    for (let i = 0; i < codeBlocks.length; i += 1) {
+      const block = codeBlocks[i];
+      const pre = block.querySelector?.('pre');
+      if (!pre) continue;
+      const rawIndex = block.dataset?.codeIndex ?? block.getAttribute?.('data-code-index');
+      const codeIndex = rawIndex !== undefined && rawIndex !== null ? Number(rawIndex) : i;
+      if (streaming && isCodeSticky(laneId, codeIndex)) {
+        pre.scrollTop = pre.scrollHeight;
+      } else if (previousCodeScrollTops?.has(codeIndex)) {
+        pre.scrollTop = previousCodeScrollTops.get(codeIndex);
+      }
+    }
+  }
+
+  function apply(laneId, transcript, previousScrollTop, { follow = true, streaming = false, previousCodeScrollTops } = {}) {
     if (follow && isSticky(laneId)) {
       const pinToBottom = () => {
         if (!isSticky(laneId)) return;
@@ -439,6 +609,7 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
         const reasoningBlocks = transcript.querySelectorAll?.('.reasoning-block[open] .reasoning-content') ?? [];
         const activeReasoning = reasoningBlocks[reasoningBlocks.length - 1];
         if (activeReasoning) activeReasoning.scrollTop = activeReasoning.scrollHeight;
+        applyCodeScrolls(laneId, transcript, { streaming, previousCodeScrollTops });
       };
       pinToBottom();
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(pinToBottom);
@@ -447,9 +618,19 @@ export function createStickyScrollTracker(threshold = STICKY_SCROLL_THRESHOLD_PX
     if (typeof previousScrollTop === 'number') {
       transcript.scrollTop = previousScrollTop;
     }
+    applyCodeScrolls(laneId, transcript, { streaming, previousCodeScrollTops });
+    if (streaming && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if (transcript.isConnected === false) return;
+        applyCodeScrolls(laneId, transcript, { streaming, previousCodeScrollTops });
+      });
+    }
   }
 
-  return { syncRun, isSticky, bind, apply };
+  return {
+    syncRun, isSticky, isCodeSticky, expandedCodes, setCodeExpanded,
+    setDetailToggled, detailToggle, bind, apply,
+  };
 }
 
 function scrollTrackerFor(lanes) {
@@ -841,13 +1022,23 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   let focus;
   for (const lane of snapshot.lanes) {
     const model = modelFor(lane.modelId);
-    const node = buildLane(snapshot, lane, model, announce, editor, answer, busy);
+    const node = buildLane(snapshot, lane, model, announce, editor, answer, busy, {
+      expandedCodeBlocks: scrollTracker.expandedCodes(lane.modelId),
+      onToggleCodeExpand: (codeIndex, expanded) => scrollTracker.setCodeExpanded(lane.modelId, codeIndex, expanded),
+    });
     const transcript = node.querySelector('.transcript');
     const old = previous.get(lane.modelId);
     let previousScrollTop;
+    const previousCodeScrollTops = new Map();
     if (sameRun && old) {
       const previousTranscript = old.querySelector('.transcript');
       previousScrollTop = previousTranscript?.scrollTop;
+      const oldCodeBlocks = previousTranscript?.querySelectorAll('.answer-code') ?? [];
+      for (let i = 0; i < oldCodeBlocks.length; i += 1) {
+        const pre = oldCodeBlocks[i].querySelector('pre');
+        const idx = Number(oldCodeBlocks[i].dataset.codeIndex ?? i);
+        if (pre) previousCodeScrollTops.set(idx, pre.scrollTop);
+      }
       if (previousTranscript === document.activeElement) focus = transcript;
       if (questionFocus && old.contains(document.activeElement)) focus = transcript;
       if (old.querySelector('.copy-response') === document.activeElement) {
@@ -856,13 +1047,25 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
       const expanded = new Map([...old.querySelectorAll('details')].map(d => [d.dataset.entry, d.open]));
       const active = old.contains(document.activeElement) ? document.activeElement.closest('details')?.dataset.entry : null;
       for (const details of node.querySelectorAll('details')) {
-        if (expanded.has(details.dataset.entry)) details.open = expanded.get(details.dataset.entry);
-        if (details.dataset.entry === active) focus = details.querySelector('summary');
+        const entry = details.dataset.entry;
+        const userChoice = scrollTracker.detailToggle(lane.modelId, entry);
+        if (userChoice !== undefined) {
+          details.open = userChoice;
+        } else if (details.dataset.type !== 'reasoning.summary' && expanded.has(entry)) {
+          details.open = expanded.get(entry);
+        }
+        if (entry === active) focus = details.querySelector('summary');
       }
+    }
+    for (const details of node.querySelectorAll('details[data-entry]')) {
+      const summary = details.querySelector(':scope > summary') ?? details.querySelector('summary');
+      summary?.addEventListener('click', () => {
+        scrollTracker.setDetailToggled(lane.modelId, details.dataset.entry, !details.open);
+      });
     }
     if (transcript) {
       scrollTracker.bind(lane.modelId, transcript);
-      scrollTargets.push([lane.modelId, transcript, previousScrollTop]);
+      scrollTargets.push([lane.modelId, transcript, previousScrollTop, lane.status === 'running', previousCodeScrollTops]);
     }
     fragment.append(node);
   }
@@ -879,8 +1082,8 @@ export function showRun({ run, selected, modelFor, lanes, benchmarkPanel, review
   showBenchmark(benchmarkPanel, run, modelFor, review, saveReview, lanes);
   lanes.scrollLeft = sameRun ? left : 0;
   const follow = Boolean(run && (isActive(run) || sameRun));
-  for (const [laneId, transcript, previousScrollTop] of scrollTargets) {
-    scrollTracker.apply(laneId, transcript, previousScrollTop, { follow });
+  for (const [laneId, transcript, previousScrollTop, streaming, previousCodeScrollTops] of scrollTargets) {
+    scrollTracker.apply(laneId, transcript, previousScrollTop, { follow, streaming, previousCodeScrollTops });
   }
   focus?.focus({ preventScroll: true });
   editor.restore(lanes, questionFocus);

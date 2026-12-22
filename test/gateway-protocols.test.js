@@ -103,9 +103,9 @@ test('routes Responses to Messages with separate app credentials and private rou
   assert.deepEqual(result.metrics.models.map(model => model.effectiveSettings.stream), [true, false]);
   assert.ok(result.metrics.latencyMs >= result.metrics.ttftMs && result.metrics.ttftMs >= 0);
   assert.deepEqual(events.filter(event => event.type === 'output.delta').map(event => event.text), ['Draft: café']);
-  assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['Public summary.', 'raw Anthropic thought']);
+  assert.deepEqual(events.filter(event => event.type === 'reasoning.summary').map(event => event.text), ['raw thought', 'Public summary.', 'raw Anthropic thought']);
   assert.deepEqual(events.filter(event => event.type === 'tool.called').map(event => [event.tool, event.toolCallId]), [['lookup', 'safe-call']]);
-  assert.doesNotMatch(JSON.stringify({ result, events, models: gateway.models }), /private|raw thought|example-key|sample-writer|sample-reviewer/);
+  assert.doesNotMatch(JSON.stringify({ result, events, models: gateway.models }), /private|example-key|sample-writer|sample-reviewer/);
   assert.doesNotMatch(JSON.stringify(gateway.models), /imaginary/);
 });
 
@@ -291,7 +291,7 @@ test('rejects invalid routes, aliases and route steps before sending a request',
     assert.equal(gateway.configured, false);
     await assert.rejects(gateway.run({ modelId: 'writer' }), { code: 'NOT_CONFIGURED' });
   }
-  const needsLimit = createGateway(env([{ ...reviewer, maxTokens: undefined }]), fetch);
+  const needsLimit = createGateway(env([{ ...reviewer, maxTokens: undefined, allowMaxTokens: false }]), fetch);
   await assert.rejects(needsLimit.run({ modelId: 'reviewer' }), error => {
     assert.equal(error.code, 'INVALID_SETTINGS');
     assert.equal(error.metrics.knownCostUsd, null);
@@ -428,7 +428,7 @@ test('Anthropic messages handles thinking_delta, stop_reason, and raises default
   // Adequate max_tokens for high/max effort and default floor when legacy 8192 or omitted.
   assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'max' }, true).max_tokens, 64000);
   assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'high' }, true).max_tokens, 64000);
-  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'low' }, true).max_tokens, 32768);
+  assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 8192, effort: 'low' }, true).max_tokens, 64000);
   assert.equal(messages.payload('claude-opus-5-5', 'hi', { effort: 'max' }, true).max_tokens, 64000);
   assert.equal(messages.payload('claude-opus-5-5', 'hi', { maxTokens: 4096, effort: 'max', explicitMaxTokens: true }, true).max_tokens, 4096);
 
@@ -530,4 +530,122 @@ test('streams reasoning.summary across responses (default on), messages, gemini,
 
   await gateway.run({ modelId: 'gemini-zero', prompt: 'Hi', settings: { effort: 'off' } });
   assert.deepEqual(calls[4].body.generationConfig.thinkingConfig, { thinkingBudget: 0 });
+});
+
+test('Anthropic messages enables adaptive summarized thinking unless temperature is set or reasoningSummaries is false', async () => {
+  const withThinking = messages.payload('claude-sonnet-5-6', 'hi', { reasoningSummaries: true }, true);
+  assert.deepEqual(withThinking.thinking, { type: 'adaptive', display: 'summarized' });
+  assert.equal(withThinking.max_tokens, 64000);
+
+  const withTemp = messages.payload('claude-sonnet-5-6', 'hi', { reasoningSummaries: true, temperature: 0.3 }, true);
+  assert.equal(withTemp.thinking, undefined);
+  assert.equal(withTemp.temperature, 0.3);
+
+  const optedOut = messages.payload('claude-sonnet-5-6', 'hi', { reasoningSummaries: false }, true);
+  assert.equal(optedOut.thinking, undefined);
+
+  const calls = [];
+  const claudeLive = {
+    id: 'claude-live', protocol: 'anthropic-messages', route: '/gateway/claude-live/v1',
+    upstreamModel: 'claude-sonnet-5-6', credential: 'REVIEWER',
+  };
+  const claudeQuiet = {
+    ...claudeLive, id: 'claude-quiet', reasoningSummaries: false,
+  };
+  const gateway = createGateway(env([claudeLive, claudeQuiet]), async (_url, { body }) => {
+    calls.push(JSON.parse(body));
+    return sse([
+      frame({ type: 'message_start', message: { model: 'claude-sonnet-5-6', usage: { input_tokens: 10, output_tokens: 1 } } }),
+      frame({ type: 'content_block_start', content_block: { type: 'thinking', thinking: 'Start ' } }),
+      frame({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'more.' } }),
+      frame({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Answer.' } }),
+      frame({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 12 } }),
+      frame({}, 'message_stop'),
+    ], 'text/event-stream');
+  });
+
+  const events = [];
+  const result = await gateway.run({ modelId: 'claude-live', prompt: 'Hi', onEvent: e => events.push(e) });
+  assert.equal(result.output, 'Answer.');
+  assert.deepEqual(calls[0].thinking, { type: 'adaptive', display: 'summarized' });
+  assert.equal(calls[0].max_tokens, 64000);
+  assert.equal(events.filter(e => e.type === 'reasoning.summary').map(e => e.text).join(''), 'Start more.');
+
+  await gateway.run({ modelId: 'claude-quiet', prompt: 'Hi' });
+  assert.equal(calls[1].thinking, undefined);
+});
+
+test('Responses frame parses all reasoning summary and text stream events without duplicating snapshot summaries', async () => {
+  const { responses } = await import('../server/providers/responses.js');
+  assert.deepEqual(
+    responses.frame({ type: 'response.reasoning_summary_text.delta', delta: 'Summary delta' }),
+    { summaries: ['Summary delta'] },
+  );
+  assert.deepEqual(
+    responses.frame({ type: 'response.reasoning_text.delta', delta: 'Reasoning delta' }),
+    { summaries: ['Reasoning delta'] },
+  );
+  assert.deepEqual(
+    responses.frame({ type: 'response.reasoning_summary_part.added', part: { text: 'Part text' } }),
+    { summaries: ['Part text'] },
+  );
+  assert.deepEqual(
+    responses.frame({
+      type: 'response.output_item.done',
+      item: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Done summary' }] },
+    }),
+    { summaries: ['Done summary'], snapshot: true },
+  );
+
+  // When delta events already streamed reasoning, output_item.done snapshot is not duplicated.
+  const events = [];
+  const gateway = createGateway(env([writer]), async () => sse([
+    frame({ type: 'response.reasoning_summary_text.delta', delta: 'Chunk 1. ' }),
+    frame({ type: 'response.reasoning_text.delta', delta: 'Chunk 2.' }),
+    frame({ type: 'response.output_item.done', item: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Chunk 1. Chunk 2.' }] } }),
+    frame({ type: 'response.output_text.delta', delta: 'Final.' }),
+    frame({ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Final.' }] }] } }),
+  ]));
+  await gateway.run({ modelId: 'writer', prompt: 'Hi', onEvent: e => events.push(e) });
+  assert.deepEqual(events.filter(e => e.type === 'reasoning.summary').map(e => e.text), ['Chunk 1. ', 'Chunk 2.']);
+
+  // When only output_item.done carries reasoning summary (no prior deltas), emit it once.
+  const snapshotEvents = [];
+  const snapshotGateway = createGateway(env([writer]), async () => sse([
+    frame({ type: 'response.output_item.done', item: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Only snapshot.' }] } }),
+    frame({ type: 'response.output_text.delta', delta: 'Final.' }),
+    frame({ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Final.' }] }] } }),
+  ]));
+  await snapshotGateway.run({ modelId: 'writer', prompt: 'Hi', onEvent: e => snapshotEvents.push(e) });
+  assert.deepEqual(snapshotEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text), ['Only snapshot.']);
+});
+
+test('dynamically discovered claude-fable-5-2 resolves to max_tokens 64000 by default and respects explicit overrides', async () => {
+  const requests = [];
+  const gateway = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
+  }, async (url, init) => {
+    const pathname = new URL(url).pathname;
+    if (pathname.endsWith('/models')) {
+      return Response.json({ data: [{ id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2' }] });
+    }
+    requests.push(JSON.parse(init.body));
+    return json({
+      type: 'message',
+      model: 'claude-fable-5-2',
+      content: [{ type: 'text', text: 'Fable answer.' }],
+      usage: { input_tokens: 100, output_tokens: 20 },
+    });
+  });
+
+  await gateway.refreshModels({ force: true });
+  const defaultRun = await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hi', settings: { stream: false } });
+  assert.equal(requests[0].max_tokens, 64000);
+  assert.equal(defaultRun.metrics.models[0].effectiveSettings.maxTokens, 64000);
+
+  const overrideRun = await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hi', settings: { stream: false, maxTokens: 4096 } });
+  assert.equal(requests[1].max_tokens, 4096);
+  assert.equal(overrideRun.metrics.models[0].effectiveSettings.maxTokens, 4096);
 });

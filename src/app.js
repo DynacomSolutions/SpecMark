@@ -3,7 +3,7 @@ import { apiClient, duration, isActive, requestBody, runSpendText, wallMs } from
 import { browseHistory, changeSettings, recordReview } from './ui/dialogs.js';
 import { answerExample, examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
 import { pendingQuestions, questionEditor, timingText, waitingForRun, waitingIndicator } from './ui/questions.js';
-import { element, icon, laneNavigation, showRun, stateLabel } from './ui/view.js';
+import { element, icon, laneNavigation, showRun, stateLabel, updateLiveTimers } from './ui/view.js';
 import { modelSetting, selectedSettings, setupModelPicker } from './ui/setup.js';
 import { createScenarioPicker } from './ui/scenario-picker.js';
 
@@ -43,6 +43,7 @@ let playbackSpeed = 1;
 let stopPlayback;
 let replyToReplay;
 let refreshTimer;
+let liveTickTimer;
 let generation = 0;
 let routeGeneration = 0;
 let ready = false;
@@ -278,6 +279,31 @@ function updateNavigation() {
   byId('next').disabled = next === undefined;
 }
 
+function syncLiveTimer() {
+  if (isActive(run)) {
+    if (!liveTickTimer) {
+      liveTickTimer = setInterval(() => {
+        if (!isActive(run)) {
+          clearInterval(liveTickTimer);
+          liveTickTimer = undefined;
+          return;
+        }
+        updateLiveTimers(lanes);
+        const timing = [
+          `Wall ${duration(wallMs(run))}`,
+          timingText({ activeMs: run.activeMs, humanWaitMs: run.humanWaitMs }),
+          runSpendText(run),
+        ].filter(Boolean).join(' · ');
+        byId('runTiming').textContent = timing ?? '';
+        byId('runTiming').hidden = !timing;
+      }, 1000);
+    }
+  } else if (liveTickTimer) {
+    clearInterval(liveTickTimer);
+    liveTickTimer = undefined;
+  }
+}
+
 function render() {
   updateControls();
   byId('runPrompt').textContent = run?.prompt ?? prompt.value;
@@ -295,11 +321,14 @@ function render() {
   showRun({ run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'), review, saveReview, announce, editor, answer, busy });
   showWaiting(run);
   updateNavigation();
+  syncLiveTimer();
 }
 
 function clearResults() {
   generation++;
   clearTimeout(refreshTimer);
+  clearInterval(liveTickTimer);
+  liveTickTimer = undefined;
   stopPlayback = undefined;
   replyToReplay = undefined;
   run = null;
