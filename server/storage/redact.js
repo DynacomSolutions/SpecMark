@@ -22,7 +22,8 @@ export function endsWithProtectedName(text) {
 
 // A routed draft can contain JSON between prose and Markdown. Skip complete
 // protected values in place, retaining formatting and unrelated evidence.
-function valueEnd(text, start) {
+function scanValue(text, start) {
+  if (start >= text.length) return { end: text.length, complete: false };
   let quoted = false;
   const closers = [];
   for (let i = start; i < text.length; i++) {
@@ -31,19 +32,37 @@ function valueEnd(text, start) {
       if (c === '\\') i++;
       else if (c === '"') {
         quoted = false;
-        if (!closers.length) return i + 1;
+        if (!closers.length) return { end: i + 1, complete: true };
       }
     } else if (c === '"') quoted = true;
     else if (c === '{') closers.push('}');
     else if (c === '[') closers.push(']');
     else if (c === '}' || c === ']') {
-      if (!closers.length) return i;
-      if (closers.pop() !== c) return text.length;
-      if (!closers.length) return i + 1;
-    } else if (!closers.length && /[\s,]/.test(c)) return i;
+      if (!closers.length) return { end: i, complete: i > start };
+      if (closers.pop() !== c) return { end: text.length, complete: false };
+      if (!closers.length) return { end: i + 1, complete: true };
+    } else if (!closers.length && /[\s,]/.test(c)) {
+      return { end: i, complete: i > start };
+    }
   }
   // Incomplete protected values must never expose their remaining contents.
-  return text.length;
+  return { end: text.length, complete: false };
+}
+
+function valueEnd(text, start) {
+  return scanValue(text, start).end;
+}
+
+export function hasIncompleteProtectedValue(text) {
+  if (endsWithProtectedName(text)) return true;
+  const fields = /("(?:[^"\\\r\n]|\\.)*")\s*:\s*/g;
+  for (let field; (field = fields.exec(text));) {
+    if (!protectedJsonName(field[1])) continue;
+    const { end, complete } = scanValue(text, fields.lastIndex);
+    if (!complete) return true;
+    fields.lastIndex = end;
+  }
+  return false;
 }
 
 function redactJsonFields(text) {

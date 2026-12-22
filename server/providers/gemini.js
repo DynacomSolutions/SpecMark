@@ -34,11 +34,11 @@ export const gemini = {
   reasoningTokensAddToOutput: true,
   versions: ['v1', 'v1beta'],
   path: (model, stream) => `/models/${encodeURIComponent(model)}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
-  payload(_model, prompt, { temperature, maxTokens, effort, json }) {
+  payload(_model, prompt, { temperature, maxTokens, effort, json, reasoningSummaries }) {
     const thinkingConfig = typeof effort === 'number'
       ? { thinkingBudget: effort, ...(effort > 0 && { includeThoughts: true }) }
       : effort === undefined
-        ? undefined
+        ? (reasoningSummaries ? { includeThoughts: true } : undefined)
         : { thinkingLevel: effort.toUpperCase(), includeThoughts: true };
     return {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],

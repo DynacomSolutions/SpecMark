@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createRunner } from '../server/runner.js';
+import { createRunner, safeStream } from '../server/runner.js';
 import { redactText } from '../server/storage/redact.js';
 
 const defaultKey = 'fixture-default.credential';
@@ -186,4 +186,41 @@ test('redacts nested values and split output before writing snapshots and journa
   assert.equal(log.find(event => event.type === 'reasoning.summary').text, '[REDACTED]');
   assertSafe({ done, log, snapshot: snapshots.get(created.id) });
   assert.ok(!JSON.stringify(log).includes('Private failure'));
+});
+
+test('safeStream never permanently freezes after sensitive lines and flushes safe partial chunks without newlines', async () => {
+  const published = [];
+  const stream = safeStream(async event => { published.push(event); }, redactText, false, 0);
+
+  // 1. A line containing token:/key:/secret: is redacted on newline and does NOT freeze subsequent streaming.
+  await stream.accept({ type: 'output.delta', modelId: 'm1', text: 'token: super-secret-value\n' });
+  assert.equal(published.length, 1);
+  assert.equal(published[0].text, 'token: [REDACTED]\n');
+
+  await stream.accept({ type: 'output.delta', modelId: 'm1', text: 'api_key: another-secret\n' });
+  assert.equal(published.length, 2);
+  assert.equal(published[1].text, 'api_key: [REDACTED]\n');
+
+  await stream.accept({ type: 'output.delta', modelId: 'm1', text: 'Normal live line right after sensitive lines.\n' });
+  assert.equal(published.length, 3);
+  assert.equal(published[2].text, 'Normal live line right after sensitive lines.\n');
+
+  // 2. Long paragraph without newlines flushes progressively instead of stalling until completion.
+  const longParagraph = 'This is a long streaming paragraph with no newline characters at all, designed to verify real-time chunk flushing in the chat feed.';
+  await stream.accept({ type: 'output.delta', modelId: 'm1', text: longParagraph });
+  assert.equal(published.length, 4, 'Should flush a safe prefix before any newline arrives');
+  assert.ok(published[3].text.length > 0 && published[3].text.length < longParagraph.length);
+
+  // 3. Folded HTTP header holds until a non-indented line arrives, redacts completely, and resumes streaming.
+  await stream.flush();
+  const beforeFold = published.length;
+  await stream.accept({ type: 'output.delta', modelId: 'm1', text: 'X-API-Key: hidden-top\n' });
+  assert.equal(published.length, beforeFold, 'Foldable header waits for next line to check continuation');
+  await stream.accept({ type: 'output.delta', modelId: 'm1', text: '  folded-continuation\n' });
+  assert.equal(published.length, beforeFold, 'Still waiting while continuation lines arrive');
+  await stream.accept({ type: 'output.delta', modelId: 'm1', text: 'Next clean line.\n' });
+  assert.ok(published.length > beforeFold, 'Flushes immediately once non-indented line arrives');
+  const foldedCombined = published.slice(beforeFold).map(e => e.text).join('');
+  assert.equal(foldedCombined, 'X-API-Key: [REDACTED]\nNext clean line.\n');
+  assert.doesNotMatch(foldedCombined, /hidden-top|folded-continuation/);
 });

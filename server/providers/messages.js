@@ -102,13 +102,19 @@ export const messages = {
       case 'content_block_start': {
         const block = body.content_block;
         if (block?.type === 'text') return { output: block.text };
-        if (block?.type === 'thinking' && text(block.thinking)) return { thinking: block.thinking };
+        if (block?.type === 'thinking') {
+          return text(block.thinking) ? { thinking: block.thinking } : { thinkingActive: true };
+        }
+        if (block?.type === 'redacted_thinking') return { thinkingActive: true };
         if (block?.type === 'tool_use' || block?.type === 'server_tool_use') return { tools: [tool(block)] };
         return {};
       }
       case 'content_block_delta':
         if (body.delta?.type === 'text_delta') return { output: body.delta.text };
-        if (body.delta?.type === 'thinking_delta' && text(body.delta.thinking)) return { thinking: body.delta.thinking };
+        if (body.delta?.type === 'thinking_delta') {
+          return text(body.delta.thinking) ? { thinking: body.delta.thinking } : { thinkingActive: true };
+        }
+        if (body.delta?.type === 'signature_delta') return { thinkingActive: true };
         return {};
       case 'message_stop':
         return { done: true };

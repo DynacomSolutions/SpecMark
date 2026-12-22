@@ -88,8 +88,8 @@ test('sticky transcript auto-scroll follows output at bottom, pauses on manual s
   }
 
   assert.equal(isNearBottom({ scrollHeight: 1000, clientHeight: 400, scrollTop: 600 }), true);
-  assert.equal(isNearBottom({ scrollHeight: 1000, clientHeight: 400, scrollTop: 552 }), true);
-  assert.equal(isNearBottom({ scrollHeight: 1000, clientHeight: 400, scrollTop: 551 }), false);
+  assert.equal(isNearBottom({ scrollHeight: 1000, clientHeight: 400, scrollTop: 568 }), true);
+  assert.equal(isNearBottom({ scrollHeight: 1000, clientHeight: 400, scrollTop: 567 }), false);
 
   const tracker = createStickyScrollTracker(48);
   tracker.syncRun('run-1');
@@ -128,18 +128,64 @@ test('sticky transcript auto-scroll follows output at bottom, pauses on manual s
   tracker.syncRun('run-2');
   assert.equal(tracker.isSticky('claude'), true);
 
-  // Sticky auto-scroll also pins active open reasoning-content container to bottom.
-  const reasoningContent = { scrollHeight: 600, scrollTop: 0 };
-  const withReasoning = {
-    ...fakeTranscript({ scrollHeight: 900, clientHeight: 400, scrollTop: 0 }),
-    querySelectorAll(selector) {
-      return selector === '.reasoning-block[open] .reasoning-content' ? [reasoningContent] : [];
-    },
+  // Sticky auto-scroll pins active open reasoning-content container to bottom,
+  // pauses when the user scrolls up (> 32px), preserves exact scrollTop on new chunks,
+  // and resumes when the user scrolls back to bottom (<= 32px).
+  const reasoningTracker = createStickyScrollTracker(32);
+  reasoningTracker.syncRun('run-reasoning');
+  const makeReasoningTranscript = (reasoningEl, transcriptOpts = { scrollHeight: 900, clientHeight: 400, scrollTop: 500 }) => {
+    const block = {
+      dataset: { entry: 'reasoning-1' },
+      getAttribute: name => (name === 'data-entry' ? 'reasoning-1' : null),
+      querySelector: sel => (sel === '.reasoning-content' ? reasoningEl : null),
+    };
+    return {
+      ...fakeTranscript(transcriptOpts),
+      querySelectorAll(selector) {
+        if (selector === '.reasoning-block[open]') return [block];
+        if (selector === '.reasoning-block[open] .reasoning-content') return [reasoningEl];
+        return [];
+      },
+    };
   };
-  tracker.bind('gemini', withReasoning);
-  tracker.apply('gemini', withReasoning, undefined, { follow: true });
-  assert.equal(withReasoning.scrollTop, 900);
-  assert.equal(reasoningContent.scrollTop, 600);
+
+  const rc1 = fakeTranscript({ scrollHeight: 600, clientHeight: 200, scrollTop: 0 });
+  const rt1 = makeReasoningTranscript(rc1);
+  reasoningTracker.bind('gemini', rt1);
+  reasoningTracker.apply('gemini', rt1, undefined, { follow: true });
+  assert.equal(rt1.scrollTop, 900);
+  assert.equal(rc1.scrollTop, 600);
+  assert.equal(reasoningTracker.isReasoningSticky('gemini', 'reasoning-1'), true);
+
+  // User scrolls up inside reasoning-content (> 32px from bottom) while transcript stays at bottom.
+  rc1.scrollToTop(140);
+  assert.equal(reasoningTracker.isReasoningSticky('gemini', 'reasoning-1'), false);
+
+  // Capture pre-update scroll state and apply new chunk -> must preserve scrollTop 140!
+  const captured = reasoningTracker.capture('gemini', rt1);
+  assert.equal(captured.previousReasoningScrollTops.get('reasoning-1'), 140);
+
+  const rc2 = fakeTranscript({ scrollHeight: 950, clientHeight: 200, scrollTop: 0 });
+  const rt2 = makeReasoningTranscript(rc2, { scrollHeight: 1100, clientHeight: 400, scrollTop: 0 });
+  reasoningTracker.bind('gemini', rt2);
+  reasoningTracker.apply('gemini', rt2, captured.previousScrollTop, {
+    follow: true,
+    previousReasoningScrollTops: captured.previousReasoningScrollTops,
+  });
+  assert.equal(rc2.scrollTop, 140, 'Scrolled-up reasoning block must NOT be yanked back to bottom');
+  assert.equal(reasoningTracker.isReasoningSticky('gemini', 'reasoning-1'), false);
+
+  // User scrolls back within <= 32px of bottom -> resumes auto-scroll on next chunk.
+  rc2.scrollToTop(730);
+  assert.equal(reasoningTracker.isReasoningSticky('gemini', 'reasoning-1'), true);
+  const rc3 = fakeTranscript({ scrollHeight: 1200, clientHeight: 200, scrollTop: 0 });
+  const rt3 = makeReasoningTranscript(rc3);
+  reasoningTracker.bind('gemini', rt3);
+  reasoningTracker.apply('gemini', rt3, rt2.scrollTop, {
+    follow: true,
+    previousReasoningScrollTops: new Map([['reasoning-1', rc2.scrollTop]]),
+  });
+  assert.equal(rc3.scrollTop, 1200);
 
   // Per-code-block sticky scroll follows streaming <pre> to bottom, pauses on manual scroll up, and preserves expanded state.
   const pre1 = fakeTranscript({ scrollHeight: 1400, clientHeight: 350, scrollTop: 0 });
@@ -308,7 +354,31 @@ test('chat-feed lane renders live waiting phase, UI Arc reasoning transitions, a
     updateLiveTimers(connectedLane, Date.parse(startedAt) + 65_000);
     assert.equal(timerEl.textContent, '1m 05s');
 
-    // 3. Actively reasoning: auto-open, shimmer "Thinking…"
+    // 2b. Silent thinking heartbeat (thinking.active) shows Reasoning active… and live activity recency.
+    const heartbeatAt = '2026-12-22T10:00:14.000Z';
+    const heartbeatLane = buildLane(
+      {
+        id: 'run-live',
+        status: 'running',
+        startedAt,
+        events: [
+          { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'usage.recorded', sequence: 1, occurredAt: startedAt },
+          { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'thinking.active', phase: 'thinking', sequence: 2, occurredAt: heartbeatAt },
+        ],
+      },
+      { modelId: 'claude-opus-5-6', status: 'running', startedAt, output: '', metrics: { reasoningTokens: 420 } },
+      model, null, null, null, false, { now },
+    );
+    const heartbeatRow = heartbeatLane.querySelector('.chat-status-row');
+    assert.ok(heartbeatRow);
+    assert.equal(heartbeatRow.dataset.heartbeat, 'active');
+    assert.match(heartbeatRow.textContent, /Reasoning active…/);
+    assert.match(heartbeatRow.textContent, /Active now/);
+    assert.match(heartbeatRow.textContent, /420 tok/);
+    updateLiveTimers(heartbeatLane, Date.parse(heartbeatAt) + 12_000);
+    assert.match(heartbeatLane.querySelector('[data-activity-at]').textContent, /Active 12s ago/);
+
+    // 3. Actively reasoning: auto-open, shimmer "Thinking…", clean paragraphs and live metrics.
     const thinkingStart = '2026-12-22T10:00:00.000Z';
     const thinkingEnd = '2026-12-22T10:00:42.000Z';
     const reasoningLane = buildLane(
@@ -317,7 +387,7 @@ test('chat-feed lane renders live waiting phase, UI Arc reasoning transitions, a
         status: 'running',
         startedAt: thinkingStart,
         events: [
-          { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'reasoning.summary', sequence: 1, occurredAt: thinkingStart, text: 'Evaluating architecture...' },
+          { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'reasoning.summary', sequence: 1, occurredAt: thinkingStart, text: 'Evaluating architecture...\n\nChecking edge cases.' },
         ],
       },
       { modelId: 'claude-opus-5-6', status: 'running', startedAt: thinkingStart, output: '', metrics: {} },
@@ -327,6 +397,8 @@ test('chat-feed lane renders live waiting phase, UI Arc reasoning transitions, a
     assert.ok(reasoningBlock);
     assert.equal(reasoningBlock.open, true);
     assert.match(reasoningBlock.querySelector('.reasoning-label').textContent, /Thinking…/);
+    assert.equal(reasoningBlock.querySelectorAll('.event-text').length, 2);
+    assert.match(reasoningBlock.querySelector('.reasoning-meta').textContent, /chars/);
 
     // 4. Answer starts streaming -> transitions to "Thought for 42s" and auto-collapses.
     const answeredRun = {
@@ -348,7 +420,67 @@ test('chat-feed lane renders live waiting phase, UI Arc reasoning transitions, a
     assert.equal(collapsedBlock.open, false);
     assert.equal(collapsedBlock.querySelector('.reasoning-label').textContent, 'Thought for 42s');
     assert.ok(answeredLane.querySelector('.chat-message'));
-    assert.ok(answeredLane.querySelector('.chat-streaming-indicator'));
+    const streamIndicator = answeredLane.querySelector('.chat-streaming-indicator');
+    assert.ok(streamIndicator);
+    assert.match(streamIndicator.textContent, /Streaming response…/);
+    assert.match(streamIndicator.textContent, /17 chars · 1 line/);
+
+    // 4b. Delayed summary arrival (Opus 5.6): lane starts at T=0, summary arrives at T=120s, output at T=394s.
+    // Must stay anchored to laneStartedAt (one continuous clock: 2m 30s live -> 6m 34s completed, never jumping backward).
+    const delayedStart = '2026-12-22T10:00:00.000Z';
+    const delayedSummaryAt = '2026-12-22T10:02:00.000Z';
+    const delayedLiveNow = Date.parse('2026-12-22T10:02:30.000Z');
+    const delayedOutputAt = '2026-12-22T10:06:34.000Z';
+    const delayedLiveLane = buildLane(
+      {
+        id: 'run-delayed',
+        status: 'running',
+        startedAt: delayedStart,
+        events: [
+          { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'reasoning.summary', sequence: 1, occurredAt: delayedSummaryAt, text: 'Deep reasoning summary.' },
+        ],
+      },
+      { modelId: 'claude-opus-5-6', status: 'running', startedAt: delayedStart, output: '', metrics: {} },
+      model, null, null, null, false, { now: delayedLiveNow },
+    );
+    const liveElapsed = delayedLiveLane.querySelector('.reasoning-elapsed');
+    assert.equal(liveElapsed.textContent, '· 2m 30s');
+    assert.equal(liveElapsed.dataset.timerStart, String(Date.parse(delayedStart)));
+
+    const delayedDoneLane = buildLane(
+      {
+        id: 'run-delayed',
+        status: 'completed',
+        startedAt: delayedStart,
+        events: [
+          { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'reasoning.summary', sequence: 1, occurredAt: delayedSummaryAt, text: 'Deep reasoning summary.' },
+          { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'output.delta', sequence: 2, occurredAt: delayedOutputAt, text: 'Final answer.' },
+        ],
+      },
+      { modelId: 'claude-opus-5-6', status: 'completed', startedAt: delayedStart, finishedAt: delayedOutputAt, output: 'Final answer.', metrics: {} },
+      model, null, null, null, false, { now: Date.parse(delayedOutputAt) },
+    );
+    assert.equal(delayedDoneLane.querySelector('.reasoning-label').textContent, 'Thought for 6m 34s');
+
+    // 4c. Astra-style late summary: lane starts at T=0, summary arrives at T=44s, output at T=45s -> Thought for 45s (not 1s).
+    const astraStart = '2026-12-22T10:00:00.000Z';
+    const astraSummaryAt = '2026-12-22T10:00:44.000Z';
+    const astraOutputAt = '2026-12-22T10:00:45.000Z';
+    const astraLane = buildLane(
+      {
+        id: 'run-astra',
+        status: 'completed',
+        startedAt: astraStart,
+        events: [
+          { laneId: 'gpt-6.3-astra', modelId: 'gpt-6.3-astra', type: 'reasoning.summary', sequence: 1, occurredAt: astraSummaryAt, text: 'Concise summary.' },
+          { laneId: 'gpt-6.3-astra', modelId: 'gpt-6.3-astra', type: 'output.delta', sequence: 2, occurredAt: astraOutputAt, text: 'Astra response.' },
+        ],
+      },
+      { modelId: 'gpt-6.3-astra', status: 'completed', startedAt: astraStart, finishedAt: astraOutputAt, output: 'Astra response.', metrics: {} },
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', provider: 'OpenAI' },
+      null, null, null, false, { now: Date.parse(astraOutputAt) },
+    );
+    assert.equal(astraLane.querySelector('.reasoning-label').textContent, 'Thought for 45s');
 
     // 5. Truncated lane (stopReason: max_tokens) renders Truncated (max_tokens) badge and warning banner, never Complete.
     const truncatedLaneData = {

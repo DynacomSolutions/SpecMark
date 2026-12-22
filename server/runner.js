@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createAdmissionPolicy } from './admission.js';
 import { isTruncationStopReason } from './providers/shared.js';
 import { terminalRunEvent } from './store.js';
-import { endsWithProtectedName, redact, redactText } from './storage/redact.js';
+import { endsWithProtectedName, hasIncompleteProtectedValue, redact, redactText } from './storage/redact.js';
 
 export class RequestError extends Error {
   constructor(status, message) {
@@ -161,6 +161,14 @@ const terminal = new Set(['completed', 'partial', 'failed', 'cancelled']);
 const archiveOutcome = new Map([['archive.published', 'published'], ['archive.failed', 'failed']]);
 const byteLength = value => Buffer.byteLength(JSON.stringify(value));
 const sensitiveLine = /\bBearer\s*$|\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[_ -]?key|(?:(?:access|refresh|session|bearer)[_ -]?)token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd)["']?[ \t]*[:=]/i;
+const sensitivePartialLine = /-----BEGIN|\bBearer\b|\b(?:https?|postgres(?:ql)?):\/\/|\b(?:sk-(?:proj-)?|gh[pousr]_|github_pat_|eyJ)/i;
+const foldableHeaderLine = /^[ \t]*(?:authorization|proxy-(?:authorization|authenticate|connection)|cookie|set-cookie|x-(?!axis[ \t]*:)[\w-]+)[ \t]*:/i;
+const trailingBearer = /\bBearer\s*$/i;
+const privateKeyStart = /-----BEGIN [^\r\n-]*PRIVATE KEY-----/gi;
+const privateKeyEnd = /-----END [^\r\n-]*PRIVATE KEY-----/gi;
+const sensitiveQuotedStart = /\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrftoken|x-jfrog-art-api|(?:api[_ -]?key|(?:access|refresh|session|bearer)[_ -]?token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd|token))["']?[ \t]*[:=][ \t]*(['"])/gi;
+const STREAM_GUARD_MIN = 32;
+const STREAM_PARTIAL_FLUSH_MIN = 48;
 const failureKinds = new Set(['cancelled', 'timeout', 'invalid_request', 'budget_exhausted', 'not_configured',
   'upstream_unavailable', 'upstream_error', 'rate_limited']);
 const metricNumbers = ['inputTokens', 'outputTokens', 'uncachedInputTokens', 'cacheReadTokens', 'cacheWriteTokens',
@@ -266,14 +274,70 @@ function credentialProtection(env) {
     safe: value => redact(replaceTree(value)),
     safeText: text => redactText(replaceKeys(text)),
     multilineKey: keys.some(key => /[\r\n]/.test(key)),
+    maxKeyLength: keys.length ? keys[0].length : 0,
   };
 }
 
-// A bearer token, a folded header or a private key can span gateway chunks.
-// Only complete, clean lines can be persisted early. Hold a sensitive suffix
-// for the whole agent step so that credentials are never redacted piecemeal.
-function safeStream(publish, safeText, multilineKey) {
+function hasUnclosedPrivateKey(text) {
+  let lastStart = -1;
+  for (const match of text.matchAll(privateKeyStart)) lastStart = match.index;
+  if (lastStart < 0) return false;
+  privateKeyEnd.lastIndex = lastStart;
+  return !privateKeyEnd.test(text);
+}
+
+function endsWithFoldableHeader(text) {
+  const trimmed = text.replace(/\r?\n$/, '');
+  const lines = trimmed.split(/\r?\n/);
+  let i = lines.length - 1;
+  while (i >= 0 && /^[ \t]+\S/.test(lines[i])) i--;
+  return i >= 0 && foldableHeaderLine.test(lines[i]);
+}
+
+function hasUnclosedSensitiveQuote(text) {
+  sensitiveQuotedStart.lastIndex = 0;
+  for (let match; (match = sensitiveQuotedStart.exec(text));) {
+    const quote = match[1];
+    let closed = false;
+    for (let i = sensitiveQuotedStart.lastIndex; i < text.length; i++) {
+      if (text[i] === '\\') { i++; continue; }
+      if (text[i] === quote) {
+        closed = true;
+        sensitiveQuotedStart.lastIndex = i + 1;
+        break;
+      }
+    }
+    if (!closed) return true;
+  }
+  return false;
+}
+
+function needsMoreLines(lines, tail) {
+  if (hasUnclosedPrivateKey(lines)) return true;
+  if (hasUnclosedSensitiveQuote(lines)) return true;
+  if (hasIncompleteProtectedValue(lines) || endsWithProtectedName(lines)) return true;
+  if (trailingBearer.test(lines)) return true;
+  if (endsWithFoldableHeader(lines) && (!tail || /^[ \t]/.test(tail))) return true;
+  return false;
+}
+
+function partialFlushIndex(text, guard) {
+  if (text.length < STREAM_PARTIAL_FLUSH_MIN) return 0;
+  const maxCut = text.length - guard;
+  if (maxCut <= 0) return 0;
+  const searchFloor = Math.max(0, maxCut - 24);
+  for (let i = maxCut - 1; i >= searchFloor; i--) {
+    if (/[\s.,;!?)\]}:>]/.test(text[i])) return i + 1;
+  }
+  return maxCut;
+}
+
+// A bearer token, a folded header, a private key or a multiline JSON value can
+// span gateway chunks. Hold only the incomplete sensitive construct until it
+// completes, redact it with safeText, and resume normal live streaming.
+export function safeStream(publish, safeText, multilineKey, maxKeyLength = 0) {
   const pending = new Map();
+  const guard = Math.max(STREAM_GUARD_MIN, maxKeyLength);
   async function flush() {
     for (const { event, text } of pending.values()) {
       if (text) await publish({ ...event, text: safeText(text) });
@@ -287,19 +351,39 @@ function safeStream(publish, safeText, multilineKey) {
     }
     if (typeof event.text !== 'string') return;
     const state = pending.get(event.type) ?? {
-      event: { type: event.type, modelId: event.modelId }, text: '', held: false,
+      event: { type: event.type, modelId: event.modelId }, text: '',
     };
     pending.set(event.type, state);
     state.text += event.text;
-    if (multilineKey || state.held || !event.text.includes('\n')) return;
-    const end = state.text.lastIndexOf('\n') + 1;
-    const lines = state.text.slice(0, end);
-    if (safeText(lines) !== lines || sensitiveLine.test(lines) || endsWithProtectedName(lines)) {
-      state.held = true;
+    if (multilineKey) return;
+
+    const newline = state.text.lastIndexOf('\n');
+    if (newline >= 0) {
+      const end = newline + 1;
+      const lines = state.text.slice(0, end);
+      const tail = state.text.slice(end);
+      if (!needsMoreLines(lines, tail)) {
+        const cleaned = safeText(lines);
+        if (cleaned) await publish({ ...state.event, text: cleaned });
+        state.text = tail;
+      } else {
+        return;
+      }
+    }
+
+    const tail = state.text;
+    if (!tail) return;
+    if (hasUnclosedPrivateKey(tail) || hasIncompleteProtectedValue(tail)
+      || sensitiveLine.test(tail) || sensitivePartialLine.test(tail)
+      || safeText(tail) !== tail) {
       return;
     }
-    await publish({ ...state.event, text: lines });
-    state.text = state.text.slice(end);
+    const cut = partialFlushIndex(tail, guard);
+    if (cut > 0) {
+      const chunk = tail.slice(0, cut);
+      await publish({ ...state.event, text: safeText(chunk) });
+      state.text = tail.slice(cut);
+    }
   }
   return { accept, flush };
 }
@@ -443,7 +527,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   const lanes = { completed: 0, failed: 0, cancelled: 0 };
   let draining = false;
   let settlementUncertain = false;
-  const { safe, safeText, multilineKey } = credentialProtection(env);
+  const { safe, safeText, multilineKey, maxKeyLength } = credentialProtection(env);
   const admission = createAdmissionPolicy(env, safeText);
   function buildConfig() {
     const registered = gateway.models.map(publicModel);
@@ -825,7 +909,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       if (saved.type === 'output.delta') lane.output += saved.text;
       if (saved.type === 'agent.completed') lane.output = saved.output;
       if (saved.type === 'usage.recorded') lane.metrics = gatewayMetrics(saved);
-    }, safeText, multilineKey);
+    }, safeText, multilineKey, maxKeyLength);
     let phase = 'gateway';
     try {
       signal.throwIfAborted();

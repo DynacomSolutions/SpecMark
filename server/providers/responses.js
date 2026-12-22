@@ -60,7 +60,7 @@ export const responses = {
       ...(effort !== undefined || reasoningSummaries ? {
         reasoning: {
           ...(effort !== undefined ? { effort } : {}),
-          ...(reasoningSummaries ? { summary: 'auto' } : {}),
+          ...(reasoningSummaries ? { summary: 'detailed' } : {}),
         },
       } : {}),
       ...(json && { text: { format: { type: 'json_object' } } }),
