@@ -10,7 +10,7 @@ const base = {
   SPECMARK_GATEWAY_KEY_REVIEWER: 'reviewer-example-key',
 };
 const writer = {
-  id: 'writer', protocol: 'responses', route: '/gateway/sample-writer/v1', upstreamModel: 'imaginary-writer-v2',
+  id: 'writer', protocol: 'responses', route: '/gateway/sample-writer', upstreamModel: 'imaginary-writer-v2',
   credential: 'WRITER', instructions: 'Answer the supplied benchmark question.', streamOnly: true,
   allowTemperature: false, allowMaxTokens: false, reasoningSummaries: true, efforts: ['low', 'high'],
   inputUsdPerMillion: 2, outputUsdPerMillion: 4,
@@ -74,7 +74,7 @@ test('routes Responses to Messages with separate app credentials and private rou
     onEvent: event => events.push(event),
   });
   assert.deepEqual(calls.map(call => call.url), [
-    'https://gateway.example/gateway/sample-writer/v1/responses',
+    'https://gateway.example/gateway/sample-writer/responses',
     'https://gateway.example/gateway/sample-reviewer/v1/messages',
   ]);
   assert.deepEqual(calls.map(call => call.headers.authorization), ['Bearer writer-example-key', 'Bearer reviewer-example-key']);
@@ -106,6 +106,43 @@ test('routes Responses to Messages with separate app credentials and private rou
   assert.deepEqual(events.filter(event => event.type === 'tool.called').map(event => [event.tool, event.toolCallId]), [['lookup', 'safe-call']]);
   assert.doesNotMatch(JSON.stringify({ result, events, models: gateway.models }), /private|raw .*thought|example-key|sample-writer|sample-reviewer/);
   assert.doesNotMatch(JSON.stringify(gateway.models), /imaginary/);
+});
+
+test('inherits the unversioned Responses app base and preserves native Fast reporting', async () => {
+  const calls = [];
+  const model = {
+    ...writer, route: undefined, modes: ['fast'], modeMap: { fast: { serviceTier: 'fast' } },
+  };
+  const gateway = createGateway(env([model], {
+    SPECMARK_GATEWAY_URL: 'https://gateway.example/gateway/sample-writer/',
+  }), async (url, { body }) => {
+    calls.push(String(url));
+    assert.equal(JSON.parse(body).service_tier, 'fast');
+    return json({
+      model: 'imaginary-writer-effective', service_tier: 'fast',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer.' }] }],
+    });
+  });
+
+  const result = await gateway.run({ modelId: 'writer', settings: { mode: 'fast' } });
+  assert.deepEqual(calls, ['https://gateway.example/gateway/sample-writer/responses']);
+  assert.equal(result.metrics.models[0].appliedMode, 'fast');
+  assert.equal(result.metrics.models[0].responseServiceTier, 'fast');
+});
+
+test('uses an explicitly configured versioned Responses route for legacy gateways', async () => {
+  const calls = [];
+  const gateway = createGateway(env([{ ...writer, route: '/legacy/writer/v1' }], {
+    SPECMARK_GATEWAY_URL: 'https://legacy.example',
+  }), async url => {
+    calls.push(String(url));
+    return json({
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer.' }] }],
+    });
+  });
+
+  await gateway.run({ modelId: 'writer' });
+  assert.deepEqual(calls, ['https://legacy.example/legacy/writer/v1/responses']);
 });
 
 test('combines split Messages usage and keeps thinking, tool arguments and split credentials private', async () => {
@@ -228,6 +265,14 @@ test('rejects invalid routes, aliases and route steps before sending a request',
     [env([{ ...writer, route: '/gateway/one/../two/v1' }])],
     [env([{ ...writer, route: '/gateway/sample/v1?token=other' }])],
     [env([{ ...writer, route: '/v1' }])],
+    [env([{ ...writer, route: '/gateway' }])],
+    [env([{ ...writer, route: '/gateway/sample/responses' }])],
+    [env([{ ...writer, route: '/gateway/sample/v2' }])],
+    [env([{ ...writer, route: '/gateway/%2e%2e' }])],
+    [env([{ ...writer, route: '/gateway/sample?token=other' }])],
+    [env([{ ...reviewer, id: 'writer', route: '/gateway/sample' }])],
+    [env([{ ...gemini, id: 'writer', route: '/gateway/sample' }])],
+    [env([{ ...writer, protocol: 'chat-completions' }])],
     [env([{ ...writer, credential: 'SOME_OTHER_ENV' }], { SOME_OTHER_ENV: 'unrelated' })],
     [env([{ ...writer, credential: 'writer-example-key' }])],
     [env([{ ...writer, protocol: 'unknown' }])],

@@ -10,9 +10,11 @@ SpecMark reads gateway configuration from the server environment. Give each prov
 | `SPECMARK_GATEWAY_KEY_<ALIAS>` | Bearer key for models that specify that alias. Aliases start with an uppercase letter and contain uppercase letters, digits or underscores. A missing alias key disables live runs. |
 | `SPECMARK_MODELS` | JSON array of direct models and ordered routes. |
 
-Use the raw token value for each key. A direct model's `route` is a path on the trusted origin, including the gateway prefix, app name and API version. Use paths such as `/gateway/example-writer/v1`.
+Use the raw token value for each key. A direct model's `route` is a base path on the trusted origin. The adapter appends the protocol endpoint to this path.
 
-For a legacy Chat Completions setup, use a versioned `SPECMARK_GATEWAY_URL` such as `https://gateway.example/v1`, the default key and model IDs. A direct model inherits the URL's path when it omits `route`.
+For an AIS Codex Responses app, set `route` to `/gateway/<app>`. The adapter sends `POST /gateway/<app>/responses`. Chat Completions, Messages and Gemini app routes include the API version in the configured base path.
+
+A direct model inherits the URL's path when it omits `route`. For a legacy Chat Completions setup, use a versioned `SPECMARK_GATEWAY_URL` such as `https://gateway.example/v1`, the default key and model IDs. A separate Responses gateway that requires `/v1/responses` can also use a base path ending in `/v1`. The adapter uses the configured path for a single request.
 
 ## Example model configuration
 
@@ -25,7 +27,7 @@ Set `SPECMARK_GATEWAY_URL` to `https://gateway.example/gateway`. Use separate se
     "label": "Writer",
     "provider": "OpenAI",
     "protocol": "responses",
-    "route": "/gateway/example-writer/v1",
+    "route": "/gateway/example-writer",
     "upstreamModel": "imaginary-writer-v2",
     "credential": "WRITER",
     "instructions": "Answer the benchmark question.",
@@ -70,7 +72,7 @@ The public catalogue contains model IDs, labels, provider labels, tariffs, effor
 
 ## Protocols and settings
 
-| Protocol | Request path after the version | Settings |
+| Protocol | Request path after the configured base | Settings |
 | --- | --- | --- |
 | `chat-completions` | `/chat/completions` | The default protocol. Supports streamed output, buffered output and JSON object requests. |
 | `responses` | `/responses` | Sends list-shaped input with storage disabled. Supports streamed output, buffered output where available, JSON object requests and optional reasoning summaries. |

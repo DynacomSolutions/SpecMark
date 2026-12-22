@@ -39,6 +39,7 @@ function read(body) {
 
 export const responses = {
   versions: ['v1'],
+  unversionedAppRoute: /^\/gateway\/[^/]+$/,
   path: () => '/responses',
   payload(model, prompt, { temperature, maxTokens, effort, json, reasoningSummaries, instructions, nativeMode }, stream) {
     return {

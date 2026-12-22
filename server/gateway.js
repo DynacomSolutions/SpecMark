@@ -103,6 +103,7 @@ function routeFor(entry, trust, adapter) {
   const route = entry.route === undefined ? trust?.pathname : entry.route;
   if (!adapter || typeof route !== 'string' || !safePath.test(route) || !route.startsWith('/')) return null;
   const base = route.replace(/\/$/, '');
+  if (adapter.unversionedAppRoute?.test(base)) return { base, appPrefixed: true };
   const version = base.split('/').at(-1);
   const appPrefixed = base !== `/${version}`;
   if (!adapter.versions.includes(version) || (entry.route !== undefined && !appPrefixed)) return null;
