@@ -70,12 +70,13 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0 .75rem;
+  gap: .35rem .75rem;
   min-height: 3.5rem;
   padding: .4rem var(--pad);
 }
-.topbar h1, .topbar nav { display: flex; align-items: center; gap: .4rem; }
+.topbar h1, .topbar nav, .session-controls { display: flex; align-items: center; gap: .4rem; min-width: 0; }
 .topbar h1 { flex: none; gap: .5rem; font-size: .95rem; letter-spacing: -.01em; }
 .brand {
   box-sizing: content-box;
@@ -84,6 +85,69 @@ button.primary:hover:enabled { background: var(--accent); color: var(--accent-in
   color: var(--accent);
 }
 .topbar nav { flex: none; margin-left: auto; }
+.session-controls {
+  padding-left: .5rem;
+  border-left: 1px solid var(--line);
+  max-width: 100%;
+}
+.session-user {
+  color: var(--subtle);
+  font-size: .8125rem;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auth-screen {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--pad);
+}
+.auth-card {
+  width: min(100%, 26rem);
+  max-width: 100%;
+  display: grid;
+  gap: 1rem;
+  padding: clamp(1.25rem, 4vw, 2rem);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--panel-radius);
+}
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+}
+.auth-brand h2 {
+  font-size: 1.125rem;
+  letter-spacing: -.01em;
+}
+.auth-subtitle {
+  color: var(--muted);
+  font-size: .9375rem;
+}
+.auth-error {
+  padding: .7rem .85rem;
+  border: 1px solid color-mix(in srgb, var(--critical) 35%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--critical) 10%, var(--inset));
+  color: var(--critical);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.auth-actions {
+  display: flex;
+}
+.auth-submit {
+  width: 100%;
+  min-height: 2.65rem;
+  padding: .5rem 1rem;
+}
+.auth-hint {
+  font-size: .8125rem;
+}
 
 .prompt-heading, .controls, .run-heading, .benchmark-heading {
   display: flex;
@@ -728,6 +792,13 @@ dialog .criterion-description { grid-column: 1 / -1; margin: 0; }
   .benchmark-comparison { grid-column: 1 / -1; }
 }
 @media (max-width: 40rem) {
+  .session-controls {
+    width: 100%;
+    padding-left: 0;
+    border-left: 0;
+    justify-content: space-between;
+  }
+  .session-user { max-width: 100%; flex: 1 1 auto; }
   .review-workspace, dialog .criterion-review { grid-template-columns: minmax(0, 1fr); }
   .review-workspace { padding-inline: 0; }
   #runScreen:has(> #benchmark .review-summary[open]) > .run-toolbar { position: relative; }

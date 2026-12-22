@@ -64,9 +64,29 @@
           <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span>New run</span>
         </button>
       </nav>
+      <div class="session-controls" id="sessionControls" hidden>
+        <span class="session-user" id="sessionUser" title=""></span>
+        <button type="button" id="signOut" title="Sign out">Sign out</button>
+      </div>
     </header>
 
     <main>
+      <section id="authScreen" class="auth-screen" aria-labelledby="authTitle" hidden>
+        <div class="auth-card">
+          <div class="auth-brand">
+            <svg class="icon brand" aria-hidden="true"><use href="#icon-mark"/></svg>
+            <h2 id="authTitle">SpecMark</h2>
+          </div>
+          <p class="auth-subtitle">Sign in with Tailscale to open the benchmark workspace.</p>
+          <div class="auth-error" id="authError" role="alert" hidden></div>
+          <div class="auth-actions">
+            <button type="button" id="tailscaleSignIn" class="primary auth-submit">
+              <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>Sign in with Tailscale</span>
+            </button>
+          </div>
+          <p class="subtle auth-hint" id="authHint">Connect this device to the Dynacom Tailscale network to authenticate.</p>
+        </div>
+      </section>
       <section id="setupScreen" aria-label="Benchmark setup">
         <form id="composer" aria-labelledby="setupTitle">
           <h2 class="sr-only" id="setupTitle">New benchmark</h2>

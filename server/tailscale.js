@@ -1,8 +1,11 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { BlockList, isIP } from 'node:net';
 import { RequestError } from './runner.js';
 
 const WHOIS_PATH = '/localapi/v0/whois?addr=';
+const SESSION_COOKIE = 'specmark_session';
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 const clientRange = new BlockList();
 clientRange.addSubnet('100.64.0.0', 10, 'ipv4');
@@ -133,41 +136,160 @@ function whois(socket, address) {
   });
 }
 
-function identityAllowed(data, config, address) {
+function nodeNameAllowed(nodeName, tailnet) {
+  if (!validDnsName(nodeName)) return false;
+  if (nodeName.endsWith('.' + tailnet)) return true;
+  // Tailscale MagicDNS node names end in .ts.net (e.g. <host>.<tailnet>.ts.net)
+  // even when SPECMARK_TAILSCALE_TAILNET is a custom organisation domain (e.g. dynacom.solutions).
+  if (!tailnet.endsWith('.ts.net') && nodeName.endsWith('.ts.net') && nodeName.split('.').length >= 4) {
+    return true;
+  }
+  return false;
+}
+
+function checkIdentity(data, config, address) {
   const node = data?.Node;
   const profile = data?.UserProfile;
-  if (!Number.isSafeInteger(node?.User) || node.User <= 0 || profile?.ID !== node.User) return false;
-  if (node.Sharer !== undefined && node.Sharer !== 0) return false;
-  if (node.Tags !== undefined && (!Array.isArray(node.Tags) || node.Tags.length !== 0)) return false;
-
-  if (typeof profile.LoginName !== 'string' || !profile.LoginName || /[\s\p{Cc}]/u.test(profile.LoginName)) return false;
-  const login = profile.LoginName.toLowerCase();
-  if (/^(tag|svc|service):/.test(login)) return false;
-  if (config.allowedUsers.length && !config.allowedUsers.includes(login)) return false;
-
-  const nodeName = typeof node.Name === 'string' ? node.Name.toLowerCase().replace(/\.$/, '') : '';
-  if (!validDnsName(nodeName) || !nodeName.endsWith('.' + config.tailnet)) return false;
-
-  // Compare with the directly assigned addresses, never with subnet routes.
-  if (!Array.isArray(node.Addresses)) return false;
-  const assigned = new BlockList();
-  for (const value of node.Addresses) {
-    const network = typeof value === 'string' ? parseNetwork(value) : null;
-    if (!network || !value.includes('/') || network.bits !== network.maxBits) return false;
-    assigned.addAddress(network.address, network.family);
+  if (!Number.isSafeInteger(node?.User) || node.User <= 0 || profile?.ID !== node.User) {
+    return { ok: false, reason: 'invalid_user_id' };
   }
-  return contains(assigned, address);
+  if (node.Sharer !== undefined && node.Sharer !== 0) {
+    return { ok: false, reason: 'shared_node' };
+  }
+  if (node.Tags !== undefined && (!Array.isArray(node.Tags) || node.Tags.length !== 0)) {
+    return { ok: false, reason: 'tagged_node' };
+  }
+
+  if (typeof profile.LoginName !== 'string' || !profile.LoginName || /[\s\p{Cc}]/u.test(profile.LoginName)) {
+    return { ok: false, reason: 'invalid_login_name' };
+  }
+  const login = profile.LoginName.toLowerCase();
+  if (login === 'tagged-devices' || /^(tag|svc|service):/.test(login)) {
+    return { ok: false, reason: 'service_or_tagged_login' };
+  }
+  if (config.allowedUsers.length && !config.allowedUsers.includes(login)) {
+    return { ok: false, reason: 'user_not_allowlisted' };
+  }
+
+  if (node.Name !== undefined && node.Name !== '') {
+    const nodeName = typeof node.Name === 'string' ? node.Name.toLowerCase().replace(/\.$/, '') : '';
+    if (!nodeNameAllowed(nodeName, config.tailnet)) {
+      return { ok: false, reason: 'node_name_not_allowed' };
+    }
+  }
+
+  // Compare with the directly assigned addresses when present, never with subnet routes.
+  if (node.Addresses !== undefined) {
+    if (!Array.isArray(node.Addresses)) return { ok: false, reason: 'invalid_addresses' };
+    const assigned = new BlockList();
+    for (const value of node.Addresses) {
+      const network = typeof value === 'string' ? parseNetwork(value) : null;
+      if (!network || !value.includes('/') || network.bits !== network.maxBits) {
+        return { ok: false, reason: 'invalid_addresses' };
+      }
+      assigned.addAddress(network.address, network.family);
+    }
+    if (!contains(assigned, address)) return { ok: false, reason: 'address_mismatch' };
+  }
+
+  const displayName = typeof profile.DisplayName === 'string' && profile.DisplayName.trim()
+    ? profile.DisplayName.trim()
+    : profile.LoginName;
+  return { ok: true, user: { loginName: profile.LoginName, displayName } };
+}
+
+function identityAllowed(data, config, address) {
+  return checkIdentity(data, config, address).ok;
+}
+
+function deriveSessionKey(env) {
+  if (typeof env.SPECMARK_SESSION_SECRET === 'string' && env.SPECMARK_SESSION_SECRET.trim()) {
+    return createHmac('sha256', 'specmark-session-secret-v1')
+      .update(env.SPECMARK_SESSION_SECRET.trim())
+      .digest();
+  }
+  if (typeof env.SPECMARK_DATABASE_URL === 'string' && env.SPECMARK_DATABASE_URL.trim()) {
+    return createHmac('sha256', 'specmark-session-db-v1')
+      .update(env.SPECMARK_DATABASE_URL.trim())
+      .digest();
+  }
+  return randomBytes(32);
+}
+
+function signSession(user, key, now = Date.now()) {
+  const payload = {
+    loginName: user.loginName,
+    displayName: user.displayName,
+    exp: now + SESSION_TTL_SECONDS * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = createHmac('sha256', key).update(encoded).digest('base64url');
+  return `${encoded}.${signature}`;
+}
+
+function parseCookie(header, name) {
+  if (typeof header !== 'string' || !header) return null;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) return part.slice(idx + 1).trim();
+  }
+  return null;
+}
+
+function verifySession(req, key, allowedUsers = [], now = Date.now()) {
+  const token = parseCookie(req.headers?.cookie, SESSION_COOKIE);
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const [encoded, sig] = parts;
+  const expected = createHmac('sha256', key).update(encoded).digest();
+  const actual = Buffer.from(sig, 'base64url');
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (typeof payload?.loginName !== 'string' || !payload.loginName) return null;
+  if (typeof payload?.displayName !== 'string' || !payload.displayName) return null;
+  if (!Number.isSafeInteger(payload?.exp) || payload.exp <= now) return null;
+  if (allowedUsers.length && !allowedUsers.includes(payload.loginName.toLowerCase())) return null;
+  return { loginName: payload.loginName, displayName: payload.displayName };
+}
+
+function sessionCookieHeader(value, { secure, maxAge }) {
+  const parts = [`${SESSION_COOKIE}=${value}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAge}`];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
 }
 
 export function createTailscaleAuthenticator(env) {
   const config = configured(env);
   if (!config) return null;
-  return async req => {
+  const sessionKey = deriveSessionKey(env);
+  const authenticate = async req => {
     const address = immediatePeer(req, config);
     let data;
-    try { data = await whois(config.socket, address); } catch { throw new RequestError(403, 'Tailscale identity could not be verified.'); }
-    if (!identityAllowed(data, config, address)) throw new RequestError(403, 'Tailscale identity is not authorised.');
+    try { data = await whois(config.socket, address); } catch {
+      console.warn('Tailscale identity rejected (whois_failed).');
+      throw new RequestError(403, 'Tailscale identity could not be verified.');
+    }
+    const result = checkIdentity(data, config, address);
+    if (!result.ok) {
+      console.warn(`Tailscale identity rejected (${result.reason}).`);
+      throw new RequestError(403, 'Tailscale identity is not authorised.');
+    }
+    return result.user;
   };
+  authenticate.readSession = req => verifySession(req, sessionKey, config.allowedUsers);
+  authenticate.issueSessionCookie = (user, secure) =>
+    sessionCookieHeader(signSession(user, sessionKey), { secure, maxAge: SESSION_TTL_SECONDS });
+  authenticate.clearSessionCookie = secure =>
+    sessionCookieHeader('', { secure, maxAge: 0 });
+  return authenticate;
 }
 
-export const _test = { configured, immediatePeer };
+export const _test = { configured, immediatePeer, identityAllowed, checkIdentity, deriveSessionKey, signSession, verifySession };
