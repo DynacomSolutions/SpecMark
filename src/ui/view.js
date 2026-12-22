@@ -4,7 +4,7 @@ import {
   rankedLanes, ratingLabels, resourceRows, runTotals, sumIfKnown, timeline, wallMs,
 } from './runs.js';
 import { providerLogo } from './logos.js';
-import { questionContext, timingText } from './questions.js';
+import { questionContext, timingText, waitingForLane } from './questions.js';
 import { renderRichAnswer as renderAnswer } from './rich-output.js';
 import { finalProduct } from './product.js';
 
@@ -57,6 +57,7 @@ function modelName(model) {
 const states = {
   completed: ['event', 'Complete'], cancelled: ['stop', 'Cancelled'], partial: ['error', 'Partial'],
   running: ['activity', 'Running'], queued: ['clock', 'Queued'], failed: ['error', 'Failed'],
+  waiting: ['message', 'Waiting for you'],
 };
 
 export function stateLabel(status) {
@@ -236,10 +237,11 @@ function evidenceFor(run, lane, reviews) {
 function buildLane(run, lane, model, announce, editor, answer, busy) {
   const heading = element('h3', '', modelName(model));
   const article = element('article', 'lane');
+  const status = waitingForLane(run, lane) ? 'waiting' : lane.status;
   article.dataset.lane = lane.modelId;
-  article.dataset.status = lane.status ?? '';
+  article.dataset.status = status ?? '';
   article.setAttribute('aria-label', model.label ?? model.id);
-  article.append(element('header', 'lane-header', heading, stateLabel(lane.status)));
+  article.append(element('header', 'lane-header', heading, stateLabel(status)));
   const activity = timeline(run, lane);
   const body = element('div', 'transcript', buildActivity(activity, run, editor, answer, busy));
   if (run.id) {
@@ -576,7 +578,12 @@ function benchmark(run, modelFor, review, saveReview, state) {
     table.setAttribute('aria-describedby', note.id);
   }
   const head = element('tr', '');
-  for (const label of ['Model', 'Active / wall', 'Tokens', 'Cost', 'Auto', 'Your score']) {
+  const measures = [
+    ['Active / wall', activeTime],
+    ['Tokens', ({ metrics }) => formatNumber(sumIfKnown([metrics?.inputTokens, metrics?.outputTokens]))],
+    ['Cost', ({ metrics }) => compactCost(metrics)],
+  ];
+  for (const label of ['Model', 'Auto', 'Your score', ...measures.map(([label]) => label)]) {
     const column = element('th', '', label);
     column.scope = 'col';
     head.append(column);
@@ -624,7 +631,6 @@ function benchmark(run, modelFor, review, saveReview, state) {
 
   for (const lane of rows) {
     const model = modelFor(lane.modelId);
-    const metrics = lane.metrics ?? {};
     const pick = reviewControl(element('button', 'benchmark-model', modelName(model)), `model:${lane.modelId}`);
     pick.dataset.modelId = lane.modelId;
     pick.type = 'button';
@@ -632,10 +638,12 @@ function benchmark(run, modelFor, review, saveReview, state) {
     modelCell.scope = 'row';
     const auto = element('td', 'score auto-score', scoreColumn(lane.evaluation?.score));
     const reviewer = element('td', 'score reviewer-score', scoreColumn(lane.reviewedScore));
-    const row = element('tr', '', modelCell,
-      element('td', '', activeTime(lane)),
-      element('td', '', formatNumber(sumIfKnown([metrics.inputTokens, metrics.outputTokens]))),
-      element('td', '', compactCost(metrics)), auto, reviewer);
+    const row = element('tr', '', modelCell, auto, reviewer);
+    for (const [label, value] of measures) {
+      const caption = element('span', 'measure-label', label);
+      caption.setAttribute('aria-hidden', 'true');
+      row.append(element('td', 'measure', caption, value(lane)));
+    }
     row.addEventListener('click', () => {
       if (state.selectedId === lane.modelId) return;
       const { expanded } = modelDraft(state, state.selectedId);

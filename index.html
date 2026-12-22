@@ -96,17 +96,12 @@
                 <textarea id="prompt" required disabled rows="9" spellcheck="false" placeholder="Choose a scenario or write a shared prompt"></textarea>
               </div>
               <div class="setup-checks">
-                <button type="button" id="criteria" aria-expanded="true" aria-controls="checklist" disabled><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks">Acceptance checks</span></button>
+                <button type="button" id="criteria" aria-expanded="true" aria-controls="checklist" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks">Acceptance checks</span>
+                  <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
+                </button>
                 <section id="checklist" aria-label="Acceptance criteria"></section>
               </div>
-              <section class="setup-run-settings" aria-labelledby="runSettingsHeading">
-                <h3 class="setup-kicker" id="runSettingsHeading">Run settings</h3>
-                <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
-                  <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
-                  <span>Answer automatically</span>
-                </label>
-                <p id="questionModeHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
-              </section>
             </section>
             <section class="setup-column setup-models" aria-labelledby="modelsHeading">
               <div class="setup-section-heading"><h3 class="setup-kicker" id="modelsHeading">Models</h3><span class="subtle" id="modelSelectionSummary" role="status"></span></div>
@@ -117,6 +112,14 @@
               </div>
               <ul id="setupModelList" class="setup-model-list" aria-label="Available models"></ul>
               <p id="modelFilterEmpty" class="subtle" hidden>No matching models.</p>
+            </section>
+            <section class="setup-run-settings" aria-labelledby="runSettingsHeading">
+              <h3 class="setup-kicker" id="runSettingsHeading">Run settings</h3>
+              <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
+                <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
+                <span>Answer automatically</span>
+              </label>
+              <p id="questionModeHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
             </section>
           </div>
           <div class="controls setup-actions">
