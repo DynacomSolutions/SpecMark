@@ -52,7 +52,10 @@ export const responses = {
       temperature,
       max_output_tokens: maxTokens,
       ...(effort !== undefined || reasoningSummaries ? {
-        reasoning: { effort, summary: reasoningSummaries ? 'auto' : undefined },
+        reasoning: {
+          ...(effort !== undefined ? { effort } : {}),
+          ...(reasoningSummaries ? { summary: 'auto' } : {}),
+        },
       } : {}),
       ...(json && { text: { format: { type: 'json_object' } } }),
     };
@@ -69,10 +72,22 @@ export const responses = {
       case 'response.output_text.delta':
         return { output: body.delta };
       case 'response.reasoning_summary_text.delta':
+      case 'response.reasoning_text.delta':
         return { summaries: [body.delta] };
+      case 'response.reasoning_summary_part.added':
+        return body.part?.text ? { summaries: [body.part.text] } : {};
       case 'response.output_item.added':
-      case 'response.output_item.done':
         return body.item ? { tools: [tool(body.item)] } : {};
+      case 'response.output_item.done': {
+        if (!body.item) return {};
+        if (body.item.type === 'reasoning') {
+          const summaries = (body.item.summary ?? [])
+            .filter(part => part.type === 'summary_text' && typeof part.text === 'string' && part.text.length > 0)
+            .map(part => part.text);
+          return summaries.length ? { summaries, snapshot: true } : {};
+        }
+        return { tools: [tool(body.item)] };
+      }
       case 'response.completed':
         return { ...read(body.response), done: true, snapshot: true };
       case 'response.failed':

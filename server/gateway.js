@@ -3,6 +3,7 @@ import { gemini } from './providers/gemini.js';
 import { messages } from './providers/messages.js';
 import { responses } from './providers/responses.js';
 import { numberOrUndefined, text } from './providers/shared.js';
+import { lookupPricingForCandidates } from './pricing.js';
 import { redactText } from './storage/redact.js';
 
 const protocols = new Map([
@@ -424,7 +425,8 @@ function settingsFor(settings, { entry, adapter }, isRoute, requestedMode) {
   const format = settings.responseFormat ?? (settings.json ? 'json_object' : undefined);
   const explicitMaxTokens = numberOrUndefined(settings.maxTokens) !== undefined;
   const rawMaxTokens = entry.allowMaxTokens === false ? undefined : numberOrUndefined(settings.maxTokens ?? entry.maxTokens);
-  const maxTokens = rawMaxTokens !== undefined && typeof adapter.resolveMaxTokens === 'function'
+  const maxTokens = (rawMaxTokens !== undefined || (adapter.needsMaxTokens && entry.allowMaxTokens !== false))
+    && typeof adapter.resolveMaxTokens === 'function'
     ? adapter.resolveMaxTokens(rawMaxTokens, effort, explicitMaxTokens)
     : rawMaxTokens;
   return {
@@ -437,7 +439,7 @@ function settingsFor(settings, { entry, adapter }, isRoute, requestedMode) {
     effort,
     json: adapter !== messages && (format === 'json_object' || format?.type === 'json_object'),
     instructions: text(entry.instructions) ?? (adapter === messages ? defaultClaudeInstructions : undefined),
-    reasoningSummaries: adapter === responses && entry.reasoningSummaries !== false,
+    reasoningSummaries: entry.reasoningSummaries !== false,
   };
 }
 
@@ -621,8 +623,11 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
   const tools = new Set();
   const metrics = () => {
     const tokens = tokenMetrics(usage, adapter);
-    const nativeTransport = provenance.requestedServiceTier !== undefined || provenance.requestedSpeed !== undefined;
-    const cost = price(tokens, nativeTransport ? {} : model, usage.costUsd);
+    const hasExplicitTariff = model.inputUsdPerMillion !== undefined || model.outputUsdPerMillion !== undefined;
+    const tariff = hasExplicitTariff
+      ? model
+      : (lookupPricingForCandidates(responseModel, provenance.forwardedModel, provenance.requestedModel, model.id) ?? model);
+    const cost = price(tokens, tariff, usage.costUsd);
     return { ...tokens, ...cost, partialUsage: [tokens.inputTokens, tokens.outputTokens, cost.costUsd].includes(null),
       ttftMs, latencyMs: elapsed(startedAt), ...provenance, responseModel, modelSource,
       ...(provenance.requestedServiceTier && { responseServiceTier }),
@@ -1071,6 +1076,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
         const usedIds = new Set(nextModels.map(model => model.id));
         const staticByKey = new Map();
         const baselineInstructionsByCredential = new Map();
+        const baselineMaxTokensByCredential = new Map();
         for (let index = 0; index < staticEntries.length; index++) {
           const entry = staticEntries[index];
           if (entry.steps) continue;
@@ -1081,6 +1087,11 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
           if (entry.credential && entryInstructions && !baselineInstructionsByCredential.has(entry.credential)) {
             baselineInstructionsByCredential.set(entry.credential, entryInstructions);
           }
+          const entryMaxTokens = numberOrUndefined(entry.maxTokens);
+          if (entry.credential && Number.isSafeInteger(entryMaxTokens) && entryMaxTokens > 0
+            && !baselineMaxTokensByCredential.has(entry.credential)) {
+            baselineMaxTokensByCredential.set(entry.credential, entryMaxTokens);
+          }
         }
         for (const outcome of results) {
           if (outcome.status !== 'fulfilled') continue;
@@ -1088,6 +1099,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
           const inheritedInstructions = baselineInstructionsByCredential.get(provider.alias)
             ?? provider.defaultInstructions
             ?? (provider.slug === 'claude' || provider.protocol === 'anthropic-messages' ? defaultClaudeInstructions : undefined);
+          const inheritedMaxTokens = baselineMaxTokensByCredential.get(provider.alias) ?? provider.defaultMaxTokens;
           for (const item of discovered) {
             const key = `${provider.alias}:${item.upstreamModel}`;
             if (staticByKey.has(key)) {
@@ -1125,7 +1137,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
               protocol: provider.protocol,
               route: provider.route,
               credential: provider.alias,
-              ...(provider.defaultMaxTokens && { maxTokens: provider.defaultMaxTokens }),
+              ...(inheritedMaxTokens && { maxTokens: inheritedMaxTokens }),
               ...(inheritedInstructions && { instructions: inheritedInstructions }),
               ...(item.efforts.length ? { efforts: item.efforts } : { allowEffort: false }),
               ...(item.modes?.length && item.modeMap ? { modes: item.modes, modeMap: item.modeMap } : {}),

@@ -22,6 +22,15 @@ export function duration(ms) {
   return `${Math.floor(ms / 60_000)}m ${Math.floor(ms / 1000) % 60}s`;
 }
 
+export function compactElapsed(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '0s';
+  const totalSeconds = Math.floor(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = String(totalSeconds % 60).padStart(2, '0');
+  return `${minutes}m ${seconds}s`;
+}
+
 export function wallMs(record, now = Date.now()) {
   if (Number.isFinite(record?.wallMs) && record.wallMs >= 0) return record.wallMs;
   if (Number.isFinite(record?.elapsedMs) && record.elapsedMs >= 0) return record.elapsedMs;
@@ -295,9 +304,10 @@ export function timeline(run, lane) {
     if (['output.delta', 'reasoning.summary'].includes(type) && previous?.type === type
       && previous.modelId === event.modelId) {
       previous.text += text;
+      if (occurredAt) previous.endedAt = occurredAt;
       continue;
     }
-    items.push({ sequence, occurredAt, icon, title, text, type, modelId: event.modelId,
+    items.push({ sequence, occurredAt, endedAt: occurredAt, icon, title, text, type, modelId: event.modelId,
       image: type === 'output.image' ? safeImage(event.url) : null });
   }
   for (const question of pending.values()) {

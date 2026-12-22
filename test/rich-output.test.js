@@ -173,3 +173,28 @@ test('renders compact header and expand toggle for tall fenced code blocks and c
   assert.match(css, /\.answer-code\.expanded pre\s*\{\s*max-height:\s*none;\s*\}/);
   assert.match(css, /\.reasoning-content\s*\{[^}]*max-height:\s*16rem;[^}]*overflow-y:\s*auto;/s);
 });
+
+test('renders code line counts, streaming badge, optional copy button, and persists expand state via callbacks', () => {
+  const longLines = Array.from({ length: 16 }, (_, i) => `<div>line ${i}</div>`).join('\n');
+  const toggled = [];
+  const expandedBlocks = new Map([[0, true]]);
+  const answer = renderRichAnswer(`\`\`\`html\n${longLines}\n\`\`\``, {
+    streaming: true,
+    showCopy: true,
+    expandedBlocks,
+    onToggleExpand: (index, expanded) => toggled.push([index, expanded]),
+  });
+  const [wrapper] = classes(answer, 'answer-code');
+  assert.equal(wrapper.getAttribute('data-code-index'), '0');
+  assert.equal(classes(wrapper, 'code-language')[0].textContent, 'html');
+  assert.equal(classes(wrapper, 'code-lines')[0].textContent, '16 lines');
+  assert.equal(classes(wrapper, 'code-streaming')[0].textContent, 'Streaming…');
+  assert.equal(classes(wrapper, 'code-copy').length, 1);
+  assert.equal(wrapper.classList.contains('expanded'), true);
+
+  const [toggle] = classes(wrapper, 'code-toggle');
+  assert.equal(toggle.textContent, 'Collapse');
+  toggle.click();
+  assert.equal(wrapper.classList.contains('expanded'), false);
+  assert.deepEqual(toggled, [[0, false]]);
+});

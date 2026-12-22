@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { costText, runSpendText, runTotals, timeline, wallMs } from '../src/ui/runs.js';
-import { createStickyScrollTracker, isNearBottom, laneNavigation } from '../src/ui/view.js';
+import { buildLane, createStickyScrollTracker, isNearBottom, laneNavigation, updateLiveTimers } from '../src/ui/view.js';
 
 test('transcript cost labels preserve estimates, partial subtotals, zero and unknown', () => {
   assert.equal(costText({ costUsd: 0, knownCostUsd: 0, costBasis: 'gateway_reported' }), '$0.00 · reported');
@@ -140,4 +140,216 @@ test('sticky transcript auto-scroll follows output at bottom, pauses on manual s
   tracker.apply('gemini', withReasoning, undefined, { follow: true });
   assert.equal(withReasoning.scrollTop, 900);
   assert.equal(reasoningContent.scrollTop, 600);
+
+  // Per-code-block sticky scroll follows streaming <pre> to bottom, pauses on manual scroll up, and preserves expanded state.
+  const pre1 = fakeTranscript({ scrollHeight: 1400, clientHeight: 350, scrollTop: 0 });
+  const codeBlock1 = {
+    dataset: { codeIndex: '0' },
+    getAttribute: name => (name === 'data-code-index' ? '0' : null),
+    querySelector: sel => (sel === 'pre' ? pre1 : null),
+  };
+  const withCode = {
+    ...fakeTranscript({ scrollHeight: 1600, clientHeight: 500, scrollTop: 0 }),
+    querySelectorAll: sel => (sel === '.answer-code' ? [codeBlock1] : []),
+  };
+  tracker.bind('astra', withCode);
+  tracker.apply('astra', withCode, undefined, { follow: true, streaming: true });
+  assert.equal(pre1.scrollTop, 1400);
+  assert.equal(tracker.isCodeSticky('astra', 0), true);
+
+  // User scrolls up inside <pre> -> pauses code block auto-scroll across re-renders.
+  pre1.scrollToTop(200);
+  assert.equal(tracker.isCodeSticky('astra', 0), false);
+
+  const pre2 = fakeTranscript({ scrollHeight: 2200, clientHeight: 350, scrollTop: 0 });
+  const codeBlock2 = {
+    dataset: { codeIndex: '0' },
+    getAttribute: name => (name === 'data-code-index' ? '0' : null),
+    querySelector: sel => (sel === 'pre' ? pre2 : null),
+  };
+  const withCode2 = {
+    ...fakeTranscript({ scrollHeight: 2400, clientHeight: 500, scrollTop: 0 }),
+    querySelectorAll: sel => (sel === '.answer-code' ? [codeBlock2] : []),
+  };
+  tracker.bind('astra', withCode2);
+  tracker.apply('astra', withCode2, undefined, {
+    follow: true,
+    streaming: true,
+    previousCodeScrollTops: new Map([[0, pre1.scrollTop]]),
+  });
+  assert.equal(pre2.scrollTop, 200);
+
+  // User scrolls back near bottom -> resumes auto-scroll.
+  pre2.scrollToTop(1830);
+  assert.equal(tracker.isCodeSticky('astra', 0), true);
+
+  // Expanded code block state and manual reasoning toggle persist per lane and reset on new run.
+  tracker.setCodeExpanded('astra', 0, true);
+  assert.equal(tracker.expandedCodes('astra').get(0), true);
+  tracker.setDetailToggled('astra', 'reasoning-1', true);
+  assert.equal(tracker.detailToggle('astra', 'reasoning-1'), true);
+  tracker.syncRun('run-3');
+  assert.equal(tracker.expandedCodes('astra').get(0), undefined);
+  assert.equal(tracker.detailToggle('astra', 'reasoning-1'), undefined);
+});
+
+test('chat-feed lane renders live waiting phase, UI Arc reasoning transitions, and respects manual reasoning toggle', () => {
+  class FakeEl {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.childNodes = [];
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.dataset = {};
+      this.className = '';
+      this.open = false;
+      this.classList = {
+        add: name => {
+          const list = new Set(this.className.split(/\s+/).filter(Boolean));
+          list.add(name);
+          this.className = [...list].join(' ');
+        },
+        toggle: (name, force) => {
+          const list = new Set(this.className.split(/\s+/).filter(Boolean));
+          const shouldAdd = force === undefined ? !list.has(name) : Boolean(force);
+          if (shouldAdd) list.add(name);
+          else list.delete(name);
+          this.className = [...list].join(' ');
+          return shouldAdd;
+        },
+        contains: name => this.className.split(/\s+/).includes(name),
+      };
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    click() {
+      for (const fn of this.listeners.get('click') ?? []) fn();
+    }
+    append(...children) {
+      for (const child of children.flat()) {
+        if (child == null) continue;
+        this.childNodes.push(child);
+      }
+    }
+    set textContent(value) { this.childNodes = [String(value)]; }
+    get textContent() { return this.childNodes.map(c => typeof c === 'string' ? c : c.textContent).join(''); }
+    setAttribute(name, value) {
+      this.attributes.set(name, String(value));
+      if (name.startsWith('data-')) {
+        const key = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        this.dataset[key] = String(value);
+      }
+    }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    get children() { return this.childNodes.filter(c => typeof c !== 'string'); }
+    querySelectorAll(selector) {
+      const matches = [];
+      const visit = item => {
+        if (typeof item === 'string') return;
+        const ok = selector.startsWith('.')
+          ? item.className.split(/\s+/).includes(selector.slice(1))
+          : selector.startsWith('[')
+            ? (() => {
+                const attr = selector.slice(1, -1);
+                const dataKey = attr.startsWith('data-')
+                  ? attr.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())
+                  : null;
+                return item.attributes.has(attr) || (dataKey !== null && item.dataset[dataKey] !== undefined);
+              })()
+            : item.tagName === selector.toUpperCase();
+        if (ok) matches.push(item);
+        for (const child of item.childNodes) visit(child);
+      };
+      visit(this);
+      return matches;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  }
+
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement: tag => new FakeEl(tag),
+    createElementNS: (_ns, tag) => new FakeEl(tag),
+    createTextNode: text => String(text),
+  };
+  try {
+    const model = { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', provider: 'Anthropic' };
+    const startedAt = '2026-12-22T10:00:00.000Z';
+    const now = Date.parse('2026-12-22T10:00:15.000Z');
+
+    // 1. Connecting before provider acknowledges.
+    const connectingLane = buildLane(
+      { id: 'run-live', status: 'running', startedAt, events: [] },
+      { modelId: 'claude-opus-5-6', status: 'running', startedAt, output: '', metrics: {} },
+      model, null, null, null, false, { now },
+    );
+    const connectingRow = connectingLane.querySelector('.chat-status-row');
+    assert.ok(connectingRow);
+    assert.match(connectingRow.textContent, /Connecting to provider…/);
+
+    // 2. Connected after usage.recorded arrives.
+    const connectedLane = buildLane(
+      {
+        id: 'run-live',
+        status: 'running',
+        startedAt,
+        events: [{ laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'usage.recorded', sequence: 1, occurredAt: startedAt }],
+      },
+      { modelId: 'claude-opus-5-6', status: 'running', startedAt, output: '', metrics: {} },
+      model, null, null, null, false, { now },
+    );
+    assert.match(connectedLane.querySelector('.chat-status-row').textContent, /Connected · model is thinking…/);
+
+    // Timer updates elapsed text smoothly.
+    const timerEl = connectedLane.querySelector('[data-timer-start]');
+    assert.ok(timerEl);
+    updateLiveTimers(connectedLane, Date.parse(startedAt) + 65_000);
+    assert.equal(timerEl.textContent, '1m 05s');
+
+    // 3. Actively reasoning: auto-open, shimmer "Thinking…"
+    const thinkingStart = '2026-12-22T10:00:00.000Z';
+    const thinkingEnd = '2026-12-22T10:00:42.000Z';
+    const reasoningLane = buildLane(
+      {
+        id: 'run-live',
+        status: 'running',
+        startedAt: thinkingStart,
+        events: [
+          { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'reasoning.summary', sequence: 1, occurredAt: thinkingStart, text: 'Evaluating architecture...' },
+        ],
+      },
+      { modelId: 'claude-opus-5-6', status: 'running', startedAt: thinkingStart, output: '', metrics: {} },
+      model, null, null, null, false, { now },
+    );
+    const reasoningBlock = reasoningLane.querySelector('.reasoning-block');
+    assert.ok(reasoningBlock);
+    assert.equal(reasoningBlock.open, true);
+    assert.match(reasoningBlock.querySelector('.reasoning-label').textContent, /Thinking…/);
+
+    // 4. Answer starts streaming -> transitions to "Thought for 42s" and auto-collapses.
+    const answeredRun = {
+      id: 'run-live',
+      status: 'running',
+      startedAt: thinkingStart,
+      events: [
+        { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'reasoning.summary', sequence: 1, occurredAt: thinkingStart, text: 'Evaluating architecture...' },
+        { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'reasoning.summary', sequence: 2, occurredAt: thinkingEnd, text: ' Ready.' },
+        { laneId: 'claude-opus-5-6', modelId: 'claude-opus-5-6', type: 'output.delta', sequence: 3, occurredAt: thinkingEnd, text: 'Here is the plan.' },
+      ],
+    };
+    const answeredLane = buildLane(
+      answeredRun,
+      { modelId: 'claude-opus-5-6', status: 'running', startedAt: thinkingStart, output: 'Here is the plan.', metrics: {} },
+      model, null, null, null, false, { now: Date.parse(thinkingEnd) },
+    );
+    const collapsedBlock = answeredLane.querySelector('.reasoning-block');
+    assert.equal(collapsedBlock.open, false);
+    assert.equal(collapsedBlock.querySelector('.reasoning-label').textContent, 'Thought for 42s');
+    assert.ok(answeredLane.querySelector('.chat-message'));
+    assert.ok(answeredLane.querySelector('.chat-streaming-indicator'));
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
