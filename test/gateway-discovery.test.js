@@ -10,7 +10,7 @@ import { createStore } from '../server/store.js';
 const baseEnv = {
   SPECMARK_GATEWAY_URL: 'https://ais.example',
   SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-  SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini',
+  SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini,grok',
   SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
   SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
   SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
@@ -114,7 +114,7 @@ test('merges static SPECMARK_MODELS with discovered models and falls back gracef
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini,grok',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
@@ -278,6 +278,7 @@ test('discovers OpenCode, Grok, Z.ai, and GrokBuild models across /v1/models fal
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'grok',
     SPECMARK_GATEWAY_KEY_OPENCODE: 'opencode-key',
     SPECMARK_GATEWAY_KEY_GROK: 'grok-key',
     SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
@@ -737,4 +738,79 @@ test('discovered direct API-key Claude models do not inject spoofed Claude Code 
   assert.equal(requests.length, 2);
   assert.equal(requests[0].body.system, undefined);
   assert.equal(requests[1].body.system, undefined);
+});
+
+test('blocks raw HTTP inference and /models discovery on OAuth-backed grok lane', async () => {
+  let fetchCalls = 0;
+  const env = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-oauth-key',
+    SPECMARK_MODELS: JSON.stringify([
+      {
+        id: 'grok-oauth-model',
+        upstreamModel: 'grok-4-reasoning',
+        label: 'Grok 4 Reasoning',
+        provider: 'xAI',
+        protocol: 'chat-completions',
+        route: '/gateway/specmark-grok/xai/v1',
+        credential: 'GROK',
+      },
+    ]),
+  };
+
+  const gateway = createGateway(env, async () => {
+    fetchCalls += 1;
+    throw new Error('fetch must not be called for OAuth-backed grok');
+  });
+
+  await gateway.refreshModels({ force: true });
+  assert.equal(fetchCalls, 0);
+
+  await assert.rejects(
+    () => gateway.run({ modelId: 'grok-oauth-model', prompt: 'Hello Grok', settings: { stream: false } }),
+    error => {
+      assert.equal(error.code, 'INVALID_SETTINGS');
+      assert.match(error.message, /Raw HTTP protocol "chat-completions" is not allowed for OAuth-backed "grok" lane/);
+      assert.match(error.message, /official CLI\/SDK adapter/);
+      return true;
+    },
+  );
+  assert.equal(fetchCalls, 0);
+});
+
+test('allows direct API-key grok via directApiKey flag or SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS', async () => {
+  let fetchCalls = 0;
+  const envFlag = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-direct-key',
+    SPECMARK_MODELS: JSON.stringify([
+      {
+        id: 'grok-direct-model',
+        upstreamModel: 'grok-4-reasoning',
+        label: 'Grok 4 Direct',
+        provider: 'xAI',
+        protocol: 'chat-completions',
+        route: '/gateway/specmark-grok/xai/v1',
+        credential: 'GROK',
+        directApiKey: true,
+      },
+    ]),
+  };
+
+  const gatewayFlag = createGateway(envFlag, async (url, init) => {
+    fetchCalls += 1;
+    assert.equal(init.method, 'POST');
+    assert.equal(new URL(url).pathname, '/gateway/specmark-grok/xai/v1/chat/completions');
+    return Response.json({
+      model: 'grok-4-reasoning',
+      choices: [{ message: { role: 'assistant', content: 'Grok direct ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 4, completion_tokens: 2 },
+    });
+  });
+
+  const result = await gatewayFlag.run({ modelId: 'grok-direct-model', prompt: 'Hello Grok', settings: { stream: false } });
+  assert.equal(result.output, 'Grok direct ok');
+  assert.equal(fetchCalls, 1);
 });

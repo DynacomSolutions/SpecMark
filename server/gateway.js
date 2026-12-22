@@ -24,6 +24,7 @@ const RAW_OAUTH_HTTP_PROTOCOLS = new Set([
   'gemini-generate-content',
   'responses',
 ]);
+const OAUTH_PROVIDERS = new Set(['claude', 'gemini', 'codex', 'grok']);
 const OAUTH_CLI_PROTOCOL_BY_PROVIDER = new Map([
   ['claude', 'claude-cli'],
   ['gemini', 'agy-cli'],
@@ -37,8 +38,10 @@ const OAUTH_PROVIDER_ALIASES = new Map([
   ['gemini', 'gemini'],
   ['openai', 'codex'],
   ['codex', 'codex'],
+  ['grok', 'grok'],
+  ['xai', 'grok'],
 ]);
-const OAUTH_ROUTE_PATTERN = /^\/gateway\/(?:specmark-)?(claude|gemini|codex)(?:\/|$)/i;
+const OAUTH_ROUTE_PATTERN = /^\/gateway\/(?:specmark-)?(claude|gemini|codex|grok)(?:\/|$)/i;
 const CLI_DEFAULT_MODELS = new Map([
   ['claude', [
     { upstreamModel: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], modes: ['fast'], modeMap: { fast: { speed: 'fast' } } },
@@ -73,7 +76,7 @@ const providerSpecs = new Map([
   ['codex', { label: 'OpenAI', protocol: 'codex-cli', directHttpProtocol: 'responses', route: '/gateway/specmark-codex/v1', modelsPath: '/gateway/specmark-codex/models', fallbackModelsPaths: ['/gateway/specmark-codex/v1/models'] }],
   ['claude', { label: 'Anthropic', protocol: 'claude-cli', directHttpProtocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, headers: { 'anthropic-version': '2023-06-01' } }],
   ['gemini', { label: 'Google', protocol: 'agy-cli', directHttpProtocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
-  ['grok', { label: 'xAI', protocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
+  ['grok', { label: 'xAI', protocol: 'chat-completions', directHttpProtocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
   ['grokbuild', { label: 'Grok', protocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
   ['zai', { label: 'Z.ai', protocol: 'chat-completions', route: '/gateway/specmark-zai/v1', modelsPath: '/gateway/specmark-zai/v1/models', fallbackModelsPaths: ['/gateway/specmark-zai/models'] }],
   ['opencode', { label: 'OpenCode', protocol: 'chat-completions', route: '/gateway/specmark-opencode/v1', modelsPath: '/gateway/specmark-opencode/v1/models', fallbackModelsPaths: ['/gateway/specmark-opencode/models'] }],
@@ -119,7 +122,7 @@ function detectOAuthProvider(entry, protocol) {
   const credSlug = typeof entry?.credential === 'string'
     ? entry.credential.toLowerCase().replace(/_/g, '-')
     : '';
-  if (OAUTH_CLI_PROTOCOL_BY_PROVIDER.has(credSlug)) return credSlug;
+  if (OAUTH_PROVIDERS.has(credSlug)) return credSlug;
   const routeMatch = typeof entry?.route === 'string' ? OAUTH_ROUTE_PATTERN.exec(entry.route) : null;
   if (routeMatch) return routeMatch[1].toLowerCase();
   const providerNorm = typeof entry?.provider === 'string' ? entry.provider.trim().toLowerCase() : '';
@@ -142,10 +145,10 @@ function assertProtocolAllowed(entry, env = {}) {
     return;
   }
   const recommended = OAUTH_CLI_PROTOCOL_BY_PROVIDER.get(oauthProvider);
-  throw new GatewayError(
-    'INVALID_SETTINGS',
-    `Raw HTTP protocol "${protocol}" is not allowed for OAuth-backed "${oauthProvider}" lane. Use "${recommended}" instead, or explicitly mark a direct API-key endpoint.`,
-  );
+  const message = recommended
+    ? `Raw HTTP protocol "${protocol}" is not allowed for OAuth-backed "${oauthProvider}" lane. Use "${recommended}" instead, or explicitly mark a direct API-key endpoint.`
+    : `Raw HTTP protocol "${protocol}" is not allowed for OAuth-backed "${oauthProvider}" lane. Use an official CLI/SDK adapter or explicitly mark a direct API-key endpoint.`;
+  throw new GatewayError('INVALID_SETTINGS', message);
 }
 
 function validModeMapping(entry, mode, mapping, trust) {
@@ -297,6 +300,7 @@ function discoverableProviders(env, { hasHttpGateway = true } = {}) {
     const adapter = protocols.get(protocol);
     const transport = adapter?.transport === 'cli' ? 'cli' : 'http';
     if (transport === 'http' && !hasHttpGateway) continue;
+    if (transport === 'http' && OAUTH_PROVIDERS.has(slug) && !directApiKey) continue;
     providersBySlug.set(slug, {
       alias,
       slug,
