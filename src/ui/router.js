@@ -31,7 +31,7 @@ export function isValidRunId(id) {
 
 export function isSpaPath(pathname) {
   const clean = normalizePathname(pathname);
-  if (clean === '/' || clean === '/runs' || clean === '/scenarios') return true;
+  if (clean === '/' || clean === '/benchmarks' || clean === '/runs' || clean === '/scenarios' || clean === '/settings') return true;
   const match = /^\/runs\/([^/]+)(?:\/blind-review(?:\/([^/]+))?)?$/.exec(clean);
   if (!match) return false;
   if (!runSegmentPattern.test(match[1])) return false;
@@ -77,10 +77,14 @@ export function parseRoute(input) {
   const { pathname: rawPathname, searchParams } = toParts(input);
   const pathname = normalizePathname(rawPathname);
 
-  if (pathname === '/runs') {
+  if (pathname === '/benchmarks' || pathname === '/runs') {
+    const status = (searchParams.get('status') ?? '').trim().toLowerCase() || 'all';
     return {
-      view: 'runs',
-      ...parseSetupParams(searchParams),
+      view: 'benchmarks',
+      aliasedFromRuns: pathname === '/runs',
+      q: searchParams.get('q') ?? '',
+      status,
+      scenario: (searchParams.get('scenario') ?? '').trim(),
     };
   }
 
@@ -90,6 +94,13 @@ export function parseRoute(input) {
       ...parseSetupParams(searchParams),
       category: (searchParams.get('category') ?? '').trim() || 'All',
       sq: searchParams.get('sq') ?? '',
+    };
+  }
+
+  if (pathname === '/settings') {
+    return {
+      view: 'settings',
+      ...parseSetupParams(searchParams),
     };
   }
 
@@ -145,14 +156,19 @@ export function formatRoute(route, options = {}) {
   const params = new URLSearchParams();
   let pathname = '/';
 
-  if (route.view === 'runs') {
-    pathname = '/runs';
-    appendSetupParams(params, route, options);
+  if (route.view === 'benchmarks' || route.view === 'runs') {
+    pathname = '/benchmarks';
+    if (route.q) params.set('q', route.q);
+    if (route.status && route.status !== 'all') params.set('status', route.status);
+    if (route.scenario) params.set('scenario', route.scenario);
   } else if (route.view === 'scenarios') {
     pathname = '/scenarios';
     appendSetupParams(params, route, options);
     if (route.category && route.category !== 'All') params.set('category', route.category);
     if (route.sq) params.set('sq', route.sq);
+  } else if (route.view === 'settings') {
+    pathname = '/settings';
+    appendSetupParams(params, route, options);
   } else if (route.view === 'run') {
     const id = route.example ? 'example' : encodeURIComponent(String(route.runId));
     pathname = `/runs/${id}`;

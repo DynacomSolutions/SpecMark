@@ -1,6 +1,7 @@
 import { scenarios, materializeScenario, scenarioParts } from './scenarios.js';
-import { apiClient, duration, isActive, requestBody, runSpendText, wallMs } from './ui/runs.js';
-import { browseHistory, changeSettings, recordReview } from './ui/dialogs.js';
+import { apiClient, duration, isActive, requestBody, runSpendText, settingsFrom, wallMs } from './ui/runs.js';
+import { recordReview } from './ui/dialogs.js';
+import { createBenchmarksView } from './ui/benchmarks.js';
 import { answerExample, examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
 import { pendingQuestions, questionEditor, timingText, waitingForRun, waitingIndicator } from './ui/questions.js';
 import { element, icon, laneNavigation, reviewableAnswers, showRun, stateLabel, updateLiveTimers } from './ui/view.js';
@@ -53,12 +54,16 @@ let authBusy = false;
 let appInitialized = false;
 let setupProvider = 'all';
 let setupFilterQuery = '';
+let benchmarksQuery = '';
+let benchmarksStatus = 'all';
+let benchmarksScenario = '';
+let benchmarksGeneration = 0;
 let scenarioLibraryCategory = 'All';
 let scenarioLibraryQuery = '';
 let benchmarkSelectedModel = '';
 let benchmarkSummaryOpen = true;
+let activePage = 'setup';
 let activeBlindReview = null;
-let activeHistoryDialog = null;
 let blindReturnRoute = null;
 let syncingFromRoute = false;
 const promptDrafts = new Map();
@@ -82,13 +87,13 @@ function selectedPartIds(id) {
 const scenarioBrowser = createScenarioPicker({
   feature: byId('scenarioFeature'), parts: byId('scenarioParts'), scope: byId('scenarioScope'),
   selectAll: byId('selectAllScenarioParts'), browse: byId('browseScenarios'),
-  dialog: byId('scenarioLibrary'), close: byId('closeScenarioLibrary'), search: byId('scenarioLibrarySearch'),
+  screen: byId('scenariosScreen'), close: byId('closeScenarioLibrary'), search: byId('scenarioLibrarySearch'),
   categories: byId('scenarioCategories'), choices: byId('scenarioChoices'),
 }, {
   scenarios, getParts: partsFor,
   onScenarioChange(id, parts) {
     if (!partSelections.has(id)) partSelections.set(id, parts);
-    chooseScenario(id);
+    chooseScenario(id, { syncUrl: false });
   },
   onPartsChange(id, parts) {
     partSelections.set(id, parts);
@@ -97,7 +102,11 @@ const scenarioBrowser = createScenarioPicker({
   onLibraryOpen({ category, query }) {
     scenarioLibraryCategory = category;
     scenarioLibraryQuery = query;
-    if (!syncingFromRoute && ready) nav.push(scenariosRouteState(), { fromSetup: true });
+    if (!syncingFromRoute && ready) {
+      nav.push(scenariosRouteState(), { fromSetup: true });
+      setActivePage('scenarios');
+      updateControls();
+    }
   },
   onLibraryFilterChange({ category, query }) {
     scenarioLibraryCategory = category;
@@ -105,7 +114,42 @@ const scenarioBrowser = createScenarioPicker({
     if (!syncingFromRoute && ready && nav.read().view === 'scenarios') nav.replace(scenariosRouteState());
   },
   onLibraryClose() {
-    if (!syncingFromRoute && ready && nav.read().view === 'scenarios') nav.push(setupRouteState());
+    if (!syncingFromRoute && ready && nav.read().view === 'scenarios') {
+      nav.push(setupRouteState());
+      setActivePage('setup');
+      updateControls();
+    }
+  },
+});
+
+const benchmarksView = createBenchmarksView({
+  subtitle: byId('benchmarksSubtitle'),
+  count: byId('benchmarksCount'),
+  search: byId('benchmarksSearch'),
+  statusFilter: byId('benchmarksStatus'),
+  scenarioFilter: byId('benchmarksScenario'),
+  clearFilters: byId('benchmarksClearFilters'),
+  refresh: byId('benchmarksRefresh'),
+  newRun: byId('benchmarksNewRun'),
+  list: byId('benchmarksList'),
+}, {
+  onFilterChange({ q, status, scenario: scenarioId }) {
+    benchmarksQuery = q;
+    benchmarksStatus = status;
+    benchmarksScenario = scenarioId;
+    if (!syncingFromRoute && ready && nav.read().view === 'benchmarks') {
+      nav.replace(benchmarksRouteState());
+    }
+  },
+  onRefresh() {
+    loadBenchmarks();
+  },
+  onNewRun() {
+    openSetupPage({ pushUrl: true });
+  },
+  async onSelectRun(item) {
+    const saved = live ? await api.run(item.id) : item;
+    displaySaved(saved);
   },
 });
 const updateModelPicker = setupModelPicker({
@@ -158,14 +202,24 @@ function scenariosRouteState() {
   };
 }
 
-function runsRouteState() {
-  return { view: 'runs', provider: setupProvider, q: setupFilterQuery, scenario: scenario?.id };
+function benchmarksRouteState() {
+  return {
+    view: 'benchmarks',
+    q: benchmarksQuery,
+    status: benchmarksStatus,
+    scenario: benchmarksScenario,
+  };
+}
+
+function settingsRouteState() {
+  return { view: 'settings', provider: setupProvider, q: setupFilterQuery, scenario: scenario?.id };
 }
 
 function currentSetupViewRoute() {
   const current = nav.read().view;
   if (current === 'scenarios') return scenariosRouteState();
-  if (current === 'runs') return runsRouteState();
+  if (current === 'settings') return settingsRouteState();
+  if (current === 'benchmarks') return benchmarksRouteState();
   return setupRouteState();
 }
 
@@ -189,19 +243,12 @@ function blindRouteState(target = run, slot = 1, blindView = 'preview') {
   };
 }
 
-function closeDialogsSilently({ keepBlind = false, keepHistory = false, keepScenarios = false } = {}) {
+function closeDialogsSilently({ keepBlind = false } = {}) {
   if (!keepBlind && activeBlindReview?.isOpen()) {
     activeBlindReview.close({ silent: true });
     activeBlindReview = null;
   }
-  if (!keepHistory && activeHistoryDialog?.isOpen()) {
-    activeHistoryDialog.close({ silent: true });
-    activeHistoryDialog = null;
-  }
-  if (!keepScenarios && scenarioBrowser.isLibraryOpen()) {
-    scenarioBrowser.closeLibrary({ silent: true });
-  }
-  if (!keepBlind && !keepHistory && byId('dialog').open) {
+  if (!keepBlind && byId('dialog').open) {
     byId('dialog').close();
   }
 }
@@ -237,6 +284,9 @@ function setAuthButtonBusy(pending) {
 function showAuthScreen(message = '') {
   byId('topbar').hidden = true;
   byId('setupScreen').hidden = true;
+  byId('benchmarksScreen').hidden = true;
+  byId('scenariosScreen').hidden = true;
+  byId('settingsScreen').hidden = true;
   byId('runScreen').hidden = true;
   byId('notice').hidden = true;
   byId('authScreen').hidden = false;
@@ -282,11 +332,41 @@ async function signOut() {
   showAuthScreen();
 }
 
+const PAGE_TITLES = {
+  setup: 'SpecMark · Benchmark workspace',
+  benchmarks: 'SpecMark · Benchmarks',
+  scenarios: 'SpecMark · Scenarios',
+  settings: 'SpecMark · Settings',
+  run: 'SpecMark · Run results',
+};
+
+function setActivePage(page) {
+  activePage = page;
+  byId('setupScreen').hidden = page !== 'setup';
+  byId('benchmarksScreen').hidden = page !== 'benchmarks';
+  byId('scenariosScreen').hidden = page !== 'scenarios';
+  byId('settingsScreen').hidden = page !== 'settings';
+  byId('runScreen').hidden = page !== 'run';
+  byId('topbar').hidden = page === 'run';
+  if (page === 'run') byId('runPromptDetails').open = false;
+  for (const [id, target] of [
+    ['newRun', 'setup'],
+    ['benchmarksNav', 'benchmarks'],
+    ['scenariosNav', 'scenarios'],
+    ['settingsNav', 'settings'],
+  ]) {
+    const btn = byId(id);
+    if (!btn) continue;
+    const isCurrent = page === target;
+    btn.classList.toggle('is-active', isCurrent);
+    if (isCurrent) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  }
+  document.title = PAGE_TITLES[page] ?? 'SpecMark · Benchmark workspace';
+}
+
 function setScreen(showRun) {
-  byId('setupScreen').hidden = showRun;
-  byId('runScreen').hidden = !showRun;
-  byId('topbar').hidden = showRun;
-  if (showRun) byId('runPromptDetails').open = false;
+  setActivePage(showRun ? 'run' : 'setup');
 }
 
 function openRunPath({ resetBenchmarkState = false } = {}) {
@@ -295,10 +375,11 @@ function openRunPath({ resetBenchmarkState = false } = {}) {
     benchmarkSummaryOpen = true;
   }
   const currentView = nav.read().view;
-  const fromSetup = currentView === 'setup' || currentView === 'runs' || currentView === 'scenarios'
+  const fromBenchmarks = currentView === 'benchmarks' || history.state?.fromBenchmarks === true;
+  const fromSetup = currentView === 'setup' || currentView === 'scenarios' || currentView === 'settings'
     || history.state?.fromSetup === true;
-  nav.push(runRouteState(run), { runId: run.id, fromSetup });
-  setScreen(true);
+  nav.push(runRouteState(run), { runId: run.id, fromSetup, fromBenchmarks });
+  setActivePage('run');
 }
 
 function notice(text = '') {
@@ -334,12 +415,13 @@ function updateControls() {
   byId('custom').textContent = live ? 'Edited · Manual scoring' : 'Restore the sample to replay';
   byId('restore').hidden = !edited || locked;
   for (const id of ['settings', 'scenario', 'browseScenarios', 'answerAutomatically']) byId(id).disabled = locked;
-  byId('settings').hidden = live;
   const refreshButton = byId('refreshModels');
   refreshButton.hidden = !live;
   refreshButton.disabled = locked || refreshingModels;
   refreshButton.replaceChildren(icon('reset'), element('span', '', refreshingModels ? 'Refreshing…' : 'Refresh'));
-  for (const id of ['newRun', 'history']) byId(id).disabled = busy || (active && !live);
+  for (const id of ['newRun', 'benchmarksNav', 'scenariosNav', 'settingsNav']) byId(id).disabled = busy || (active && !live);
+  byId('settingsSave').disabled = locked;
+  byId('settingsReset').disabled = locked;
   byId('criteria').disabled = false;
   prompt.disabled = false;
   prompt.readOnly = locked;
@@ -639,7 +721,7 @@ function playReplay(initial, speed) {
       replyToReplay = undefined;
       rememberReplay(false);
       try { saveExample(run); }
-      catch { notice('The sample is visible, but this browser could not save it in history.'); }
+      catch { notice('The sample is visible, but this browser could not save it in Benchmarks.'); }
       return;
     }
     const startedAt = Date.parse(record.createdAt);
@@ -680,7 +762,7 @@ async function submitRun(cancel = false) {
       openRunPath();
     }
   } catch (error) {
-    const message = cancelling ? 'Could not confirm cancellation.' : 'Could not confirm the run. Check history before retrying.';
+    const message = cancelling ? 'Could not confirm cancellation.' : 'Could not confirm the run. Check Benchmarks before retrying.';
     notice(`${message} ${error.message}`);
   } finally {
     busy = false;
@@ -729,17 +811,143 @@ byId('criteria').onclick = () => {
   compactSetup?.removeEventListener?.('change', defaultChecklist);
   showChecklist(byId('checklist').hidden);
 };
+function hydrateSettingsForm() {
+  byId('settingsAutoAnswer').checked = autoAnswer.checked;
+  byId('settingsQuestionHelp').textContent = autoAnswer.checked
+    ? 'Routine questions are answered automatically. Approvals still need you.'
+    : 'The affected work pauses until you answer a question.';
+  byId('settingsSpeed').value = String(playbackSpeed);
+  byId('settingsReplayGroup').hidden = live;
+  for (const [id, key] of [
+    ['settingsTemperature', 'temperature'],
+    ['settingsMaxTokens', 'maxTokens'],
+    ['settingsDeadlineMs', 'deadlineMs'],
+    ['settingsTimeoutMs', 'timeoutMs'],
+    ['settingsMaxCostUsd', 'maxCostUsd'],
+  ]) {
+    const val = settings[key];
+    byId(id).value = val !== undefined && val !== null ? String(val) : '';
+  }
+  byId('settingsError').textContent = '';
+  byId('settingsStatus').textContent = '';
+}
+
+function openSetupPage({ pushUrl = true, reset = false } = {}) {
+  closeDialogsSilently();
+  if (reset) {
+    settings = {};
+    autoAnswer.checked = true;
+    updateQuestionMode();
+    selected = selected.filter(id => models.some(model => model.id === id));
+    if (!selected.length) selected = models.slice(0, 1).map(model => model.id);
+    promptDrafts.clear();
+    partSelections.clear();
+    chooseScenario(scenario.id, { stashDraft: false, syncUrl: false });
+  }
+  if (pushUrl && !syncingFromRoute && ready) {
+    nav.push(setupRouteState());
+  }
+  setActivePage('setup');
+  updateControls();
+}
+
+async function loadBenchmarks() {
+  const expected = ++benchmarksGeneration;
+  benchmarksView.setLoading(true, { live });
+  try {
+    const list = live ? await api.history() : exampleHistory();
+    if (expected !== benchmarksGeneration) return;
+    benchmarksView.setRuns(list, { live, scenarios });
+  } catch (error) {
+    if (expected !== benchmarksGeneration) return;
+    benchmarksView.setError(`Could not load benchmarks. ${error.message}`, { live });
+  }
+}
+
+async function openBenchmarksPage({ pushUrl = true } = {}) {
+  closeDialogsSilently();
+  if (pushUrl && !syncingFromRoute && ready) {
+    nav.push(benchmarksRouteState(), { fromSetup: true });
+  }
+  setActivePage('benchmarks');
+  benchmarksView.setFilters({ q: benchmarksQuery, status: benchmarksStatus, scenario: benchmarksScenario });
+  updateControls();
+  await loadBenchmarks();
+}
+
+function openScenariosPage({ pushUrl = true } = {}) {
+  closeDialogsSilently();
+  scenarioBrowser.openLibrary({
+    initialCategory: scenarioLibraryCategory,
+    initialQuery: scenarioLibraryQuery,
+    silent: true,
+  });
+  if (pushUrl && !syncingFromRoute && ready) {
+    nav.push(scenariosRouteState(), { fromSetup: true });
+  }
+  setActivePage('scenarios');
+  updateControls();
+}
+
+function openSettingsPage({ pushUrl = true } = {}) {
+  closeDialogsSilently();
+  hydrateSettingsForm();
+  if (pushUrl && !syncingFromRoute && ready) {
+    nav.push(settingsRouteState(), { fromSetup: true });
+  }
+  setActivePage('settings');
+  updateControls();
+}
+
 byId('newRun').onclick = () => {
-  settings = {};
+  openSetupPage({ pushUrl: true, reset: activePage === 'setup' });
+};
+byId('benchmarksNav').onclick = () => { openBenchmarksPage({ pushUrl: true }); };
+byId('scenariosNav').onclick = () => { openScenariosPage({ pushUrl: true }); };
+byId('settingsNav').onclick = () => { openSettingsPage({ pushUrl: true }); };
+byId('settings').onclick = () => { openSettingsPage({ pushUrl: true }); };
+byId('settingsBack').onclick = () => { openSetupPage({ pushUrl: true }); };
+byId('settingsAutoAnswer').addEventListener('change', () => {
+  byId('settingsQuestionHelp').textContent = byId('settingsAutoAnswer').checked
+    ? 'Routine questions are answered automatically. Approvals still need you.'
+    : 'The affected work pauses until you answer a question.';
+});
+byId('settingsForm').addEventListener('submit', event => {
+  event.preventDefault();
+  const errorEl = byId('settingsError');
+  const statusEl = byId('settingsStatus');
+  errorEl.textContent = '';
+  statusEl.textContent = '';
+  const data = new FormData(event.currentTarget);
+  let nextSpeed = playbackSpeed;
+  if (!live) {
+    const factor = Number(data.get('speed'));
+    if (!Number.isFinite(factor) || factor <= 0) {
+      errorEl.textContent = 'Enter a positive playback speed.';
+      return;
+    }
+    nextSpeed = factor;
+  }
+  const shared = settingsFrom(data);
+  const nextSettings = {
+    ...shared,
+    ...(settings.byModel ? { byModel: settings.byModel } : {}),
+  };
+  autoAnswer.checked = byId('settingsAutoAnswer').checked;
+  updateQuestionMode();
+  applySettings(nextSettings, nextSpeed);
+  statusEl.textContent = 'Settings saved.';
+  announce('Settings saved.');
+});
+byId('settingsReset').onclick = () => {
   autoAnswer.checked = true;
   updateQuestionMode();
-  selected = selected.filter(id => models.some(model => model.id === id));
-  if (!selected.length) selected = models.slice(0, 1).map(model => model.id);
-  promptDrafts.clear();
-  partSelections.clear();
-  chooseScenario(scenario.id, { stashDraft: false });
+  const nextSettings = settings.byModel ? { byModel: settings.byModel } : {};
+  applySettings(nextSettings, 1);
+  hydrateSettingsForm();
+  byId('settingsStatus').textContent = 'Defaults restored.';
+  announce('Settings defaults restored.');
 };
-byId('settings').onclick = () => changeSettings(live, settings, playbackSpeed, null, applySettings);
 byId('refreshModels').onclick = async () => {
   if (!live || refreshingModels) return;
   refreshingModels = true;
@@ -760,31 +968,14 @@ byId('refreshModels').onclick = async () => {
     updateControls();
   }
 };
-async function openHistoryDialog({ pushUrl = true } = {}) {
-  if (pushUrl && !syncingFromRoute && ready) {
-    nav.push(runsRouteState(), { fromSetup: true });
-  }
-  activeHistoryDialog = await browseHistory(live, live ? api.history : exampleHistory, async item => {
-    const saved = live ? await api.run(item.id) : item;
-    return () => displaySaved(saved);
-  }, {
-    onClose({ selected: pickedRun } = {}) {
-      activeHistoryDialog = null;
-      if (!pickedRun && !syncingFromRoute && ready && nav.read().view === 'runs') {
-        nav.push(setupRouteState());
-      }
-    },
-  });
-}
 
-byId('history').onclick = () => { openHistoryDialog({ pushUrl: true }); };
 byId('backToSetup').onclick = () => {
   closeDialogsSilently();
-  if (history.state?.fromSetup) history.back();
+  if (history.state?.fromBenchmarks || history.state?.fromSetup) history.back();
   else {
     routeGeneration++;
     nav.push(setupRouteState());
-    setScreen(false);
+    setActivePage('setup');
     updateControls();
   }
 };
@@ -804,7 +995,7 @@ for (const name of ['previous', 'next']) {
   };
 }
 document.addEventListener('keydown', event => {
-  if (event.isComposing || event.repeat || byId('dialog').open || byId('scenarioLibrary').open || byId('setupScreen').hidden) return;
+  if (event.isComposing || event.repeat || byId('dialog').open || byId('setupScreen').hidden) return;
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !isActive(run)) {
     event.preventDefault();
     if (!runButton.disabled) byId('composer').requestSubmit();
@@ -854,7 +1045,7 @@ async function restoreRoute() {
     try {
       closeDialogsSilently();
       applySetupFromRoute(route);
-      setScreen(false);
+      setActivePage('setup');
       updateControls();
     } finally {
       syncingFromRoute = false;
@@ -862,38 +1053,54 @@ async function restoreRoute() {
     return;
   }
 
-  if (route.view === 'runs') {
+  if (route.view === 'benchmarks') {
     syncingFromRoute = true;
     try {
-      closeDialogsSilently({ keepHistory: true });
-      applySetupFromRoute(route);
-      setScreen(false);
+      closeDialogsSilently();
+      benchmarksQuery = route.q ?? '';
+      benchmarksStatus = route.status ?? 'all';
+      benchmarksScenario = route.scenario ?? '';
+      if (route.aliasedFromRuns) {
+        nav.replace(benchmarksRouteState());
+      }
+      setActivePage('benchmarks');
+      benchmarksView.setFilters({ q: benchmarksQuery, status: benchmarksStatus, scenario: benchmarksScenario });
       updateControls();
     } finally {
       syncingFromRoute = false;
     }
-    if (!activeHistoryDialog?.isOpen()) await openHistoryDialog({ pushUrl: false });
+    await loadBenchmarks();
     return;
   }
 
   if (route.view === 'scenarios') {
     syncingFromRoute = true;
     try {
-      closeDialogsSilently({ keepScenarios: true });
+      closeDialogsSilently();
       applySetupFromRoute(route);
       scenarioLibraryCategory = route.category ?? 'All';
       scenarioLibraryQuery = route.sq ?? '';
-      setScreen(false);
+      scenarioBrowser.openLibrary({
+        initialCategory: scenarioLibraryCategory,
+        initialQuery: scenarioLibraryQuery,
+        silent: true,
+      });
+      setActivePage('scenarios');
       updateControls();
-      if (scenarioBrowser.isLibraryOpen()) {
-        scenarioBrowser.setLibraryFilters({ category: scenarioLibraryCategory, query: scenarioLibraryQuery });
-      } else {
-        scenarioBrowser.openLibrary({
-          initialCategory: scenarioLibraryCategory,
-          initialQuery: scenarioLibraryQuery,
-          silent: true,
-        });
-      }
+    } finally {
+      syncingFromRoute = false;
+    }
+    return;
+  }
+
+  if (route.view === 'settings') {
+    syncingFromRoute = true;
+    try {
+      closeDialogsSilently();
+      applySetupFromRoute(route);
+      hydrateSettingsForm();
+      setActivePage('settings');
+      updateControls();
     } finally {
       syncingFromRoute = false;
     }
@@ -957,7 +1164,7 @@ async function restoreRoute() {
     } finally {
       syncingFromRoute = false;
     }
-    notice('Could not open this saved run. Check run history.');
+    notice('Could not open this saved run. Check Benchmarks.');
   }
 }
 
@@ -976,25 +1183,29 @@ async function initWorkspace() {
   models = live ? config.models : examples;
   selected = live ? [models[0].id] : ['opus', 'astra', 'helium'];
   const initial = nav.read();
-  setupProvider = initial.provider ?? 'all';
-  setupFilterQuery = initial.q ?? '';
+  const isSetupFamily = initial.view === 'setup' || initial.view === 'scenarios' || initial.view === 'settings';
+  setupProvider = isSetupFamily ? (initial.provider ?? 'all') : 'all';
+  setupFilterQuery = isSetupFamily ? (initial.q ?? '') : '';
   updateModelPicker.setFilterState({ provider: setupProvider, query: setupFilterQuery });
-  const initialScenario = initial.scenario && scenarios.some(item => item.id === initial.scenario)
+  const initialScenario = isSetupFamily && initial.scenario && scenarios.some(item => item.id === initial.scenario)
     ? initial.scenario
     : defaultId;
   chooseScenario(initialScenario, { syncUrl: false });
   ready = true;
   if (initial.view !== 'setup') await restoreRoute();
-  else if (live) {
-    let active;
-    try { active = sessionStorage.getItem(activeKey); } catch { /* Storage can be disabled. */ }
-    if (active) {
-      try {
-        run = await api.run(active);
-        if (!isActive(run)) rememberActive(null);
-        render();
-        scheduleRefresh();
-      } catch { notice('Could not reopen the active run. Check run history.'); }
+  else {
+    setActivePage('setup');
+    if (live) {
+      let active;
+      try { active = sessionStorage.getItem(activeKey); } catch { /* Storage can be disabled. */ }
+      if (active) {
+        try {
+          run = await api.run(active);
+          if (!isActive(run)) rememberActive(null);
+          render();
+          scheduleRefresh();
+        } catch { notice('Could not reopen the active run. Check Benchmarks.'); }
+      }
     }
   }
 }
