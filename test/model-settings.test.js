@@ -8,7 +8,7 @@ import { modeChoices, modeLabel, modelSetting, reasoningComparison, selectedSett
 test('mode options come from the model catalogue and display readable labels', () => {
   assert.deepEqual(modeChoices({ id: 'opus' }), []);
   assert.deepEqual(modeChoices({ id: 'astra', modes: ['fast'] }), ['fast']);
-  assert.deepEqual(modeChoices({ id: 'route', modes: ['ultracode', 'custom'] }).map(modeLabel), ['UltraCode', 'custom']);
+  assert.deepEqual(modeChoices({ id: 'route', modes: ['ultracode', 'ultrafast', 'custom'] }).map(modeLabel), ['UltraCode', 'Ultra-Fast', 'custom']);
   assert.equal(modeLabel('fast'), 'Fast');
 });
 

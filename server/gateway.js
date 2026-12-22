@@ -28,7 +28,7 @@ const defaultDiscoveryTimeoutMs = 10_000;
 const providerSpecs = new Map([
   ['codex', { label: 'OpenAI', protocol: 'responses', route: '/gateway/specmark-codex/v1', modelsPath: '/gateway/specmark-codex/models', fallbackModelsPaths: ['/gateway/specmark-codex/v1/models'] }],
   ['claude', { label: 'Anthropic', protocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, headers: { 'anthropic-version': '2023-06-01' } }],
-  ['gemini', { label: 'Google Gemini', protocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
+  ['gemini', { label: 'Google', protocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
   ['grok', { label: 'xAI', protocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
   ['grokbuild', { label: 'Grok', protocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
   ['kimi', { label: 'Kimi', protocol: 'chat-completions', route: '/gateway/specmark-kimi/v1', modelsPath: '/gateway/specmark-kimi/v1/models', fallbackModelsPaths: ['/gateway/specmark-kimi/models'] }],
@@ -73,12 +73,19 @@ function validModeMapping(entry, mode, mapping, trust) {
   return adapter === messages && mapping.speed === 'fast';
 }
 
+function normalizeProvider(value) {
+  const raw = text(value)?.trim();
+  if (!raw) return 'gateway';
+  if (/^google\s+gemini$/i.test(raw)) return 'Google';
+  return raw;
+}
+
 function safeModel(entry, trust) {
   if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) return null;
   const model = {
     id: entry.id,
     label: text(entry.label) ?? entry.id,
-    provider: text(entry.provider) ?? 'gateway',
+    provider: normalizeProvider(entry.provider),
   };
   if (entry.modes !== undefined) {
     if (entry.steps !== undefined || !Array.isArray(entry.modes) || !entry.modes.length
@@ -276,6 +283,19 @@ function inferEfforts(slug, modelId, rawItem) {
   return [];
 }
 
+function inferModes(provider, modelId) {
+  const lower = modelId.toLowerCase();
+  if (provider.protocol === 'anthropic-messages'
+    && /(?:^|[/:_-])claude-opus(?:$|[-_.])|(?:^|[/:_-])opus(?:$|[-_.])/i.test(lower)) {
+    return { modes: ['fast'], modeMap: { fast: { speed: 'fast' } } };
+  }
+  if (provider.protocol === 'responses'
+    && (provider.slug === 'codex' || /^(?:openai[/:])?(?:gpt-|codex)/i.test(lower))) {
+    return { modes: ['fast'], modeMap: { fast: { serviceTier: 'fast' } } };
+  }
+  return null;
+}
+
 function isHiddenModel(item) {
   const visibility = typeof item?.visibility === 'string' ? item.visibility.trim().toLowerCase() : '';
   return visibility === 'hide' || visibility === 'hidden' || visibility === 'none';
@@ -349,7 +369,8 @@ function parseDiscoveredModels(body, provider) {
     seen.add(rawId);
     const label = text(item.displayName) ?? text(item.display_name) ?? text(item.label) ?? rawId;
     const efforts = inferEfforts(provider.slug, rawId, item);
-    parsed.push({ upstreamModel: rawId, label, efforts });
+    const inferredModes = inferModes(provider, rawId);
+    parsed.push({ upstreamModel: rawId, label, efforts, ...(inferredModes ?? {}) });
   }
   return parsed;
 }
@@ -1037,9 +1058,16 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
             if (staticByKey.has(key)) {
               for (const staticIndex of staticByKey.get(key)) {
                 const staticEntry = staticEntries[staticIndex];
-                if (staticEntry.efforts === undefined && staticEntry.effortMap === undefined
-                  && staticEntry.allowEffort !== false && item.efforts.length) {
-                  const enriched = { ...staticEntry, efforts: item.efforts };
+                const addEfforts = staticEntry.efforts === undefined && staticEntry.effortMap === undefined
+                  && staticEntry.allowEffort !== false && item.efforts.length;
+                const addModes = staticEntry.modes === undefined && staticEntry.modeMap === undefined
+                  && item.modes?.length && item.modeMap;
+                if (addEfforts || addModes) {
+                  const enriched = {
+                    ...staticEntry,
+                    ...(addEfforts && { efforts: item.efforts }),
+                    ...(addModes && { modes: item.modes, modeMap: item.modeMap }),
+                  };
                   const enrichedModel = safeModel(enriched, trust);
                   const enrichedBinding = enrichedModel ? bindingFor(env, trust, enriched) : null;
                   if (enrichedModel && enrichedBinding && (validProject || !enrichedBinding.appPrefixed)) {
@@ -1064,6 +1092,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
               credential: provider.alias,
               ...(provider.defaultMaxTokens && { maxTokens: provider.defaultMaxTokens }),
               ...(item.efforts.length ? { efforts: item.efforts } : { allowEffort: false }),
+              ...(item.modes?.length && item.modeMap ? { modes: item.modes, modeMap: item.modeMap } : {}),
             };
             const model = safeModel(entry, trust);
             const binding = model ? bindingFor(env, trust, entry) : null;

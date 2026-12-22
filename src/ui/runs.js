@@ -5,6 +5,7 @@ export const ratingLabels = ['Poor', 'Weak', 'Fair', 'Good', 'Excellent'];
 
 export function modeLabel(value) {
   if (value === 'fast') return 'Fast';
+  if (value === 'ultrafast') return 'Ultra-Fast';
   if (value === 'ultracode') return 'UltraCode';
   return value;
 }
