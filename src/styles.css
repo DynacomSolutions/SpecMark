@@ -573,7 +573,7 @@ dialog textarea { resize: vertical; }
   white-space: normal;
   min-inline-size: min(40cqi, 8rem);
 }
-.benchmark-table :where(th, td):not(:first-child) { width: 1%; }
+.benchmark-table :where(th:not(:first-child), td) { width: 1%; }
 .benchmark-table tbody th:first-child { padding-block: 0; }
 .benchmark-table :is(.score, td) { white-space: nowrap; font-size: .8125rem; }
 .benchmark-table .auto-score { color: var(--text); }
@@ -615,7 +615,7 @@ dialog textarea { resize: vertical; }
     height: 1px;
     padding: 0;
   }
-  .benchmark-table th:first-child { position: static; }
+  .benchmark-table th:first-child { position: static; min-inline-size: 0; background: transparent; }
   .benchmark-table tbody .selected th:first-child { box-shadow: none; }
   .benchmark-table tbody .selected { box-shadow: inset .2rem 0 var(--accent); }
   .benchmark-table td.measure { padding-block: 0 .45rem; font-size: .78rem; }
