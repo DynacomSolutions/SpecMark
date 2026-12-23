@@ -34,10 +34,14 @@ const BASE_ALLOWED_ENV_PREFIXES = ['LC_', 'XDG_'];
 const DEFAULT_KILL_GRACE_MS = 2000;
 const MAX_STDERR_BYTES = 8192;
 
-export function resolveCliBinary(env = process.env, envVar, defaultBin) {
+export function resolveOptionalCliBinary(env = process.env, envVar) {
   const configured = typeof env?.[envVar] === 'string' ? env[envVar].trim() : '';
   if (configured && !configured.includes('\0')) return configured;
-  return defaultBin;
+  return undefined;
+}
+
+export function resolveCliBinary(env = process.env, envVar, defaultBin) {
+  return resolveOptionalCliBinary(env, envVar) ?? defaultBin;
 }
 
 export function buildSanitizedCliEnv(env = process.env, { allowKeys = [], allowPrefixes = [], stripKeys = [], extra = {} } = {}) {
@@ -86,6 +90,88 @@ export function classifyCliExitError({ bin, code, signalName, stderr }) {
     message: `${bin} CLI failed (${detail})`,
     details: { failureKind: 'upstream_error', retryable: false },
   };
+}
+
+export function createSdkError({ provider, error, stderr = '', signal } = {}) {
+  const label = text(provider) ?? 'SDK';
+  if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
+    const abortError = new Error(`${label} request cancelled`);
+    abortError.name = 'AbortError';
+    return abortError;
+  }
+
+  const rawMessage = typeof error === 'string'
+    ? error
+    : (text(error?.message) ?? '');
+  const combined = `${rawMessage}\n${stderr ?? ''}`.trim();
+  const lower = combined.toLowerCase();
+
+  if (
+    error?.code === 'ENOENT'
+    || error?.code === 'EACCES'
+    || error?.code === 'EISDIR'
+    || lower.includes('enoent')
+    || lower.includes('binary not found')
+    || lower.includes('executable not found')
+    || lower.includes('unable to locate')
+    || lower.includes('failed to launch')
+  ) {
+    const err = new Error(`${label} executable is not available`);
+    err.cliCode = 'UPSTREAM_UNAVAILABLE';
+    err.cliDetails = { failureKind: 'upstream_unavailable', retryable: true };
+    if (error instanceof Error) err.cause = error;
+    return err;
+  }
+
+  if (
+    /\b429\b/.test(lower)
+    || lower.includes('rate limit')
+    || lower.includes('rate_limit')
+    || lower.includes('too many requests')
+    || lower.includes('overloaded')
+  ) {
+    const err = new Error(`${label} was rate limited`);
+    err.cliCode = 'UPSTREAM_ERROR';
+    err.cliDetails = { status: 429, failureKind: 'rate_limited', retryable: true };
+    if (error instanceof Error) err.cause = error;
+    return err;
+  }
+
+  if (
+    lower.includes('not configured')
+    || lower.includes('missing api key')
+    || lower.includes('no api key')
+    || lower.includes('api_key is not set')
+    || lower.includes('anthropic_auth_token is not set')
+  ) {
+    const err = new Error(`${label} is not configured`);
+    err.cliCode = 'NOT_CONFIGURED';
+    err.cliDetails = { failureKind: 'not_configured', retryable: false };
+    if (error instanceof Error) err.cause = error;
+    return err;
+  }
+
+  if (
+    /\b401\b/.test(lower)
+    || /\b403\b/.test(lower)
+    || lower.includes('unauthorized')
+    || lower.includes('forbidden')
+    || lower.includes('authentication failed')
+    || lower.includes('not logged in')
+    || lower.includes('invalid api key')
+  ) {
+    const err = new Error(`${label} authentication failed`);
+    err.cliCode = 'UPSTREAM_ERROR';
+    err.cliDetails = { failureKind: 'upstream_error', retryable: false };
+    if (error instanceof Error) err.cause = error;
+    return err;
+  }
+
+  const err = new Error(`${label} failed`);
+  err.cliCode = 'UPSTREAM_ERROR';
+  err.cliDetails = { failureKind: 'upstream_error', retryable: false };
+  if (error instanceof Error) err.cause = error;
+  return err;
 }
 
 export async function runCliNdjson({

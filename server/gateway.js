@@ -15,8 +15,10 @@ const protocols = new Map([
   ['anthropic-messages', messages],
   ['gemini-generate-content', gemini],
   ['claude-cli', cliClaude],
+  ['claude-sdk', cliClaude],
   ['agy-cli', cliAgy],
   ['codex-cli', cliCodex],
+  ['codex-sdk', cliCodex],
 ]);
 const RAW_OAUTH_HTTP_PROTOCOLS = new Set([
   'chat-completions',
@@ -438,7 +440,7 @@ function inferEfforts(slug, modelId, rawItem) {
 
 function inferModes(provider, modelId) {
   const lower = modelId.toLowerCase();
-  if ((provider.protocol === 'anthropic-messages' || provider.protocol === 'claude-cli')
+  if ((provider.protocol === 'anthropic-messages' || provider.protocol === 'claude-cli' || provider.protocol === 'claude-sdk')
     && /(?:^|[/:_-])claude-opus(?:$|[-_.])|(?:^|[/:_-])opus(?:$|[-_.])/i.test(lower)) {
     return { modes: ['fast'], modeMap: { fast: { speed: 'fast' } } };
   }

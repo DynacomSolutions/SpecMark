@@ -1,4 +1,7 @@
-import { buildSanitizedCliEnv, resolveCliBinary, runCliNdjson } from './cli-shared.js';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Codex } from '@openai/codex-sdk';
+import { buildSanitizedCliEnv, createSdkError, resolveOptionalCliBinary } from './cli-shared.js';
 import { normalUsage, text } from './shared.js';
 
 const CODEX_ALLOWED_ENV_KEYS = [
@@ -12,6 +15,12 @@ export function buildCodexCliEnv(env = process.env) {
   const extra = {};
   if (!text(env?.OPENAI_API_KEY) && text(env?.OPENAI_BASE_URL) && text(env?.SPECMARK_GATEWAY_KEY_CODEX)) {
     extra.OPENAI_API_KEY = env.SPECMARK_GATEWAY_KEY_CODEX.trim();
+  }
+  if (!text(env?.CODEX_HOME)) {
+    extra.CODEX_HOME = join(tmpdir(), 'specmark-codex-home');
+  }
+  if (!text(env?.HOME)) {
+    extra.HOME = tmpdir();
   }
   return buildSanitizedCliEnv(env, {
     allowKeys: CODEX_ALLOWED_ENV_KEYS,
@@ -30,25 +39,33 @@ function codexUsageOf(usage, totalCostUsd) {
     inputTokens: source.input_tokens ?? source.inputTokens,
     outputTokens: source.output_tokens ?? source.outputTokens,
     cacheReadTokens: source.cached_input_tokens ?? source.input_tokens_details?.cached_tokens ?? source.cache_read_tokens,
-    cacheWriteTokens: source.cache_write_tokens ?? source.input_tokens_details?.cache_write_tokens,
+    cacheWriteTokens: source.cache_write_input_tokens ?? source.cache_write_tokens ?? source.input_tokens_details?.cache_write_tokens,
     reasoningTokens: source.reasoning_output_tokens ?? source.output_tokens_details?.reasoning_tokens ?? source.reasoning_tokens,
   });
 }
 
-export function buildCodexCliArgs(model, settings = {}) {
-  const args = [
-    'exec',
-    '--json',
-    '--sandbox', 'read-only',
-    '--ephemeral',
-    '--skip-git-repo-check',
-  ];
-  if (text(model)) args.push('--model', model);
-  if (text(settings.effort)) {
-    args.push('-c', `model_reasoning_effort=${settings.effort}`);
-  }
-  args.push('-');
-  return args;
+export function buildCodexSdkOptions(env = process.env) {
+  const cliEnv = buildCodexCliEnv(env);
+  const codexPathOverride = resolveOptionalCliBinary(env, 'SPECMARK_CODEX_BIN');
+  return {
+    env: cliEnv,
+    ...(codexPathOverride && { codexPathOverride }),
+    ...(text(cliEnv.OPENAI_BASE_URL) && { baseUrl: cliEnv.OPENAI_BASE_URL }),
+    ...(text(cliEnv.OPENAI_API_KEY) && { apiKey: cliEnv.OPENAI_API_KEY }),
+  };
+}
+
+export function buildCodexThreadOptions(model, settings = {}, env = process.env) {
+  return {
+    ...(text(model) && { model }),
+    sandboxMode: 'read-only',
+    workingDirectory: text(env?.TMPDIR) || tmpdir(),
+    skipGitRepoCheck: true,
+    approvalPolicy: 'never',
+    networkAccessEnabled: false,
+    webSearchMode: 'disabled',
+    ...(text(settings.effort) && { modelReasoningEffort: settings.effort }),
+  };
 }
 
 export function createCodexEventParser() {
@@ -165,7 +182,7 @@ export function createCodexEventParser() {
         return {
           ...(event.usage && { usage: codexUsageOf(event.usage, event.total_cost_usd ?? event.cost_usd) }),
           error: true,
-          errorMessage: text(event.error?.message) ?? text(event.message) ?? 'Codex CLI returned an error',
+          errorMessage: text(event.error?.message) ?? text(event.message) ?? 'Codex SDK returned an error',
         };
 
       default:
@@ -174,29 +191,51 @@ export function createCodexEventParser() {
   };
 }
 
-export const cliCodex = {
-  transport: 'cli',
-  providerSlug: 'codex',
-  defaultBin: 'codex',
-  binEnvVar: 'SPECMARK_CODEX_BIN',
-  async run({ model, prompt, settings, env, signal, consume, killGraceMs }) {
-    const bin = resolveCliBinary(env, 'SPECMARK_CODEX_BIN', 'codex');
-    const args = buildCodexCliArgs(model, settings);
-    const cliEnv = buildCodexCliEnv(env);
-    const parseEvent = createCodexEventParser();
+export function createCodexSdkAdapter({ CodexClass = Codex } = {}) {
+  return {
+    transport: 'cli',
+    sdk: '@openai/codex-sdk',
+    providerSlug: 'codex',
+    binEnvVar: 'SPECMARK_CODEX_BIN',
+    async run({ model, prompt, settings, env, signal, consume, CodexClass: runCodexClass }) {
+      if (signal?.aborted) {
+        throw createSdkError({ provider: 'Codex SDK', signal });
+      }
 
-    await runCliNdjson({
-      bin,
-      args,
-      stdinText: prompt,
-      env: cliEnv,
-      signal,
-      killGraceMs,
-      async onEvent(event) {
-        const frame = parseEvent(event);
-        await consume(frame);
-        return frame.done === true;
-      },
-    });
-  },
-};
+      const sdkOptions = buildCodexSdkOptions(env);
+      const threadOptions = buildCodexThreadOptions(model, settings, sdkOptions.env);
+      const parseEvent = createCodexEventParser();
+      const ActiveCodex = typeof runCodexClass === 'function' ? runCodexClass : CodexClass;
+
+      try {
+        const codex = new ActiveCodex(sdkOptions);
+        const thread = codex.startThread(threadOptions);
+        const { events } = await thread.runStreamed(prompt, signal ? { signal } : {});
+        for await (const event of events) {
+          if (signal?.aborted) {
+            throw createSdkError({ provider: 'Codex SDK', signal });
+          }
+          const frame = parseEvent(event);
+          if (frame.error) {
+            if (frame.usage) await consume({ usage: frame.usage });
+            throw createSdkError({
+              provider: 'Codex SDK',
+              error: frame.errorMessage,
+              signal,
+            });
+          }
+          await consume(frame);
+        }
+      } catch (error) {
+        if (error?.name === 'AbortError' || error?.cliCode) throw error;
+        throw createSdkError({
+          provider: 'Codex SDK',
+          error,
+          signal,
+        });
+      }
+    },
+  };
+}
+
+export const cliCodex = createCodexSdkAdapter();

@@ -1,8 +1,11 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildSanitizedCliEnv, resolveCliBinary, runCliNdjson } from './cli-shared.js';
+import { query as claudeQuery } from '@anthropic-ai/claude-agent-sdk';
+import { buildSanitizedCliEnv, createSdkError, resolveOptionalCliBinary } from './cli-shared.js';
 import { messages } from './messages.js';
 import { normalUsage, text } from './shared.js';
+
+const MAX_STDERR_BYTES = 8192;
 
 const CLAUDE_ALLOWED_ENV_KEYS = [
   'ANTHROPIC_BASE_URL',
@@ -22,6 +25,9 @@ export function buildClaudeCliEnv(env = process.env) {
   }
   if (!text(env?.CLAUDE_CONFIG_DIR)) {
     extra.CLAUDE_CONFIG_DIR = join(tmpdir(), 'specmark-claude-config');
+  }
+  if (!text(env?.HOME)) {
+    extra.HOME = tmpdir();
   }
   return buildSanitizedCliEnv(env, {
     allowKeys: CLAUDE_ALLOWED_ENV_KEYS,
@@ -44,21 +50,25 @@ function claudeUsageOf(usage, totalCostUsd) {
   });
 }
 
-export function buildClaudeCliArgs(model, settings = {}) {
-  const args = [
-    '-p',
-    '--output-format', 'stream-json',
-    '--verbose',
-    '--include-partial-messages',
-    '--no-session-persistence',
-    '--tools', '',
-  ];
-  if (text(model)) args.push('--model', model);
-  if (text(settings.effort)) args.push('--effort', settings.effort);
-  if (text(settings.instructions) && settings.explicitInstructions === true) {
-    args.push('--system-prompt', settings.instructions);
-  }
-  return args;
+export function buildClaudeSdkOptions({ model, settings = {}, env = process.env, abortController, stderr } = {}) {
+  const cliEnv = buildClaudeCliEnv(env);
+  const pathToClaudeCodeExecutable = resolveOptionalCliBinary(env, 'SPECMARK_CLAUDE_BIN');
+  return {
+    env: cliEnv,
+    cwd: cliEnv.TMPDIR || tmpdir(),
+    includePartialMessages: true,
+    persistSession: false,
+    tools: [],
+    permissionMode: 'dontAsk',
+    maxTurns: 1,
+    settingSources: [],
+    ...(text(model) && { model }),
+    ...(text(settings.effort) && { effort: settings.effort }),
+    ...(text(settings.instructions) && settings.explicitInstructions === true && { systemPrompt: settings.instructions }),
+    ...(pathToClaudeCodeExecutable && { pathToClaudeCodeExecutable }),
+    ...(abortController && { abortController }),
+    ...(typeof stderr === 'function' && { stderr }),
+  };
 }
 
 export function parseClaudeCliEvent(event) {
@@ -94,6 +104,16 @@ export function parseClaudeCliEvent(event) {
       };
     }
 
+    case 'rate_limit_event': {
+      if (event.rate_limit_info?.status === 'rejected') {
+        return {
+          error: true,
+          errorMessage: 'Claude Agent SDK rate limit rejected',
+        };
+      }
+      return {};
+    }
+
     case 'result': {
       const isError = event.is_error === true || (text(event.subtype) && event.subtype !== 'success');
       const stopReason = text(event.stop_reason);
@@ -103,6 +123,9 @@ export function parseClaudeCliEvent(event) {
         ? Object.keys(event.modelUsage)
         : [];
       const responseModel = text(event.model) ?? text(modelKeys[0]);
+      const errorsEntry = Array.isArray(event.errors)
+        ? text(event.errors.find(item => typeof item === 'string' && item.trim()))
+        : undefined;
       return {
         ...(responseModel && { responseModel }),
         ...(resultText && !isError && { output: resultText }),
@@ -111,7 +134,10 @@ export function parseClaudeCliEvent(event) {
         snapshot: true,
         done: !isError,
         finished: true,
-        ...(isError && { error: true, errorMessage: text(event.error) ?? text(event.result) ?? 'Claude CLI returned an error' }),
+        ...(isError && {
+          error: true,
+          errorMessage: text(event.error) ?? errorsEntry ?? text(event.result) ?? 'Claude Agent SDK returned an error',
+        }),
       };
     }
 
@@ -119,7 +145,7 @@ export function parseClaudeCliEvent(event) {
       return {
         usage: claudeUsageOf(event.usage, event.total_cost_usd),
         error: true,
-        errorMessage: text(event.error?.message) ?? text(event.message) ?? 'Claude CLI returned an error',
+        errorMessage: text(event.error?.message) ?? text(event.message) ?? 'Claude Agent SDK returned an error',
       };
 
     default:
@@ -127,29 +153,73 @@ export function parseClaudeCliEvent(event) {
   }
 }
 
-export const cliClaude = {
-  transport: 'cli',
-  providerSlug: 'claude',
-  cacheTokensAddToInput: true,
-  defaultBin: 'claude',
-  binEnvVar: 'SPECMARK_CLAUDE_BIN',
-  async run({ model, prompt, settings, env, signal, consume, killGraceMs }) {
-    const bin = resolveCliBinary(env, 'SPECMARK_CLAUDE_BIN', 'claude');
-    const args = buildClaudeCliArgs(model, settings);
-    const cliEnv = buildClaudeCliEnv(env);
+export function createClaudeSdkAdapter({ queryFn = claudeQuery } = {}) {
+  return {
+    transport: 'cli',
+    sdk: '@anthropic-ai/claude-agent-sdk',
+    providerSlug: 'claude',
+    cacheTokensAddToInput: true,
+    binEnvVar: 'SPECMARK_CLAUDE_BIN',
+    async run({ model, prompt, settings, env, signal, consume, queryFn: runQueryFn }) {
+      if (signal?.aborted) {
+        throw createSdkError({ provider: 'Claude Agent SDK', signal });
+      }
 
-    await runCliNdjson({
-      bin,
-      args,
-      stdinText: prompt,
-      env: cliEnv,
-      signal,
-      killGraceMs,
-      async onEvent(event) {
-        const frame = parseClaudeCliEvent(event);
-        await consume(frame);
-        return frame.done === true;
-      },
-    });
-  },
-};
+      const abortController = new AbortController();
+      const onAbort = () => abortController.abort(signal.reason);
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      let stderr = '';
+      const options = buildClaudeSdkOptions({
+        model,
+        settings,
+        env,
+        abortController,
+        stderr(chunk) {
+          if (typeof chunk === 'string' && stderr.length < MAX_STDERR_BYTES) {
+            stderr += chunk.slice(0, MAX_STDERR_BYTES - stderr.length);
+          }
+        },
+      });
+
+      const invokeQuery = typeof runQueryFn === 'function' ? runQueryFn : queryFn;
+      let stream;
+      try {
+        stream = invokeQuery({ prompt, options });
+        for await (const event of stream) {
+          if (signal?.aborted) {
+            throw createSdkError({ provider: 'Claude Agent SDK', signal });
+          }
+          const frame = parseClaudeCliEvent(event);
+          if (frame.error) {
+            if (frame.usage) await consume({ usage: frame.usage });
+            throw createSdkError({
+              provider: 'Claude Agent SDK',
+              error: frame.errorMessage,
+              stderr,
+              signal,
+            });
+          }
+          await consume(frame);
+        }
+      } catch (error) {
+        if (error?.name === 'AbortError' || error?.cliCode) throw error;
+        throw createSdkError({
+          provider: 'Claude Agent SDK',
+          error,
+          stderr,
+          signal,
+        });
+      } finally {
+        if (signal) {
+          signal.removeEventListener('abort', onAbort);
+        }
+        try { stream?.close?.(); } catch { /* ignore cleanup errors */ }
+      }
+    },
+  };
+}
+
+export const cliClaude = createClaudeSdkAdapter();

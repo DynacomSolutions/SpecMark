@@ -1,11 +1,11 @@
-# Model gateway and official CLI runners
+# Model gateway and official SDK/CLI runners
 
-SpecMark is an abstract benchmark harness. It invokes unmodified official provider CLIs (`claude -p`, `codex exec`, `agy -p`) for OAuth-backed provider lanes (`claude`, `codex`, `gemini`) and refuses raw HTTP calls on those lanes by default. Direct HTTP protocols (`chat-completions`, `responses`, `anthropic-messages`, `gemini-generate-content`) remain available strictly for genuine billed API-key or self-hosted/local endpoints.
+SpecMark is an abstract benchmark harness. It uses the official TypeScript SDKs (`@anthropic-ai/claude-agent-sdk` and `@openai/codex-sdk`) for `claude` and `codex` lanes, and the unmodified `agy -p` CLI for `gemini` lanes. It refuses raw HTTP calls on those OAuth-backed lanes by default. Direct HTTP protocols (`chat-completions`, `responses`, `anthropic-messages`, `gemini-generate-content`) remain available strictly for genuine billed API-key or self-hosted/local endpoints.
 
 | Variable | Value |
 | --- | --- |
-| `SPECMARK_CLAUDE_BIN` | Path to the official Claude Code CLI binary (default `claude`). |
-| `SPECMARK_CODEX_BIN` | Path to the official Codex CLI binary (default `codex`). |
+| `SPECMARK_CLAUDE_BIN` | Optional path override (`pathToClaudeCodeExecutable`) for `@anthropic-ai/claude-agent-sdk`. Omit to use the SDK's bundled executable. |
+| `SPECMARK_CODEX_BIN` | Optional path override (`codexPathOverride`) for `@openai/codex-sdk`. Omit to use the SDK's bundled executable. |
 | `SPECMARK_AGY_BIN` | Path to the official `agy` CLI binary (default `agy`). |
 | `SPECMARK_CLI_PROVIDERS` | Optional comma-separated list of CLI providers (`claude,codex,gemini`) to register locally without an HTTP gateway URL. |
 | `SPECMARK_GATEWAY_URL` | Trusted HTTPS origin or base URL for direct API-key or self-hosted/local HTTP endpoints. |
@@ -79,8 +79,8 @@ The public catalogue contains model IDs, labels, provider labels, tariffs, effor
 
 | Protocol | Transport | Settings |
 | --- | --- | --- |
-| `claude-cli` | Unmodified `claude -p --output-format stream-json --verbose --include-partial-messages --no-session-persistence --tools ""` | Default for `claude`. Streams real-time thinking, text deltas, usage and cost. Never issues raw HTTP calls. |
-| `codex-cli` | Unmodified `codex exec --json --sandbox read-only --ephemeral --skip-git-repo-check -` | Default for `codex`. Streams reasoning, text deltas and usage from stdin. Never sets `service_tier` to `fast`. |
+| `claude-cli` (`claude-sdk`) | Official `@anthropic-ai/claude-agent-sdk` (`query(...)` with `tools: []`, `permissionMode: 'dontAsk'`, `maxTurns: 1`, `persistSession: false`, `includePartialMessages: true`) | Default for `claude`. Streams real-time thinking, text deltas, usage and cost. Never issues raw HTTP calls. |
+| `codex-cli` (`codex-sdk`) | Official `@openai/codex-sdk` (`new Codex(...)` -> `startThread(...)` -> `runStreamed(...)` with `sandboxMode: 'read-only'`, `approvalPolicy: 'never'`, `skipGitRepoCheck: true`) | Default for `codex`. Streams reasoning, text deltas and usage. Never sets `service_tier` to `fast`. |
 | `agy-cli` | Unmodified `agy -p --output-format stream-json --disable-slash-commands` | Default for `gemini`. Strips `AGY_LLM_GATEWAY_URL`, `AGY_ACP_ENABLE_GATEWAY_AUTH` and all proxy variables. |
 | `chat-completions` | HTTP `/chat/completions` | Default for non-OAuth HTTP endpoints. Supports streamed output, buffered output and JSON object requests. |
 | `responses` | HTTP `/responses` | Reserved for genuine billed API-key or self-hosted/local endpoints. Sends list-shaped input with storage disabled. |
