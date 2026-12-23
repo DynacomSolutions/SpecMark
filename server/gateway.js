@@ -15,8 +15,10 @@ const protocols = new Map([
   ['anthropic-messages', messages],
   ['gemini-generate-content', gemini],
   ['claude-cli', cliClaude],
+  ['claude-sdk', cliClaude],
   ['agy-cli', cliAgy],
   ['codex-cli', cliCodex],
+  ['codex-sdk', cliCodex],
 ]);
 const RAW_OAUTH_HTTP_PROTOCOLS = new Set([
   'chat-completions',
@@ -447,7 +449,7 @@ function inferEfforts(slug, modelId, rawItem) {
 
 function inferModes(provider, modelId) {
   const lower = modelId.toLowerCase();
-  if ((provider.protocol === 'anthropic-messages' || provider.protocol === 'claude-cli')
+  if ((provider.protocol === 'anthropic-messages' || provider.protocol === 'claude-cli' || provider.protocol === 'claude-sdk')
     && /(?:^|[/:_-])claude-opus(?:$|[-_.])|(?:^|[/:_-])opus(?:$|[-_.])/i.test(lower)) {
     return { modes: ['fast'], modeMap: { fast: { speed: 'fast' } } };
   }
@@ -1012,7 +1014,7 @@ function timeRemaining(budgets, stepDeadline, fallback = Infinity) {
 }
 
 async function callModel({ env, trust, project, runId, binding, model, prompt, settings, requestedMode, budgets, stepDeadline, isRoute,
-  questionMode, signal, redact, emit, fetchImpl }) {
+  questionMode, signal, redact, emit, fetchImpl, runnerOptions }) {
   cancellation(signal);
   const { adapter, key, base, entry } = binding;
   assertProtocolAllowed(entry, env, base);
@@ -1071,6 +1073,7 @@ async function callModel({ env, trust, project, runId, binding, model, prompt, s
         env,
         signal: requestSignal,
         consume: result.apply,
+        ...(runnerOptions?.[adapter.providerSlug] ?? {}),
       });
     } else {
       const endpoint = new URL(base + adapter.path(requestSettings.model ?? binding.model, stream), trust.origin);
@@ -1210,7 +1213,7 @@ function buildPublicState(models, bindings, redact, fetchImpl) {
   return { models, bindings, publicModels, byId, configured };
 }
 
-export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
+export function createGateway(env = process.env, fetchImpl = globalThis.fetch, runnerOptions = {}) {
   const initial = readConfiguration(env);
   const { trust, project, staticEntries, validProject } = initial;
   const redact = redactor(env);
@@ -1444,7 +1447,7 @@ export function createGateway(env = process.env, fetchImpl = globalThis.fetch) {
             const requestPrompt = questionMode ? clarificationPrompt(priorContext, questionMode, clarifications, allowQuestion) : stepPrompt;
             const publish = questionMode ? event => emit({ ...event, step, attempt }) : emit;
             result = await callModel({ env, trust, project, runId: safeRun, binding, model, prompt: requestPrompt, settings,
-              requestedMode, budgets, stepDeadline, isRoute: Boolean(selected.steps), questionMode, signal, redact, emit: publish, fetchImpl });
+              requestedMode, budgets, stepDeadline, isRoute: Boolean(selected.steps), questionMode, signal, redact, emit: publish, fetchImpl, runnerOptions });
             knownSpend = sumCosts([knownSpend, result.metrics.knownCostUsd ?? 0]);
             if (history) {
               const entry = { ...identity, attempt, outcome: result.question ? 'question' : 'completed', ...result.metrics };

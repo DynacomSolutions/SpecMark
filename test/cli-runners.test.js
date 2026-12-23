@@ -3,16 +3,30 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { GatewayClientError } from '@ergondev/agent-gateway';
 import { createGateway } from '../server/gateway.js';
-import { buildAgyCliEnv } from '../server/providers/cli-agy.js';
-import { buildClaudeCliEnv } from '../server/providers/cli-claude.js';
-import { buildCodexCliArgs, buildCodexCliEnv } from '../server/providers/cli-codex.js';
+import { mapGatewayClientError, mapGatewayStreamEvent, mapGatewayUsage } from '../server/providers/agent-gateway.js';
+import { buildAgyCliEnv, cliAgy } from '../server/providers/cli-agy.js';
+import { buildClaudeCliEnv, buildClaudeQueryOptions } from '../server/providers/cli-claude.js';
+import { buildCodexCliEnv, buildCodexSdkOptions } from '../server/providers/cli-codex.js';
 
 async function createMockBin(dir, name, scriptBody) {
   const filePath = join(dir, name);
   await writeFile(filePath, `#!${process.execPath}\n${scriptBody}\n`, 'utf8');
   await chmod(filePath, 0o755);
   return filePath;
+}
+
+function makeAsyncIterable(items, { onInterrupt, onClose } = {}) {
+  return {
+    async *[Symbol.asyncIterator]() {
+      for (const item of items) {
+        yield item;
+      }
+    },
+    interrupt: onInterrupt,
+    close: onClose,
+  };
 }
 
 test('gateway.js contains no spoofed defaultClaudeInstructions prompt', async () => {
@@ -344,24 +358,13 @@ test('blocks kimi and moonshot OAuth lanes by credential, route, and provider al
   assert.equal(fetchCalls, 0);
 });
 
-test('listModels and run make zero HTTP fetches for CLI-backed claude, gemini, and codex lanes', async t => {
+test('listModels and run make zero HTTP fetches for SDK/CLI-backed claude, gemini, and codex lanes', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'specmark-cli-zero-http-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
-  const mockClaude = await createMockBin(dir, 'mock-claude', `
-    console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }));
-    console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Claude CLI zero-http' } } }));
-    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Claude CLI zero-http', usage: { input_tokens: 10, output_tokens: 4 }, total_cost_usd: 0.001 }));
-  `);
   const mockAgy = await createMockBin(dir, 'mock-agy', `
-    console.log(JSON.stringify({ type: 'init', model: 'gemini-4-neon' }));
     console.log(JSON.stringify({ type: 'text_delta', delta: 'Agy CLI zero-http' }));
-    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Agy CLI zero-http', usage: { input_tokens: 10, output_tokens: 4 } }));
-  `);
-  const mockCodex = await createMockBin(dir, 'mock-codex', `
-    console.log(JSON.stringify({ type: 'thread.started', model: 'gpt-6.2-sol' }));
-    console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Codex CLI zero-http' } }));
-    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 4 } }));
+    console.log(JSON.stringify({ type: 'result', usage: { input_tokens: 10, output_tokens: 4 } }));
   `);
 
   let fetchCalls = 0;
@@ -372,12 +375,29 @@ test('listModels and run make zero HTTP fetches for CLI-backed claude, gemini, a
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
-    SPECMARK_CLAUDE_BIN: mockClaude,
     SPECMARK_AGY_BIN: mockAgy,
-    SPECMARK_CODEX_BIN: mockCodex,
   }, async () => {
     fetchCalls += 1;
-    throw new Error('Zero HTTP fetches allowed for CLI-backed claude/gemini/codex lanes');
+    throw new Error('Zero HTTP fetches allowed for SDK/CLI-backed claude/gemini/codex lanes');
+  }, {
+    claude: {
+      query: () => makeAsyncIterable([
+        { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Claude SDK zero-http' } } },
+        { type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 10, output_tokens: 4 }, total_cost_usd: 0.001 },
+      ]),
+    },
+    codex: {
+      createCodex: () => ({
+        startThread: () => ({
+          runStreamed: async () => ({
+            events: makeAsyncIterable([
+              { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Codex SDK zero-http' } },
+              { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 4 } },
+            ]),
+          }),
+        }),
+      }),
+    },
   });
 
   const listed = await gateway.listModels({ force: true });
@@ -395,16 +415,16 @@ test('listModels and run make zero HTTP fetches for CLI-backed claude, gemini, a
     gateway.run({ modelId: 'gpt-6.2-sol', prompt: 'Hi' }),
   ]);
 
-  assert.equal(cRes.output, 'Claude CLI zero-http');
+  assert.equal(cRes.output, 'Claude SDK zero-http');
   assert.equal(gRes.output, 'Agy CLI zero-http');
-  assert.equal(xRes.output, 'Codex CLI zero-http');
+  assert.equal(xRes.output, 'Codex SDK zero-http');
   assert.equal(fetchCalls, 0);
 });
 
-test('sanitizes child environments and strips proxy vars, unrelated secrets, and agy gateway vars', () => {
+test('sanitizes child environments, strips proxy/gateway vars, and enforces read-only SDK defaults', () => {
   const dirtyEnv = {
     PATH: '/usr/bin:/bin',
-    HOME: '/home/tester',
+    TMPDIR: '/var/tmp/specmark-test',
     HTTP_PROXY: 'http://proxy.invalid:8080',
     HTTPS_PROXY: 'http://proxy.invalid:8080',
     ALL_PROXY: 'socks5://proxy.invalid:1080',
@@ -416,6 +436,8 @@ test('sanitizes child environments and strips proxy vars, unrelated secrets, and
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-gw-token',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-gw-token',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-gw-token',
+    SPECMARK_CLAUDE_BIN: '/opt/bin/claude-custom',
+    SPECMARK_CODEX_BIN: '/opt/bin/codex-custom',
     ANTHROPIC_BASE_URL: 'https://anthropic-endpoint.example',
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
     OPENAI_BASE_URL: 'https://openai-endpoint.example',
@@ -429,7 +451,8 @@ test('sanitizes child environments and strips proxy vars, unrelated secrets, and
   assert.equal(claudeEnv.ANTHROPIC_BASE_URL, 'https://anthropic-endpoint.example');
   assert.equal(claudeEnv.ANTHROPIC_AUTH_TOKEN, 'claude-gw-token');
   assert.equal(claudeEnv.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, '1');
-  assert.ok(claudeEnv.CLAUDE_CONFIG_DIR.includes('specmark-claude-config'));
+  assert.equal(claudeEnv.CLAUDE_CONFIG_DIR, '/var/tmp/specmark-test/specmark-claude-config');
+  assert.equal(claudeEnv.HOME, '/var/tmp/specmark-test');
   assert.equal(claudeEnv.HTTP_PROXY, undefined);
   assert.equal(claudeEnv.HTTPS_PROXY, undefined);
   assert.equal(claudeEnv.ALL_PROXY, undefined);
@@ -438,30 +461,51 @@ test('sanitizes child environments and strips proxy vars, unrelated secrets, and
   assert.equal(claudeEnv.AWS_SECRET_ACCESS_KEY, undefined);
   assert.equal(claudeEnv.SPECMARK_GATEWAY_KEY_CLAUDE, undefined);
 
+  const claudeOpts = buildClaudeQueryOptions(dirtyEnv);
+  assert.deepEqual(claudeOpts.tools, []);
+  assert.equal(claudeOpts.permissionMode, 'dontAsk');
+  assert.equal(claudeOpts.maxTurns, 1);
+  assert.equal(claudeOpts.persistSession, false);
+  assert.deepEqual(claudeOpts.settingSources, []);
+  assert.equal(claudeOpts.cwd, '/var/tmp/specmark-test');
+  assert.equal(claudeOpts.pathToClaudeCodeExecutable, '/opt/bin/claude-custom');
+  assert.equal(claudeOpts.env.DATABASE_URL, undefined);
+
   const codexEnv = buildCodexCliEnv(dirtyEnv);
   assert.equal(codexEnv.OPENAI_BASE_URL, 'https://openai-endpoint.example');
   assert.equal(codexEnv.OPENAI_API_KEY, 'codex-gw-token');
   assert.equal(codexEnv.CODEX_HOME, '/var/run/codex');
+  assert.equal(codexEnv.HOME, '/var/tmp/specmark-test');
   assert.equal(codexEnv.HTTP_PROXY, undefined);
   assert.equal(codexEnv.DATABASE_URL, undefined);
   assert.equal(codexEnv.SPECMARK_GATEWAY_KEY_CODEX, undefined);
 
+  const { codexOptions, defaultThreadOptions } = buildCodexSdkOptions(dirtyEnv);
+  assert.equal(codexOptions.baseUrl, 'https://openai-endpoint.example');
+  assert.equal(codexOptions.apiKey, 'codex-gw-token');
+  assert.equal(codexOptions.codexPathOverride, '/opt/bin/codex-custom');
+  assert.equal(codexOptions.env.DATABASE_URL, undefined);
+  assert.equal(defaultThreadOptions.sandboxMode, 'read-only');
+  assert.equal(defaultThreadOptions.approvalPolicy, 'never');
+  assert.equal(defaultThreadOptions.skipGitRepoCheck, true);
+  assert.equal(defaultThreadOptions.networkAccessEnabled, false);
+  assert.equal(defaultThreadOptions.webSearchMode, 'disabled');
+  assert.equal(defaultThreadOptions.workingDirectory, '/var/tmp/specmark-test');
+
   const codexNativeEnv = buildCodexCliEnv({
     PATH: '/usr/bin:/bin',
-    CODEX_HOME: '/var/run/codex',
+    TMPDIR: '/var/tmp/specmark-native',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-gw-token',
   });
   assert.equal(codexNativeEnv.OPENAI_API_KEY, undefined);
-  assert.equal(codexNativeEnv.CODEX_HOME, '/var/run/codex');
+  assert.equal(codexNativeEnv.CODEX_HOME, '/var/tmp/specmark-native/specmark-codex-home');
+  assert.equal(codexNativeEnv.HOME, '/var/tmp/specmark-native');
 
   const claudeNativeEnv = buildClaudeCliEnv({
     PATH: '/usr/bin:/bin',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-gw-token',
   });
   assert.equal(claudeNativeEnv.ANTHROPIC_AUTH_TOKEN, undefined);
-
-  const codexArgs = buildCodexCliArgs('gpt-6.2-sol', { effort: 'high', nativeMode: { serviceTier: 'fast' } });
-  assert.ok(!codexArgs.some(arg => arg.includes('service_tier')));
 
   const agyEnv = buildAgyCliEnv(dirtyEnv);
   assert.equal(agyEnv.AGY_HOME, '/var/run/agy');
@@ -475,108 +519,119 @@ test('sanitizes child environments and strips proxy vars, unrelated secrets, and
   assert.equal(agyEnv.SPECMARK_GATEWAY_KEY_GEMINI, undefined);
 });
 
-test('cli-claude, cli-agy, and cli-codex stream reasoning, text deltas, usage, cost, and exact CLI flags', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'specmark-cli-adapters-'));
+test('cli-claude, cli-codex, and cli-agy route through @ergondev/agent-gateway with streaming deltas, usage, cost, and SDK protocol aliases', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'specmark-agent-gateway-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
-  const mockClaude = await createMockBin(dir, 'claude-mock', `
-    const chunks = [];
-    for await (const chunk of process.stdin) chunks.push(chunk);
-    const stdin = Buffer.concat(chunks).toString('utf8');
-    const args = process.argv.slice(2);
-    if (!args.includes('-p') || !args.includes('stream-json') || !args.includes('--verbose') || !args.includes('--include-partial-messages') || !args.includes('--tools')) {
-      console.error('Bad args: ' + JSON.stringify(args));
-      process.exit(2);
-    }
-    const toolsIdx = args.indexOf('--tools');
-    if (args[toolsIdx + 1] !== '') {
-      console.error('Expected empty --tools');
-      process.exit(3);
-    }
-    console.log(JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-opus-5-6' }));
-    console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'thinking', thinking: '' } } }));
-    console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Claude thinking...' } } }));
-    console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hello ' } } }));
-    console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: stdin } } }));
-    console.log(JSON.stringify({ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 12 } } }));
-    console.log(JSON.stringify({
-      type: 'result',
-      subtype: 'success',
-      is_error: false,
-      result: 'Hello ' + stdin,
-      stop_reason: 'end_turn',
-      total_cost_usd: 0.0042,
-      usage: { input_tokens: 20, cache_read_input_tokens: 5, cache_creation_input_tokens: 3, output_tokens: 12 },
-    }));
-  `);
+  const capturedClaudeCalls = [];
+  const capturedCodexCalls = [];
 
   const mockAgy = await createMockBin(dir, 'agy-mock', `
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
     const stdin = Buffer.concat(chunks).toString('utf8');
     const args = process.argv.slice(2);
-    if (!args.includes('-p') || !args.includes('stream-json') || !args.includes('--disable-slash-commands')) {
+    const promptArg = args.find(arg => arg.startsWith('-p='));
+    if (!promptArg || args.includes('-p') || !args.includes('stream-json') || !args.includes('--disable-slash-commands')) {
       console.error('Bad agy args: ' + JSON.stringify(args));
       process.exit(2);
+    }
+    if (!args.includes('--effort') || !args.includes('high') || args.includes('--thought-level') || args.includes('--max-tokens')) {
+      console.error('Bad agy effort/flag args: ' + JSON.stringify(args));
+      process.exit(3);
     }
     if (process.env.AGY_LLM_GATEWAY_URL || process.env.AGY_ACP_ENABLE_GATEWAY_AUTH || process.env.HTTP_PROXY) {
       console.error('Forbidden env var leaked to agy');
       process.exit(4);
     }
-    console.log(JSON.stringify({ type: 'init', model: 'gemini-4-neon' }));
     console.log(JSON.stringify({ type: 'thinking_delta', delta: 'Agy thought' }));
     console.log(JSON.stringify({ type: 'text_delta', delta: 'Gemini: ' }));
-    console.log(JSON.stringify({ type: 'text_delta', delta: stdin }));
+    console.log(JSON.stringify({ type: 'text_delta', delta: promptArg.slice(3) }));
     console.log(JSON.stringify({
       type: 'result',
-      subtype: 'success',
-      is_error: false,
-      model: 'gemini-4-neon',
-      stop_reason: 'STOP',
-      usage: { input_tokens: 100000, cached_input_tokens: 20000, output_tokens: 10000, reasoning_tokens: 2000 },
-    }));
-  `);
-
-  const mockCodex = await createMockBin(dir, 'codex-mock', `
-    const chunks = [];
-    for await (const chunk of process.stdin) chunks.push(chunk);
-    const stdin = Buffer.concat(chunks).toString('utf8');
-    const args = process.argv.slice(2);
-    if (args[0] !== 'exec' || !args.includes('--json') || !args.includes('--sandbox') || !args.includes('read-only') || args.at(-1) !== '-') {
-      console.error('Bad codex args: ' + JSON.stringify(args));
-      process.exit(2);
-    }
-    if (!args.includes('model_reasoning_effort=high')) {
-      console.error('Missing effort config: ' + JSON.stringify(args));
-      process.exit(3);
-    }
-    console.log(JSON.stringify({ type: 'thread.started', model: 'gpt-6.2-sol' }));
-    console.log(JSON.stringify({ type: 'turn.started' }));
-    console.log(JSON.stringify({ type: 'item.updated', item: { id: 'r1', type: 'reasoning', text: 'Codex step 1.' } }));
-    console.log(JSON.stringify({ type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'Codex step 1. Step 2.' } }));
-    console.log(JSON.stringify({ type: 'item.updated', item: { id: 'm1', type: 'agent_message', text: 'Codex: ' } }));
-    console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Codex: ' + stdin } }));
-    console.log(JSON.stringify({
-      type: 'turn.completed',
-      model: 'gpt-6.2-sol',
-      usage: { input_tokens: 50000, cached_input_tokens: 10000, output_tokens: 5000, reasoning_output_tokens: 1000 },
+      finishReason: 'stop',
+      usage: { input_tokens: 100000, cached_tokens: 20000, output_tokens: 10000, reasoning_tokens: 2000 },
     }));
   `);
 
   const gateway = createGateway({
     PATH: process.env.PATH,
-    SPECMARK_CLAUDE_BIN: mockClaude,
+    TMPDIR: dir,
     SPECMARK_AGY_BIN: mockAgy,
-    SPECMARK_CODEX_BIN: mockCodex,
     AGY_LLM_GATEWAY_URL: 'https://forbidden.invalid',
     AGY_ACP_ENABLE_GATEWAY_AUTH: '1',
     HTTP_PROXY: 'http://proxy.invalid:8080',
     SPECMARK_MODELS: JSON.stringify([
-      { id: 'c1', upstreamModel: 'claude-opus-5-6', provider: 'Anthropic', protocol: 'claude-cli', efforts: ['low', 'high'] },
-      { id: 'g1', upstreamModel: 'gemini-4-neon', provider: 'Google', protocol: 'agy-cli', efforts: ['low', 'high'] },
-      { id: 'x1', upstreamModel: 'gpt-6.2-sol', provider: 'OpenAI', protocol: 'codex-cli', efforts: ['low', 'high'] },
+      {
+        id: 'c1',
+        upstreamModel: 'claude-opus-5-6',
+        provider: 'Anthropic',
+        protocol: 'claude-sdk',
+        efforts: ['low', 'high'],
+        instructions: 'Be concise.',
+      },
+      {
+        id: 'g1',
+        upstreamModel: 'gemini-4-neon',
+        provider: 'Google',
+        protocol: 'agy-cli',
+        efforts: ['minimal', 'low', 'high'],
+      },
+      {
+        id: 'x1',
+        upstreamModel: 'gpt-6.2-sol',
+        provider: 'OpenAI',
+        protocol: 'codex-sdk',
+        efforts: ['low', 'high'],
+      },
     ]),
-  }, null);
+  }, null, {
+    claude: {
+      query(params) {
+        capturedClaudeCalls.push(params);
+        return makeAsyncIterable([
+          { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Claude thinking...' } } },
+          { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hello ' } } },
+          { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: params.prompt } } },
+          { type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 12 } } },
+          {
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            total_cost_usd: 0.0042,
+            usage: { input_tokens: 20, cache_read_input_tokens: 5, cache_creation_input_tokens: 3, output_tokens: 12 },
+          },
+        ]);
+      },
+    },
+    codex: {
+      createCodex() {
+        return {
+          startThread(threadOptions) {
+            capturedCodexCalls.push({ threadOptions });
+            return {
+              async runStreamed(input) {
+                capturedCodexCalls.at(-1).input = input;
+                return {
+                  events: makeAsyncIterable([
+                    { type: 'item.updated', item: { id: 'r1', type: 'reasoning', text: 'Codex step 1.' } },
+                    { type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'Codex step 1. Step 2.' } },
+                    { type: 'item.updated', item: { id: 'm1', type: 'agent_message', text: 'Codex: ' } },
+                    { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Codex: ' + input } },
+                    { type: 'item.completed', item: { id: 't1', type: 'mcp_tool_call', tool: 'read_spec', arguments: { path: 'README.md' } } },
+                    {
+                      type: 'turn.completed',
+                      usage: { input_tokens: 50000, cached_input_tokens: 10000, output_tokens: 5000, reasoning_tokens: 1000 },
+                    },
+                  ]),
+                };
+              },
+            };
+          },
+        };
+      },
+    },
+  });
 
   assert.equal(gateway.configured, true);
 
@@ -592,10 +647,18 @@ test('cli-claude, cli-agy, and cli-codex stream reasoning, text deltas, usage, c
   assert.equal(claudeResult.metrics.outputTokens, 12);
   assert.equal(claudeResult.metrics.costUsd, 0.0042);
   assert.equal(claudeResult.metrics.costBasis, 'gateway_reported');
-  assert.equal(claudeResult.stopReason, 'end_turn');
+  assert.equal(claudeResult.stopReason, 'stop');
   assert.deepEqual(claudeEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text), ['Claude thinking...']);
   assert.ok(claudeEvents.some(e => e.type === 'thinking.active'));
   assert.deepEqual(claudeEvents.filter(e => e.type === 'output.delta').map(e => e.text), ['Hello ', 'world']);
+  assert.equal(capturedClaudeCalls.length, 1);
+  assert.deepEqual(capturedClaudeCalls[0].options.tools, []);
+  assert.equal(capturedClaudeCalls[0].options.permissionMode, 'dontAsk');
+  assert.equal(capturedClaudeCalls[0].options.maxTurns, 1);
+  assert.equal(capturedClaudeCalls[0].options.persistSession, false);
+  assert.deepEqual(capturedClaudeCalls[0].options.settingSources, []);
+  assert.equal(capturedClaudeCalls[0].options.effort, 'high');
+  assert.equal(capturedClaudeCalls[0].options.systemPrompt, 'Be concise.');
 
   const agyEvents = [];
   const agyResult = await gateway.run({
@@ -628,42 +691,74 @@ test('cli-claude, cli-agy, and cli-codex stream reasoning, text deltas, usage, c
   assert.equal(codexResult.metrics.reasoningTokens, 1000);
   assert.deepEqual(codexEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text), ['Codex step 1.', ' Step 2.']);
   assert.deepEqual(codexEvents.filter(e => e.type === 'output.delta').map(e => e.text), ['Codex: ', 'task']);
+  assert.deepEqual(codexEvents.filter(e => e.type === 'tool.called').map(e => e.tool), ['read_spec']);
+  assert.equal(capturedCodexCalls.length, 1);
+  assert.equal(capturedCodexCalls[0].threadOptions.sandboxMode, 'read-only');
+  assert.equal(capturedCodexCalls[0].threadOptions.approvalPolicy, 'never');
+  assert.equal(capturedCodexCalls[0].threadOptions.skipGitRepoCheck, true);
+  assert.equal(capturedCodexCalls[0].threadOptions.networkAccessEnabled, false);
+  assert.equal(capturedCodexCalls[0].threadOptions.webSearchMode, 'disabled');
+  assert.equal(capturedCodexCalls[0].threadOptions.modelReasoningEffort, 'high');
 });
 
-test('CLI adapters propagate rate-limit errors, missing binary errors, and clean AbortSignal cancellation', async t => {
+test('maps GatewayClientError codes and AbortSignal cancellation without leaking raw stderr or credentials', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'specmark-cli-errors-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
-  const rateLimitBin = await createMockBin(dir, 'rate-limit-cli', `
-    console.error('Error: HTTP 429 Too Many Requests');
-    process.exit(1);
-  `);
-
   const slowBin = await createMockBin(dir, 'slow-cli', `
-    console.log(JSON.stringify({ type: 'init', model: 'gemini-4-neon' }));
     console.log(JSON.stringify({ type: 'thinking_delta', delta: 'Still working...' }));
     setInterval(() => {}, 1000);
   `);
 
   const gateway = createGateway({
     PATH: process.env.PATH,
-    SPECMARK_CLAUDE_BIN: rateLimitBin,
+    TMPDIR: dir,
     SPECMARK_AGY_BIN: slowBin,
-    SPECMARK_CODEX_BIN: join(dir, 'nonexistent-codex-binary'),
     SPECMARK_MODELS: JSON.stringify([
-      { id: 'rl', upstreamModel: 'claude-opus-5-5', provider: 'Anthropic', protocol: 'claude-cli' },
+      { id: 'rl', upstreamModel: 'claude-opus-5-5', provider: 'Anthropic', protocol: 'claude-sdk' },
+      { id: 'auth', upstreamModel: 'gpt-6.2-sol', provider: 'OpenAI', protocol: 'codex-sdk' },
       { id: 'slow', upstreamModel: 'gemini-4-neon', provider: 'Google', protocol: 'agy-cli' },
-      { id: 'missing', upstreamModel: 'gpt-6.2-sol', provider: 'OpenAI', protocol: 'codex-cli' },
+    ]),
+  }, null, {
+    claude: {
+      query: () => ({
+        async *[Symbol.asyncIterator]() {
+          throw new GatewayClientError('rate_limited', 'HTTP 429 sk-ant-secret-token-leak', { statusCode: 429, retryable: true });
+        },
+      }),
+    },
+    codex: {
+      createCodex: () => {
+        throw new GatewayClientError('auth_failed', 'Unauthorized Bearer sk-openai-secret-leak');
+      },
+    },
+  });
+
+  await assert.rejects(
+    gateway.run({ modelId: 'rl', prompt: 'Hi' }),
+    error => error.code === 'UPSTREAM_ERROR'
+      && error.failureKind === 'rate_limited'
+      && error.retryable === true
+      && !error.message.includes('sk-ant-secret-token-leak'),
+  );
+
+  await assert.rejects(
+    gateway.run({ modelId: 'auth', prompt: 'Hi' }),
+    error => error.code === 'NOT_CONFIGURED'
+      && !error.message.includes('sk-openai-secret-leak'),
+  );
+
+  const missingAgyGateway = createGateway({
+    PATH: process.env.PATH,
+    TMPDIR: dir,
+    SPECMARK_AGY_BIN: join(dir, 'nonexistent-agy-binary'),
+    SPECMARK_MODELS: JSON.stringify([
+      { id: 'missing-agy', upstreamModel: 'gemini-4-neon', provider: 'Google', protocol: 'agy-cli' },
     ]),
   }, null);
 
   await assert.rejects(
-    gateway.run({ modelId: 'rl', prompt: 'Hi' }),
-    error => error.code === 'UPSTREAM_ERROR' && error.failureKind === 'rate_limited' && error.retryable === true,
-  );
-
-  await assert.rejects(
-    gateway.run({ modelId: 'missing', prompt: 'Hi' }),
+    missingAgyGateway.run({ modelId: 'missing-agy', prompt: 'Hi' }),
     error => error.code === 'UPSTREAM_UNAVAILABLE',
   );
 
@@ -681,4 +776,91 @@ test('CLI adapters propagate rate-limit errors, missing binary errors, and clean
 
   await assert.rejects(runPromise, error => error.code === 'CANCELLED');
   assert.ok(events.some(e => e.type === 'reasoning.summary'));
+});
+
+test('agent-gateway bridge unit helpers map costUsdMicros, usage, and error codes safely', () => {
+  const usageWithCost = mapGatewayUsage({
+    inputTokens: 100,
+    outputTokens: 50,
+    cacheReadTokens: 10,
+    cacheWriteTokens: 5,
+    reasoningTokens: 20,
+    costUsdMicros: 1250,
+  }, { cacheTokensAddToInput: true });
+  assert.deepEqual(usageWithCost, {
+    uncachedInputTokens: 100,
+    outputTokens: 50,
+    cacheReadTokens: 10,
+    cacheWriteTokens: 5,
+    reasoningTokens: 20,
+    costUsd: 0.00125,
+  });
+
+  const usageWithoutCost = mapGatewayUsage({
+    inputTokens: 100,
+    outputTokens: 50,
+    costUsdMicros: 0,
+  }, { cacheTokensAddToInput: false });
+  assert.equal(usageWithoutCost.costUsd, undefined);
+  assert.equal(usageWithoutCost.inputTokens, 100);
+
+  const doneFrame = mapGatewayStreamEvent({
+    type: 'done',
+    model: 'claude-opus-5-5',
+    finishReason: 'length',
+    usage: { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsdMicros: 0 },
+  }, { sawUsage: true });
+  assert.equal(doneFrame.stopReason, 'length');
+  assert.equal(doneFrame.done, true);
+  assert.equal(doneFrame.usage, undefined);
+
+  const unavail = mapGatewayClientError(new GatewayClientError('provider_unavailable', 'raw stderr /secret/path'), { providerLabel: 'Test SDK' });
+  assert.equal(unavail.cliCode, 'UPSTREAM_UNAVAILABLE');
+  assert.ok(!unavail.message.includes('/secret/path'));
+
+  const cancelled = mapGatewayClientError(new GatewayClientError('cancelled', 'aborted'), { providerLabel: 'Test SDK' });
+  assert.equal(cancelled.name, 'AbortError');
+});
+
+test('cliAgy supports injectable spawn for deterministic tests', async () => {
+  const spawned = [];
+  const frames = [];
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+
+  await cliAgy.run({
+    model: 'gemini-4-neon',
+    prompt: '-hello',
+    settings: { effort: 'minimal', maxTokens: 512 },
+    env: { PATH: '/usr/bin:/bin', AGY_LLM_GATEWAY_URL: 'https://forbidden.invalid' },
+    consume: frame => { frames.push(frame); },
+    spawn(cmd, args, options) {
+      spawned.push({ cmd, args, options });
+      const child = new EventEmitter();
+      child.pid = 0;
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => true;
+      queueMicrotask(() => {
+        child.stdout.write(`${JSON.stringify({ type: 'text_delta', delta: 'Injected ok' })}\n`);
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', 0, null);
+      });
+      return child;
+    },
+  });
+
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].cmd, 'agy');
+  assert.ok(spawned[0].args.includes('-p=-hello'));
+  assert.ok(!spawned[0].args.includes('-p'));
+  assert.ok(spawned[0].args.includes('--disable-slash-commands'));
+  assert.ok(spawned[0].args.includes('--effort'));
+  assert.ok(spawned[0].args.includes('low'));
+  assert.ok(!spawned[0].args.includes('--thought-level'));
+  assert.ok(!spawned[0].args.includes('--max-tokens'));
+  assert.equal(spawned[0].options.env.AGY_LLM_GATEWAY_URL, undefined);
+  assert.ok(frames.some(frame => frame.output === 'Injected ok'));
 });
