@@ -1123,7 +1123,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         await record(job, { type: 'telemetry.failed', text: 'Could not finish resource sampling.' });
       }
     }
-    if (job.writeFailed || results.some(result => result.status === 'rejected')) {
+    if (job.writeFailed || results.some(result => result?.status === 'rejected')) {
       await enqueue(job, () => {
         if (run.lanes.some(lane => !terminal.has(lane.status))) throw new Error('Incomplete run journal.');
       }, true);
@@ -1341,14 +1341,11 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         await record(activeJob, { type: 'lane.retried', laneId: modelId }, (_event, target) => {
           resetLaneForRetry(target.lanes[laneIndex]);
         });
-        if (activeJob.settling || activeJob.controller.signal.aborted) {
-          throw new RequestError(409, 'This run is finishing. Wait a moment before retrying.');
-        }
         launchLane(activeJob, lane);
         return get(id);
       } finally {
         activeJob.activeLanes.delete(holdPromise);
-        releaseHold();
+        releaseHold({ status: 'fulfilled' });
         retryingLanes.delete(laneKey);
       }
     }
