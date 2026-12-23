@@ -285,6 +285,7 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
         const replayAfter = Number.isSafeInteger(lastEventId) && lastEventId > 0 ? lastEventId : null;
         res.write(`event: run.snapshot\ndata: ${JSON.stringify(current)}\n\n`);
         if (replayAfter !== null) {
+          lastSentSeq = replayAfter;
           for (const event of current.events ?? []) {
             if (event.sequence > replayAfter) writeEvent(event);
           }

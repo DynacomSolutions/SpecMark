@@ -518,7 +518,7 @@ function render() {
   if (run?.example && !isActive(run)) localRuns.set(run.id, run);
   showRun({
     run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'),
-    review, saveReview, announce, editor, answer, busy,
+    review, saveReview, announce, editor, answer, busy: busy || retryingRun,
     selectedModelId: benchmarkSelectedModel || undefined,
     summaryOpen: benchmarkSummaryOpen,
     onRetryLane: live && run && !run.example ? retryLaneAction : undefined,
@@ -852,7 +852,7 @@ async function submitRun(cancel = false) {
 }
 
 async function retryLaneAction(modelId) {
-  if (!live || !run || run.example || busy || retryingLanes.has(modelId)) return;
+  if (!live || !run || run.example || busy || retryingRun || retryingLanes.has(modelId)) return;
   const runId = run.id;
   retryingLanes.add(modelId);
   notice();

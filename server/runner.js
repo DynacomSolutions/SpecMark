@@ -651,7 +651,12 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       if (!saved) throw new RequestError(404, 'Run not found.');
       const run = safe(saved);
       if (!terminal.has(run.status)) throw new RequestError(409, 'Only finished runs can be archived.');
-      if (run.events.some(event => event.type === 'archive.published')) return { status: 'published' };
+      let lastRunRetryIdx = -1;
+      for (let i = run.events.length - 1; i >= 0; i--) {
+        if (run.events[i]?.type === 'run.retried') { lastRunRetryIdx = i; break; }
+      }
+      const archiveScope = lastRunRetryIdx >= 0 ? run.events.slice(lastRunRetryIdx + 1) : run.events;
+      if (archiveScope.some(event => event.type === 'archive.published')) return { status: 'published' };
       run.events = run.events.filter(event => !archiveOutcome.has(event.type) && event.type !== 'review.recorded');
       projectQuestions(run, now());
       let status = 'published';
@@ -1325,14 +1330,25 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         throw new RequestError(409, 'This lane is already running or queued.');
       }
       retryingLanes.add(laneKey);
+      let releaseHold;
+      const holdPromise = new Promise(resolve => { releaseHold = resolve; });
+      activeJob.activeLanes.add(holdPromise);
       try {
+        if (activeJob.settling || activeJob.controller.signal.aborted) {
+          throw new RequestError(409, 'This run is finishing. Wait a moment before retrying.');
+        }
         const laneIndex = activeJob.run.lanes.indexOf(lane);
         await record(activeJob, { type: 'lane.retried', laneId: modelId }, (_event, target) => {
           resetLaneForRetry(target.lanes[laneIndex]);
         });
+        if (activeJob.settling || activeJob.controller.signal.aborted) {
+          throw new RequestError(409, 'This run is finishing. Wait a moment before retrying.');
+        }
         launchLane(activeJob, lane);
         return get(id);
       } finally {
+        activeJob.activeLanes.delete(holdPromise);
+        releaseHold();
         retryingLanes.delete(laneKey);
       }
     }
