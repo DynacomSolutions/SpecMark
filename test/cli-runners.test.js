@@ -531,12 +531,13 @@ test('cli-claude, cli-codex, and cli-agy route through @ergondev/agent-gateway w
     for await (const chunk of process.stdin) chunks.push(chunk);
     const stdin = Buffer.concat(chunks).toString('utf8');
     const args = process.argv.slice(2);
-    if (!args.includes('-p') || !args.includes('stream-json') || !args.includes('--disable-slash-commands')) {
+    const promptArg = args.find(arg => arg.startsWith('-p='));
+    if (!promptArg || args.includes('-p') || !args.includes('stream-json') || !args.includes('--disable-slash-commands')) {
       console.error('Bad agy args: ' + JSON.stringify(args));
       process.exit(2);
     }
-    if (!args.includes('--thought-level') || !args.includes('high')) {
-      console.error('Missing --thought-level high: ' + JSON.stringify(args));
+    if (!args.includes('--effort') || !args.includes('high') || args.includes('--thought-level') || args.includes('--max-tokens')) {
+      console.error('Bad agy effort/flag args: ' + JSON.stringify(args));
       process.exit(3);
     }
     if (process.env.AGY_LLM_GATEWAY_URL || process.env.AGY_ACP_ENABLE_GATEWAY_AUTH || process.env.HTTP_PROXY) {
@@ -545,7 +546,7 @@ test('cli-claude, cli-codex, and cli-agy route through @ergondev/agent-gateway w
     }
     console.log(JSON.stringify({ type: 'thinking_delta', delta: 'Agy thought' }));
     console.log(JSON.stringify({ type: 'text_delta', delta: 'Gemini: ' }));
-    console.log(JSON.stringify({ type: 'text_delta', delta: stdin }));
+    console.log(JSON.stringify({ type: 'text_delta', delta: promptArg.slice(3) }));
     console.log(JSON.stringify({
       type: 'result',
       finishReason: 'stop',
@@ -829,8 +830,8 @@ test('cliAgy supports injectable spawn for deterministic tests', async () => {
 
   await cliAgy.run({
     model: 'gemini-4-neon',
-    prompt: 'hello',
-    settings: { effort: 'minimal' },
+    prompt: '-hello',
+    settings: { effort: 'minimal', maxTokens: 512 },
     env: { PATH: '/usr/bin:/bin', AGY_LLM_GATEWAY_URL: 'https://forbidden.invalid' },
     consume: frame => { frames.push(frame); },
     spawn(cmd, args, options) {
@@ -853,9 +854,13 @@ test('cliAgy supports injectable spawn for deterministic tests', async () => {
 
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].cmd, 'agy');
-  assert.ok(spawned[0].args.includes('-p'));
+  assert.ok(spawned[0].args.includes('-p=-hello'));
+  assert.ok(!spawned[0].args.includes('-p'));
   assert.ok(spawned[0].args.includes('--disable-slash-commands'));
-  assert.ok(spawned[0].args.includes('--thought-level'));
+  assert.ok(spawned[0].args.includes('--effort'));
+  assert.ok(spawned[0].args.includes('low'));
+  assert.ok(!spawned[0].args.includes('--thought-level'));
+  assert.ok(!spawned[0].args.includes('--max-tokens'));
   assert.equal(spawned[0].options.env.AGY_LLM_GATEWAY_URL, undefined);
   assert.ok(frames.some(frame => frame.output === 'Injected ok'));
 });

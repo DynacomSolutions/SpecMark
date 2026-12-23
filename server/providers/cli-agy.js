@@ -15,7 +15,7 @@ const AGY_STRIPPED_ENV_KEYS = [
   'AGY_LLM_GATEWAY_URL',
   'AGY_ACP_ENABLE_GATEWAY_AUTH',
 ];
-const AGY_ALLOWED_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'none']);
+const AGY_ALLOWED_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'none']);
 
 function resolveBaseTmp(env) {
   return text(env?.TMPDIR)?.trim() || tmpdir();
@@ -36,6 +36,14 @@ function normalizeAgyEffort(effort) {
   return AGY_ALLOWED_EFFORTS.has(lower) ? lower : undefined;
 }
 
+function buildAgyPrompt(prompt, settings) {
+  const instructions = text(settings?.instructions);
+  if (instructions && settings?.explicitInstructions === true) {
+    return `${instructions}\n\n${prompt}`;
+  }
+  return prompt;
+}
+
 export const cliAgy = {
   transport: 'cli',
   providerSlug: 'gemini',
@@ -44,10 +52,17 @@ export const cliAgy = {
   async run({ model, prompt, settings, env, signal, consume, killGraceMs, spawn }) {
     const binary = resolveCliBinary(env, 'SPECMARK_AGY_BIN', 'agy');
     const cliEnv = buildAgyCliEnv(env);
+    const reasoningEffort = normalizeAgyEffort(settings?.effort);
+    const combinedPrompt = buildAgyPrompt(prompt, settings);
+    const extraArgs = [
+      '--disable-slash-commands',
+      ...(reasoningEffort ? ['--effort', reasoningEffort] : []),
+      `-p=${combinedPrompt}`,
+    ];
     const client = createAgentGatewayClient({
       agy: {
         binary,
-        extraArgs: ['-p', '--disable-slash-commands'],
+        extraArgs,
         cwd: resolveBaseTmp(env),
         env: cliEnv,
         inheritProcessEnv: false,
@@ -56,20 +71,15 @@ export const cliAgy = {
       },
     });
 
-    const reasoningEffort = normalizeAgyEffort(settings?.effort);
+    // Omit reasoningEffort and maxTokens from the adapter request because
+    // unmodified `agy` accepts `--effort` (passed above) and rejects
+    // `--thought-level` and `--max-tokens`.
     const request = {
       provider: 'agy',
       authMode: 'cli',
       model,
-      prompt,
+      prompt: combinedPrompt,
       signal,
-      ...(reasoningEffort ? { reasoningEffort } : {}),
-      ...(text(settings?.instructions) && settings.explicitInstructions === true
-        ? { system: settings.instructions }
-        : {}),
-      ...(Number.isSafeInteger(settings?.maxTokens) && settings.maxTokens > 0
-        ? { maxTokens: settings.maxTokens }
-        : {}),
     };
 
     await streamThroughAgentGateway({
