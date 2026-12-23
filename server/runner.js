@@ -159,6 +159,39 @@ function manualEvaluation(scenario) {
 
 const terminal = new Set(['completed', 'partial', 'failed', 'cancelled']);
 const archiveOutcome = new Map([['archive.published', 'published'], ['archive.failed', 'failed']]);
+
+function isLaneTruncated(lane) {
+  if (lane?.truncated === true || lane?.metrics?.truncated === true) return true;
+  const reason = lane?.stopReason ?? lane?.metrics?.stopReason ?? lane?.metrics?.models?.at(-1)?.stopReason ?? null;
+  return typeof reason === 'string' && isTruncationStopReason(reason);
+}
+
+function isLaneRetryable(lane, { includeTruncated = true } = {}) {
+  if (!lane) return false;
+  if (lane.status === 'failed' || lane.status === 'cancelled') return true;
+  return Boolean(includeTruncated && lane.status === 'completed' && isLaneTruncated(lane));
+}
+
+function resetLaneForRetry(target) {
+  target.status = 'queued';
+  target.output = '';
+  target.metrics = {};
+  target.evaluation = null;
+  delete target.error;
+  delete target.failure;
+  delete target.truncated;
+  delete target.stopReason;
+  delete target.startedAt;
+  delete target.finishedAt;
+  delete target.reviewedScore;
+  delete target.reviewSummary;
+}
+
+function reopenRunForRetry(target, occurredAt) {
+  target.status = 'running';
+  delete target.finishedAt;
+  if (!target.startedAt) target.startedAt = occurredAt;
+}
 const byteLength = value => Buffer.byteLength(JSON.stringify(value));
 const sensitiveLine = /\bBearer\s*$|\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api[_ -]?key|(?:(?:access|refresh|session|bearer)[_ -]?)token|session[_ -]?id|(?:client[_ -]?)?secret|password|passwd)["']?[ \t]*[:=]/i;
 const sensitivePartialLine = /-----BEGIN|\bBearer\b|\b(?:https?|postgres(?:ql)?):\/\/|\b(?:sk-(?:proj-)?|gh[pousr]_|github_pat_|eyJ)/i;
@@ -450,7 +483,10 @@ function projectQuestions(run, now) {
     const lane = states.get(laneId);
     if (!lane) continue;
     const at = Date.parse(occurredAt);
-    if (type === 'lane.started') {
+    if (type === 'lane.retried') {
+      advance(at);
+      lane.status = 'queued';
+    } else if (type === 'lane.started') {
       advance(at);
       lane.status = 'running';
     } else if (['lane.completed', 'lane.failed', 'lane.cancelled'].includes(type)) {
@@ -487,13 +523,25 @@ function projectRun(run, archiveEnabled, now) {
   const lanes = new Map(run.lanes.map(lane => [lane.modelId, lane]));
   const streaming = new Map();
   const ratingsByLane = new Map();
+  const lastRunRetryIdx = run.events.findLastIndex(event => event.type === 'run.retried');
   run.reviews = [];
   if (archiveEnabled && terminal.has(run.status)) run.archive = { status: 'pending' };
-  for (const event of run.events) {
+  for (let index = 0; index < run.events.length; index++) {
+    const event = run.events[index];
     const outcome = archiveOutcome.get(event.type);
-    if (outcome && run.archive?.status !== 'published') run.archive = { status: outcome };
+    if (outcome && index > lastRunRetryIdx && run.archive?.status !== 'published') run.archive = { status: outcome };
     const lane = lanes.get(event.laneId);
     if (!lane) continue;
+    if (event.type === 'lane.retried') {
+      ratingsByLane.delete(lane);
+      delete lane.reviewedScore;
+      delete lane.reviewSummary;
+      if (lane.status === 'running') {
+        streaming.set(lane, '');
+        lane.metrics = {};
+      }
+      continue;
+    }
     if (event.type === 'review.recorded') {
       const { laneId: modelId, score, reason, reviewer, sequence, occurredAt, ratings, blind, notes } = event;
       const previousScore = lane.reviewedScore ?? lane.evaluation?.score ?? null;
@@ -521,12 +569,35 @@ function projectRun(run, archiveEnabled, now) {
 
 export function createRunner({ gateway, store, catalogue, startTelemetry, env, archiveRun, now = Date.now }) {
   const jobs = new Map();
+  const retryingRuns = new Set();
+  const retryingLanes = new Set();
+  const subscribers = new Map();
   const pendingAdmissions = new Set();
   const archiveWrites = new Map();
   const runs = { completed: 0, partial: 0, failed: 0, cancelled: 0 };
   const lanes = { completed: 0, failed: 0, cancelled: 0 };
   let draining = false;
   let settlementUncertain = false;
+  function notifySubscribers(runId, event) {
+    const listeners = subscribers.get(runId);
+    if (!listeners?.size) return;
+    for (const listener of [...listeners]) {
+      try { listener(event); } catch { /* ignore subscriber errors */ }
+    }
+  }
+
+  function subscribe(runId, listener) {
+    let listeners = subscribers.get(runId);
+    if (!listeners) {
+      listeners = new Set();
+      subscribers.set(runId, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size) subscribers.delete(runId);
+    };
+  }
   const { safe, safeText, multilineKey, maxKeyLength } = credentialProtection(env);
   const admission = createAdmissionPolicy(env, safeText);
   function buildConfig() {
@@ -613,6 +684,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   async function append(job, event) {
     const saved = await store.append(job.run.id, safe(event));
     job.eventBytes += byteLength(saved);
+    notifySubscribers(job.run.id, saved);
     return saved;
   }
 
@@ -631,7 +703,9 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
   function reconcileSnapshot(job, saved) {
     const { run, pendingLaneOutcome } = job;
     if (saved?.id !== run.id) throw new Error('Missing run during write recovery');
-    const outcomes = saved.events.filter(event => terminalRunEvent(event.type));
+    const lastRunRetryIdx = saved.events.findLastIndex(event => event.type === 'run.retried');
+    const recentRunEvents = lastRunRetryIdx >= 0 ? saved.events.slice(lastRunRetryIdx + 1) : saved.events;
+    const outcomes = recentRunEvents.filter(event => terminalRunEvent(event.type));
     const [outcome] = outcomes;
     if (outcomes.length > 1 || Boolean(outcome) !== terminal.has(saved.status)
       || (outcome && !matchesOutcome(outcome, 'run', saved))
@@ -640,9 +714,14 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     }
 
     const savedLanes = new Map(saved.lanes.map(lane => [lane.modelId, lane]));
+    const lastLaneRetrySeq = new Map();
+    for (const event of saved.events) {
+      if (event.type === 'lane.retried') lastLaneRetrySeq.set(event.laneId, event.sequence);
+    }
     const laneOutcomes = new Map();
     for (const event of saved.events) {
       if (!terminalLaneEvent(event.type)) continue;
+      if (event.sequence <= (lastLaneRetrySeq.get(event.laneId) ?? 0)) continue;
       const lane = savedLanes.get(event.laneId);
       if (!lane || laneOutcomes.has(event.laneId) || !matchesOutcome(event, 'lane', lane)
         || (lane.status === 'completed' && !lane.evaluation)) {
@@ -728,6 +807,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
         if (atomic) {
           saved = await store.transition(run.id, safe(event), snapshot);
           job.eventBytes += byteLength(saved);
+          notifySubscribers(run.id, saved);
         } else {
           // Injected stores can use the original append and save interface.
           saved = await append(job, event);
@@ -992,12 +1072,27 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     }
   }
 
-  async function execute(job) {
-    const { run } = job;
-    await record(job, { type: 'run.started' }, (event, target) => {
-      target.status = 'running';
-      target.startedAt = event.occurredAt;
+  function launchLane(job, lane) {
+    job.executedLanes.add(lane.modelId);
+    const task = runLane(job, lane).then(
+      () => ({ status: 'fulfilled' }),
+      reason => ({ status: 'rejected', reason }),
+    );
+    const tracked = task.finally(() => {
+      job.activeLanes.delete(tracked);
     });
+    job.activeLanes.add(tracked);
+    return tracked;
+  }
+
+  async function execute(job, initialLaneIds) {
+    const { run } = job;
+    if (run.status === 'queued') {
+      await record(job, { type: 'run.started' }, (event, target) => {
+        target.status = 'running';
+        target.startedAt = event.occurredAt;
+      });
+    }
     let telemetry;
     try {
       telemetry = await startTelemetry({
@@ -1006,7 +1101,16 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     } catch {
       await record(job, { type: 'telemetry.failed', text: 'Could not start resource sampling.' });
     }
-    const results = await Promise.allSettled(run.lanes.map(lane => runLane(job, lane)));
+    const targetIds = initialLaneIds ? new Set(initialLaneIds) : null;
+    const initialLanes = targetIds ? run.lanes.filter(lane => targetIds.has(lane.modelId)) : run.lanes;
+    for (const lane of initialLanes) launchLane(job, lane);
+    const results = [];
+    while (job.activeLanes.size > 0) {
+      const batch = [...job.activeLanes];
+      const settled = await Promise.all(batch);
+      results.push(...settled);
+    }
+    job.settling = true;
     if (telemetry) {
       try {
         run.resources = await telemetry.stop({ storageBytes: byteLength(run) + job.eventBytes });
@@ -1028,6 +1132,42 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     });
   }
 
+  function startJob(job, initialLaneIds) {
+    const { run } = job;
+    const poll = setInterval(() => {
+      syncCommands(job).catch(() => {});
+    }, commandPollMs);
+    poll.unref();
+    job.done = execute(job, initialLaneIds).catch(() => recoverRun(job)).catch(() => {
+      settlementUncertain = true;
+      console.error('Unable to confirm the final run state.');
+    }).then(async () => {
+      if (!archiveRun || !terminal.has(run.status)) return;
+      try {
+        await publishArchive(run.id);
+      } catch {
+        settlementUncertain = true;
+        console.error('Unable to record the run archive status.');
+      }
+    }).finally(async () => {
+      clearInterval(poll);
+      await job.sync?.catch(() => {});
+      jobs.delete(run.id);
+      if (terminal.has(run.status)) runs[run.status]++;
+      for (const lane of run.lanes) {
+        if (job.executedLanes.has(lane.modelId) && Object.hasOwn(lanes, lane.status)) lanes[lane.status]++;
+      }
+    });
+  }
+
+  async function ensureGatewayConfigured() {
+    if (!config.configured && typeof gateway.ensureModels === 'function') {
+      await gateway.ensureModels();
+      config = buildConfig();
+    }
+    if (!config.configured) throw new RequestError(503, 'The model gateway is not configured.');
+  }
+
   async function recoverRun(job) {
     // A transaction can commit before the client loses its acknowledgement.
     // Keep the process fenced even if another read can recover the outcome.
@@ -1045,19 +1185,18 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
 
   async function create(input) {
     requireAdmission();
-    if (!config.configured && typeof gateway.ensureModels === 'function') {
-      await gateway.ensureModels();
-      config = buildConfig();
-    }
-    if (!config.configured) throw new RequestError(503, 'The model gateway is not configured.');
+    await ensureGatewayConfigured();
     const { run: prepared, scenario } = prepareRun(input, config, catalogue);
     const efforts = [prepared.settings.effort, ...Object.values(prepared.settings.byModel ?? {}).map(item => item.effort)];
     requireInput(safeText(prepared.prompt) === prepared.prompt
       && efforts.every(effort => effort === undefined || safeText(effort) === effort), 'Supply inputs without credentials.');
     const snapshot = safe(snapshotForStore(prepared));
     const run = restoreSettings(structuredClone(snapshot));
-    const job = { run, scenario, controller: new AbortController(), writes: Promise.resolve(), eventBytes: 0,
-      questions: new Map(), answers: new Map(), commandCursor: 0 };
+    const job = {
+      run, scenario, controller: new AbortController(), writes: Promise.resolve(), eventBytes: 0,
+      questions: new Map(), answers: new Map(), commandCursor: 0,
+      activeLanes: new Set(), executedLanes: new Set(), settling: false,
+    };
     // Keep this request visible before the first store write and until the job
     // is registered. Both a scrape and emergency drain can run during writes.
     const pending = Promise.withResolvers();
@@ -1071,7 +1210,10 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       let events;
       if (typeof store.createWithEvents === 'function') {
         events = await store.createWithEvents(snapshot, queue.map(event => safe(event)));
-        for (const event of events) job.eventBytes += byteLength(event);
+        for (const event of events) {
+          job.eventBytes += byteLength(event);
+          notifySubscribers(run.id, event);
+        }
       } else {
         // Injected fixtures can use the original create and append interface.
         await store.create(snapshot);
@@ -1087,31 +1229,148 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       pendingAdmissions.delete(pending.promise);
       pending.resolve();
     }
-    const poll = setInterval(() => {
-      syncCommands(job).catch(() => {});
-    }, commandPollMs);
-    poll.unref();
-    job.done = execute(job).catch(() => recoverRun(job)).catch(() => {
-      settlementUncertain = true;
-      console.error('Unable to confirm the final run state.');
-    }).then(async () => {
-      if (!archiveRun || !terminal.has(run.status)) return;
-      try {
-        await publishArchive(run.id);
-      } catch {
-        settlementUncertain = true;
-        console.error('Unable to record the run archive status.');
-      }
-    }).finally(async () => {
-      clearInterval(poll);
-      await job.sync?.catch(() => {});
-      jobs.delete(run.id);
-      if (terminal.has(run.status)) runs[run.status]++;
-      for (const lane of run.lanes) {
-        if (Object.hasOwn(lanes, lane.status)) lanes[lane.status]++;
-      }
-    });
+    startJob(job);
     return accepted;
+  }
+
+  function materializeScenarioForRun(run) {
+    const scenarioId = run.scenario?.id;
+    const registered = catalogue.scenarios.find(item => item.id === scenarioId);
+    if (!registered) throw new RequestError(409, 'The scenario for this run is no longer available.');
+    return catalogue.materializeScenario(scenarioId, run.anchorUtc ?? run.createdAt, run.scenario?.partIds);
+  }
+
+  async function restartLanes(id, targetLaneIds) {
+    if (retryingRuns.has(id) || jobs.has(id)) {
+      throw new RequestError(409, 'This run is already active.');
+    }
+    retryingRuns.add(id);
+    const pending = Promise.withResolvers();
+    pendingAdmissions.add(pending.promise);
+    let job;
+    let accepted;
+    try {
+      const saved = await store.get(id);
+      if (!saved) throw new RequestError(404, 'Run not found.');
+      const restored = restoreSettings(safe(saved));
+      if (!terminal.has(restored.status)) {
+        throw new RequestError(409, 'This run is already active.');
+      }
+      const scenario = materializeScenarioForRun(restored);
+      for (const modelId of targetLaneIds) {
+        if (!config.models.some(model => model.id === modelId)) {
+          throw new RequestError(409, `Model "${modelId}" is no longer registered.`);
+        }
+      }
+      const { events: existingEvents = [], ...runState } = restored;
+      const run = structuredClone(runState);
+      const eventBytes = existingEvents.reduce((sum, event) => sum + byteLength(event), 0);
+      const lastSeq = existingEvents.at(-1)?.sequence ?? 0;
+      job = {
+        run, scenario, controller: new AbortController(), writes: Promise.resolve(), eventBytes,
+        questions: new Map(), answers: new Map(), commandCursor: lastSeq,
+        activeLanes: new Set(), executedLanes: new Set(), settling: false,
+      };
+      const newEvents = [];
+      const retriedRunEvent = await record(job, { type: 'run.retried', laneIds: [...targetLaneIds] }, (event, target) => {
+        reopenRunForRetry(target, event.occurredAt);
+        for (const modelId of targetLaneIds) {
+          const lane = target.lanes.find(candidate => candidate.modelId === modelId);
+          if (lane) resetLaneForRetry(lane);
+        }
+      });
+      if (retriedRunEvent) newEvents.push(retriedRunEvent);
+      for (const laneId of targetLaneIds) {
+        const laneEvent = await record(job, { type: 'lane.retried', laneId });
+        if (laneEvent) newEvents.push(laneEvent);
+      }
+      accepted = projectRun({
+        ...structuredClone(run),
+        events: [...existingEvents, ...newEvents],
+      }, Boolean(archiveRun), now());
+      jobs.set(run.id, job);
+    } finally {
+      retryingRuns.delete(id);
+      pendingAdmissions.delete(pending.promise);
+      pending.resolve();
+    }
+    startJob(job, targetLaneIds);
+    return accepted;
+  }
+
+  async function retryLane(id, modelId, body = {}) {
+    fields(body, []);
+    requireAdmission();
+    await ensureGatewayConfigured();
+    requireInput(typeof modelId === 'string' && modelId.trim().length > 0, 'Specify a model ID.');
+
+    const activeJob = jobs.get(id);
+    if (activeJob) {
+      if (activeJob.settling || activeJob.controller.signal.aborted) {
+        throw new RequestError(409, 'This run is finishing. Wait a moment before retrying.');
+      }
+      const lane = activeJob.run.lanes.find(candidate => candidate.modelId === modelId);
+      if (!lane) throw new RequestError(404, 'Model lane not found in this run.');
+      if (lane.status === 'running' || lane.status === 'queued') {
+        throw new RequestError(409, 'This lane is already running or queued.');
+      }
+      if (!isLaneRetryable(lane)) {
+        throw new RequestError(409, 'Only failed, cancelled, or truncated lanes can be retried.');
+      }
+      if (!config.models.some(model => model.id === modelId)) {
+        throw new RequestError(409, `Model "${modelId}" is no longer registered.`);
+      }
+      const laneKey = `${id}:${modelId}`;
+      if (retryingLanes.has(laneKey)) {
+        throw new RequestError(409, 'This lane is already running or queued.');
+      }
+      retryingLanes.add(laneKey);
+      try {
+        const laneIndex = activeJob.run.lanes.indexOf(lane);
+        await record(activeJob, { type: 'lane.retried', laneId: modelId }, (_event, target) => {
+          resetLaneForRetry(target.lanes[laneIndex]);
+        });
+        launchLane(activeJob, lane);
+        return get(id);
+      } finally {
+        retryingLanes.delete(laneKey);
+      }
+    }
+
+    const run = await get(id);
+    const lane = run.lanes.find(candidate => candidate.modelId === modelId);
+    if (!lane) throw new RequestError(404, 'Model lane not found in this run.');
+    if (lane.status === 'running' || lane.status === 'queued') {
+      throw new RequestError(409, 'This lane is already running or queued.');
+    }
+    if (!isLaneRetryable(lane)) {
+      throw new RequestError(409, 'Only failed, cancelled, or truncated lanes can be retried.');
+    }
+    return restartLanes(id, [modelId]);
+  }
+
+  async function retryRun(id, body = {}) {
+    fields(body, ['includeTruncated']);
+    requireInput(body.includeTruncated === undefined || typeof body.includeTruncated === 'boolean',
+      'includeTruncated must be a boolean.');
+    const includeTruncated = body.includeTruncated ?? true;
+    requireAdmission();
+    await ensureGatewayConfigured();
+
+    if (jobs.has(id) || retryingRuns.has(id)) {
+      throw new RequestError(409, 'Wait for the current run to finish before retrying.');
+    }
+    const run = await get(id);
+    if (!terminal.has(run.status)) {
+      throw new RequestError(409, 'Wait for the current run to finish before retrying.');
+    }
+    const targetLaneIds = run.lanes
+      .filter(lane => isLaneRetryable(lane, { includeTruncated }))
+      .map(lane => lane.modelId);
+    if (!targetLaneIds.length) {
+      throw new RequestError(409, 'No failed, cancelled, or truncated lanes to retry.');
+    }
+    return restartLanes(id, targetLaneIds);
   }
 
   async function cancel(id, body) {
@@ -1195,6 +1454,7 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
     getConfig,
     refreshModels,
     create, get, list: async () => safe(await store.list()), cancel, answer, review, retryArchive,
+    retryLane, retryRun, subscribe,
     metrics,
     get ready() { return !draining && config.configured; },
     beginDrain,

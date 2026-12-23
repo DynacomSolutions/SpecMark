@@ -1,7 +1,8 @@
 import { creativeBriefs } from '../scenarios/creative-briefs.js';
 import {
-  checkSummary, compactElapsed, costText, duration, firstPassClean, formatNumber, isActive, isLaneTruncated,
-  laneLiveProgress, laneStopReason, modeLabel, money, rankedLanes, ratingLabels, resourceRows, runTotals,
+  checkSummary, compactElapsed, costText, duration, firstPassClean, formatNumber, isActive, isLaneRetryable,
+  isLaneTruncated, laneLiveProgress, laneStopReason, modeLabel, money, rankedLanes, ratingLabels, resourceRows,
+  runTotals,
   sumIfKnown, timeline, truncationNotice, wallMs,
 } from './runs.js';
 import { providerLogo } from './logos.js';
@@ -434,7 +435,7 @@ function evidenceFor(run, lane, reviews) {
 }
 
 export function buildLane(run, lane, model, announce, editor, answer, busy, options = {}) {
-  const { expandedCodeBlocks, onToggleCodeExpand, now = Date.now() } = options;
+  const { expandedCodeBlocks, onToggleCodeExpand, onRetryLane, retryingLanes, now = Date.now() } = options;
   const heading = element('h3', '', modelName(model));
   const article = element('article', 'lane');
   const truncated = isLaneTruncated(lane);
@@ -444,7 +445,21 @@ export function buildLane(run, lane, model, announce, editor, answer, busy, opti
   article.dataset.status = status ?? '';
   if (truncated) article.dataset.truncated = 'true';
   article.setAttribute('aria-label', model.label ?? model.id);
-  article.append(element('header', 'lane-header', heading, stateLabel(status, status === 'truncated' ? notice?.label : undefined)));
+  let retryButton = null;
+  if (onRetryLane && !run.example && isLaneRetryable(lane)) {
+    const isRetrying = Boolean(retryingLanes?.has?.(lane.modelId));
+    retryButton = element('button', 'lane-retry-button', icon('reset'), element('span', '', isRetrying ? 'Retrying…' : 'Retry'));
+    retryButton.type = 'button';
+    retryButton.dataset.laneRetry = lane.modelId;
+    retryButton.title = `Retry ${model.label ?? model.id}`;
+    retryButton.setAttribute('aria-label', `Retry ${model.label ?? model.id}`);
+    retryButton.disabled = Boolean(busy || isRetrying || lane.status === 'running' || lane.status === 'queued');
+    retryButton.addEventListener('click', () => onRetryLane(lane.modelId));
+  }
+  const headerTrailing = retryButton
+    ? element('div', 'lane-header-actions', retryButton, stateLabel(status, status === 'truncated' ? notice?.label : undefined))
+    : stateLabel(status, status === 'truncated' ? notice?.label : undefined);
+  article.append(element('header', 'lane-header', heading, headerTrailing));
   const activity = timeline(run, lane);
   const progress = laneLiveProgress(run, lane);
   const banner = truncated ? truncationBanner(lane) : null;
@@ -1203,7 +1218,7 @@ function showBenchmark(panel, run, modelFor, review, saveReview, lanes, options 
 
 export function showRun({
   run, selected, modelFor, lanes, benchmarkPanel, review, saveReview, announce, editor, answer, busy,
-  selectedModelId, summaryOpen, onBenchmarkModelSelect, onBenchmarkSummaryToggle,
+  selectedModelId, summaryOpen, onBenchmarkModelSelect, onBenchmarkSummaryToggle, onRetryLane, retryingLanes,
 }) {
   const snapshot = run || { lanes: selected.map(modelId => ({ modelId, status: 'ready' })) };
   const sameRun = run && lanes.dataset.run === run.id;
@@ -1225,6 +1240,8 @@ export function showRun({
     const node = buildLane(snapshot, lane, model, announce, editor, answer, busy, {
       expandedCodeBlocks: scrollTracker.expandedCodes(lane.modelId),
       onToggleCodeExpand: (codeIndex, expanded) => scrollTracker.setCodeExpanded(lane.modelId, codeIndex, expanded),
+      onRetryLane,
+      retryingLanes,
     });
     const transcript = node.querySelector('.transcript');
     const old = previous.get(lane.modelId);

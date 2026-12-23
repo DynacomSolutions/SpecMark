@@ -1,5 +1,5 @@
 import { element, icon, stateLabel } from './view.js';
-import { duration, isLaneTruncated, runSpendText, wallMs } from './runs.js';
+import { duration, hasRetryableLanes, isLaneTruncated, runSpendText, wallMs } from './runs.js';
 
 const STATUS_OPTIONS = [
   ['all', 'All statuses'],
@@ -66,6 +66,7 @@ export function createBenchmarksView(elements, callbacks) {
   let errorMessage = '';
   let liveMode = false;
   let selecting = false;
+  let retryingRunId = null;
   let filters = { q: '', status: 'all', scenario: '' };
 
   function syncScenarioOptions(scenarios = []) {
@@ -194,7 +195,8 @@ export function createBenchmarksView(elements, callbacks) {
         spend && element('span', 'benchmark-run-meta-item', icon('cost'), spend),
       ].filter(Boolean);
 
-      const hasTruncated = Array.isArray(run.lanes) && run.lanes.some(lane => isLaneTruncated(lane));
+      const hasTruncated = Boolean(run.hasTruncated)
+        || (Array.isArray(run.lanes) && run.lanes.some(lane => isLaneTruncated(lane)));
       const header = element('div', 'benchmark-run-card-header',
         element('div', 'benchmark-run-title',
           scenarioMeta && element('small', 'benchmark-run-code', scenarioMeta),
@@ -205,11 +207,11 @@ export function createBenchmarksView(elements, callbacks) {
 
       const metaRow = element('div', 'benchmark-run-meta', ...metaItems);
 
-      const card = element('button', 'benchmark-run-card', header, modelChips, metaRow);
-      card.type = 'button';
-      card.dataset.runId = run.id;
-      card.onclick = async () => {
-        if (selecting) return;
+      const openButton = element('button', 'benchmark-run-open', header, modelChips, metaRow);
+      openButton.type = 'button';
+      openButton.disabled = Boolean(selecting || retryingRunId);
+      openButton.onclick = async () => {
+        if (selecting || retryingRunId) return;
         selecting = true;
         elements.list.inert = true;
         try {
@@ -222,6 +224,35 @@ export function createBenchmarksView(elements, callbacks) {
           elements.list.inert = false;
         }
       };
+
+      let actions = null;
+      if (liveMode && callbacks.onRetryRun && hasRetryableLanes(run)) {
+        const isRetrying = retryingRunId === run.id;
+        const retryBtn = element('button', 'benchmark-run-retry', icon('reset'),
+          element('span', '', isRetrying ? 'Retrying…' : 'Retry'));
+        retryBtn.type = 'button';
+        retryBtn.dataset.retryRunId = run.id;
+        retryBtn.title = `Retry failed lanes in ${title}`;
+        retryBtn.setAttribute('aria-label', `Retry ${title}`);
+        retryBtn.disabled = Boolean(selecting || retryingRunId);
+        retryBtn.onclick = async () => {
+          if (selecting || retryingRunId) return;
+          retryingRunId = run.id;
+          render();
+          try {
+            await callbacks.onRetryRun(run);
+          } catch (error) {
+            errorMessage = error?.message || 'Could not retry this benchmark run.';
+          } finally {
+            retryingRunId = null;
+            render();
+          }
+        };
+        actions = element('div', 'benchmark-run-actions', retryBtn);
+      }
+
+      const card = element('div', 'benchmark-run-card', openButton, actions);
+      card.dataset.runId = run.id;
       return card;
     });
 
