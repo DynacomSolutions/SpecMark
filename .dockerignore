@@ -2,6 +2,13 @@
 **
 !package.json
 !package-lock.json
+!vendor/
+vendor/**
+!vendor/agent-gateway/
+!vendor/agent-gateway/package.json
+!vendor/agent-gateway/README.md
+!vendor/agent-gateway/dist/
+!vendor/agent-gateway/dist/**
 !index.html
 !favicon.svg
 
