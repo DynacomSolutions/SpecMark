@@ -44,7 +44,7 @@ test('normalises provider prefixes, date suffixes, and free tags when looking up
   assert.equal(lookupModelPricing('completely-unknown-model'), null);
 });
 
-test('estimates USD cost from reference pricing table on subscription/pool credentials and native transport', async () => {
+test('estimates USD cost from reference pricing table on direct API-key endpoints and native transport', async () => {
   const gateway = createGateway({
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
@@ -52,27 +52,59 @@ test('estimates USD cost from reference pricing table on subscription/pool crede
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
+    SPECMARK_MODELS: JSON.stringify([
+      {
+        id: 'gpt-6.3-astra',
+        upstreamModel: 'gpt-6.3-astra',
+        label: 'GPT-6.3 Astra',
+        provider: 'OpenAI',
+        protocol: 'responses',
+        route: '/direct/codex/v1',
+        credential: 'CODEX',
+        modes: ['fast'],
+        modeMap: { fast: { serviceTier: 'fast' } },
+      },
+      {
+        id: 'claude-opus-5-6',
+        upstreamModel: 'claude-opus-5-6',
+        label: 'Claude Opus 5.6',
+        provider: 'Anthropic',
+        protocol: 'anthropic-messages',
+        route: '/direct/claude/v1',
+        credential: 'CLAUDE',
+      },
+      {
+        id: 'claude-sonnet-5-6',
+        upstreamModel: 'claude-sonnet-5-6',
+        label: 'Claude Sonnet 5.6',
+        provider: 'Anthropic',
+        protocol: 'anthropic-messages',
+        route: '/direct/claude/v1',
+        credential: 'CLAUDE',
+      },
+      {
+        id: 'claude-fable-5-2',
+        upstreamModel: 'claude-fable-5-2',
+        label: 'Claude Fable 5.2',
+        provider: 'Anthropic',
+        protocol: 'anthropic-messages',
+        route: '/direct/claude/v1',
+        credential: 'CLAUDE',
+      },
+      {
+        id: 'gemini-4-neon',
+        upstreamModel: 'gemini-4-neon',
+        label: 'Gemini 4 Neon',
+        provider: 'Google',
+        protocol: 'gemini-generate-content',
+        route: '/direct/gemini/v1beta',
+        credential: 'GEMINI',
+      },
+    ]),
   }, async (url, init) => {
     const pathname = new URL(url).pathname;
-    if (pathname === '/gateway/specmark-codex/models') {
-      return Response.json({ models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra' }] });
-    }
-    if (pathname === '/gateway/specmark-claude/v1/models') {
-      return Response.json({
-        data: [
-          { id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6' },
-          { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
-          { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2' },
-        ],
-      });
-    }
-    if (pathname === '/gateway/specmark-gemini/v1beta/models') {
-      return Response.json({
-        models: [{ name: 'models/gemini-4-neon', displayName: 'Gemini 4 Neon', supportedGenerationMethods: ['generateContent'] }],
-      });
-    }
     const body = JSON.parse(init.body);
-    if (pathname.includes('/specmark-codex/')) {
+    if (pathname.includes('/direct/codex/')) {
       return json({
         status: 'completed',
         model: body.model,
@@ -85,7 +117,7 @@ test('estimates USD cost from reference pricing table on subscription/pool crede
         },
       });
     }
-    if (pathname.includes('/specmark-claude/')) {
+    if (pathname.includes('/direct/claude/')) {
       return json({
         type: 'message',
         model: body.model,
@@ -108,8 +140,6 @@ test('estimates USD cost from reference pricing table on subscription/pool crede
       },
     });
   });
-
-  await gateway.refreshModels({ force: true });
 
   // GPT-6.3 Astra with native fast transport:
   // uncached input: 60k * $10/1M = $0.60, cache read: 40k * $1/1M = $0.04, output: 20k * $50/1M = $1.00 -> $1.64
@@ -150,7 +180,7 @@ test('prefers gateway-reported cost_usd over reference pricing table', async () 
     SPECMARK_MODELS: JSON.stringify([{
       id: 'opus-billed',
       protocol: 'anthropic-messages',
-      route: '/gateway/specmark-claude/v1',
+      route: '/direct/claude/v1',
       upstreamModel: 'claude-opus-5-6',
       credential: 'CLAUDE',
       directApiKey: true,

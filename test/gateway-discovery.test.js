@@ -10,11 +10,13 @@ import { createStore } from '../server/store.js';
 const baseEnv = {
   SPECMARK_GATEWAY_URL: 'https://ais.example',
   SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-  SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini,grok',
+  SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: '*',
   SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
   SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
   SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
   SPECMARK_GATEWAY_KEY_GROK: 'grok-key',
+  SPECMARK_GATEWAY_KEY_GROKBUILD: 'grokbuild-key',
+  SPECMARK_GATEWAY_KEY_KIMI: 'kimi-key',
   SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
   SPECMARK_GATEWAY_KEY_OPENCODE: 'opencode-key',
   SPECMARK_GATEWAY_KEY_SUBQ: 'subq-key',
@@ -23,28 +25,10 @@ const baseEnv = {
   SPECMARK_GATEWAY_KEY_BEDROCK: 'bedrock-key',
 };
 
-test('discovers models across all SPECMARK_GATEWAY_KEY_* providers using exact AIS routes and infers reasoning efforts', async () => {
+test('discovers non-OAuth HTTP providers and CLI-backed OAuth defaults without issuing HTTP requests to OAuth routes', async () => {
   const seen = new Map();
   const responsesByPath = {
-    '/gateway/specmark-codex/models': {
-      models: [
-        {
-          slug: 'gpt-6.2-sol',
-          display_name: 'GPT-6.2 Sol',
-          supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }, { effort: 'xhigh' }],
-        },
-        { slug: 'text-embedding-3-large' },
-      ],
-    },
-    '/gateway/specmark-claude/v1/models': { data: [{ id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5' }] },
-    '/gateway/specmark-gemini/v1beta/models': {
-      models: [
-        { name: 'models/gemini-4-neon', displayName: 'Gemini 4 Neon', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/text-embedding-004', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
-      ],
-    },
-    '/gateway/specmark-grok/xai/v1/models': { data: [{ id: 'grok-4-reasoning' }] },
-    '/gateway/specmark-zai/v1/models': { data: [{ id: 'glm-4.7' }] },
+    '/gateway/specmark-zai/v1/models': { data: [{ id: 'glm-4.7' }, { id: 'text-embedding-3-large' }] },
     '/gateway/specmark-opencode/v1/models': { data: [{ id: 'opencode-reasoner' }] },
     '/gateway/specmark-subq/v1/models': { data: [{ id: 'subq-alpha' }] },
     '/gateway/specmark-basalt/v1/models': { data: [{ id: 'basalt-v1' }] },
@@ -58,6 +42,7 @@ test('discovers models across all SPECMARK_GATEWAY_KEY_* providers using exact A
     assert.equal(init.method, 'GET');
     assert.equal(init.redirect, 'manual');
     assert.equal(init.headers['x-ais-project'], 'DynacomSolutions/SpecMark');
+    assert.ok(Object.hasOwn(responsesByPath, pathname), `Unexpected HTTP discovery path: ${pathname}`);
     return Response.json(responsesByPath[pathname]);
   });
 
@@ -70,9 +55,7 @@ test('discovers models across all SPECMARK_GATEWAY_KEY_* providers using exact A
 
   const byId = new Map(gateway.models.map(model => [model.id, model]));
   assert.equal(byId.has('text-embedding-3-large'), false);
-  assert.equal(byId.has('text-embedding-004'), false);
   assert.deepEqual(byId.get('gpt-6.2-sol').efforts, ['low', 'medium', 'high', 'xhigh']);
-  assert.deepEqual(byId.get('gpt-6.2-sol').modes, ['fast']);
   assert.equal(byId.get('gpt-6.2-sol').provider, 'OpenAI');
   assert.deepEqual(byId.get('claude-opus-5-5').efforts, ['low', 'medium', 'high', 'max']);
   assert.deepEqual(byId.get('claude-opus-5-5').modes, ['fast']);
@@ -81,32 +64,65 @@ test('discovers models across all SPECMARK_GATEWAY_KEY_* providers using exact A
   assert.deepEqual(byId.get('gemini-4-neon').efforts, ['minimal', 'low', 'medium', 'high']);
   assert.equal(byId.get('gemini-4-neon').label, 'Gemini 4 Neon');
   assert.equal(byId.get('gemini-4-neon').provider, 'Google');
-  assert.deepEqual(byId.get('grok-4-reasoning').efforts, ['low', 'medium', 'high']);
   assert.deepEqual(byId.get('glm-4.7').efforts, ['low', 'medium', 'high']);
   assert.deepEqual(byId.get('deepseek-r1-local').efforts, ['low', 'medium', 'high']);
   assert.deepEqual(byId.get('bedrock-claude-sonnet').efforts, ['low', 'medium', 'high', 'max']);
 });
 
-test('merges static SPECMARK_MODELS with discovered models and falls back gracefully when a provider fails', async () => {
+test('refreshModels makes zero HTTP calls for all OAuth providers even with SPECMARK_DIRECT_API_KEY_* and wildcard allow-list', async () => {
+  let fetchCalls = 0;
+  const env = {
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_CLAUDE: '1',
+    SPECMARK_DIRECT_API_KEY_CODEX: '1',
+    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
+    SPECMARK_DIRECT_API_KEY_GROK: '1',
+    SPECMARK_DIRECT_API_KEY_GROKBUILD: '1',
+    SPECMARK_DIRECT_API_KEY_KIMI: '1',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: '*',
+    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
+    SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
+    SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-key',
+    SPECMARK_GATEWAY_KEY_GROKBUILD: 'grokbuild-key',
+    SPECMARK_GATEWAY_KEY_KIMI: 'kimi-key',
+  };
+
+  const gateway = createGateway(env, async url => {
+    fetchCalls += 1;
+    throw new Error(`Zero HTTP discovery calls allowed for OAuth providers, saw ${url}`);
+  });
+
+  const result = await gateway.refreshModels({ force: true });
+  assert.equal(fetchCalls, 0);
+  assert.equal(result.configured, true);
+  const ids = result.models.map(model => model.id);
+  assert.ok(ids.includes('claude-opus-5-5'));
+  assert.ok(ids.includes('gpt-6.2-sol'));
+  assert.ok(ids.includes('gemini-4-neon'));
+});
+
+test('merges static SPECMARK_MODELS with discovered non-OAuth models and falls back gracefully when a provider fails', async () => {
   const staticModels = [
     {
-      id: 'codex-static',
-      upstreamModel: 'gpt-6.2-sol',
-      label: 'Codex Curated',
-      provider: 'OpenAI',
-      protocol: 'responses',
-      route: '/gateway/specmark-codex/v1',
-      credential: 'CODEX',
+      id: 'zai-static',
+      upstreamModel: 'glm-4.7',
+      label: 'Z.ai Curated',
+      provider: 'Z.ai',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-zai/v1',
+      credential: 'ZAI',
       efforts: ['medium', 'high'],
     },
     {
-      id: 'claude-static',
-      upstreamModel: 'claude-sonnet-5-5',
-      label: 'Claude Curated',
-      provider: 'Anthropic',
-      protocol: 'anthropic-messages',
-      route: '/gateway/specmark-claude/v1',
-      credential: 'CLAUDE',
+      id: 'opencode-static',
+      upstreamModel: 'opencode-go-1',
+      label: 'OpenCode Curated',
+      provider: 'OpenCode',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-opencode/v1',
+      credential: 'OPENCODE',
       maxTokens: 4096,
     },
   ];
@@ -114,24 +130,23 @@ test('merges static SPECMARK_MODELS with discovered models and falls back gracef
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude,gemini,grok',
-    SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
-    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
-    SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
+    SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
+    SPECMARK_GATEWAY_KEY_OPENCODE: 'opencode-key',
+    SPECMARK_GATEWAY_KEY_BEDROCK: 'bedrock-key',
     SPECMARK_MODELS: JSON.stringify(staticModels),
   };
 
   const gateway = createGateway(env, async url => {
     const pathname = new URL(url).pathname;
-    if (pathname === '/gateway/specmark-codex/models') {
-      return Response.json({ models: [{ slug: 'gpt-6.2-sol' }, { slug: 'gpt-6.2-astra' }] });
+    if (pathname === '/gateway/specmark-zai/v1/models') {
+      return Response.json({ data: [{ id: 'glm-4.7' }, { id: 'glm-5-turbo' }] });
     }
-    if (pathname === '/gateway/specmark-claude/v1/models') {
+    if (pathname === '/gateway/specmark-opencode/v1/models') {
       return new Response('upstream failure', { status: 503 });
     }
-    if (pathname === '/gateway/specmark-gemini/v1beta/models') {
+    if (pathname === '/gateway/specmark-bedrock/v1/models') {
       return Response.json({
-        models: [{ name: 'models/gemini-4-carbon', displayName: 'Gemini 4 Carbon', supportedGenerationMethods: ['generateContent'] }],
+        data: [{ id: 'bedrock-sonnet', display_name: 'Bedrock Sonnet' }],
       });
     }
     throw new Error('Unexpected path: ' + pathname);
@@ -139,9 +154,9 @@ test('merges static SPECMARK_MODELS with discovered models and falls back gracef
 
   await gateway.refreshModels({ force: true });
   const ids = gateway.models.map(model => model.id);
-  assert.deepEqual(ids, ['codex-static', 'claude-static', 'gpt-6.2-astra', 'gemini-4-carbon']);
-  assert.deepEqual(gateway.models.find(m => m.id === 'codex-static').efforts, ['medium', 'high']);
-  assert.deepEqual(gateway.models.find(m => m.id === 'gpt-6.2-astra').efforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(ids, ['zai-static', 'opencode-static', 'bedrock-sonnet', 'glm-5-turbo']);
+  assert.deepEqual(gateway.models.find(m => m.id === 'zai-static').efforts, ['medium', 'high']);
+  assert.deepEqual(gateway.models.find(m => m.id === 'glm-5-turbo').efforts, ['low', 'medium', 'high']);
 });
 
 test('caches discovered models until TTL expires and POST /api/models/refresh forces immediate reload', async t => {
@@ -149,21 +164,20 @@ test('caches discovered models until TTL expires and POST /api/models/refresh fo
   t.after(() => rm(dir, { recursive: true, force: true }));
 
   let listCalls = 0;
-  let dynamicList = [{ id: 'gpt-6.2-sol' }];
+  let dynamicList = [{ id: 'glm-4.7' }];
   const env = {
     HOST: '127.0.0.1',
     PORT: '0',
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_DIRECT_API_KEY_CODEX: '1',
-    SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
+    SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
     SPECMARK_MODEL_DISCOVERY_TTL_MS: '60000',
   };
   const gateway = createGateway(env, async (url, init) => {
     const pathname = new URL(url).pathname;
-    if (init.method === 'GET' && pathname === '/gateway/specmark-codex/models') {
+    if (init.method === 'GET' && pathname === '/gateway/specmark-zai/v1/models') {
       listCalls += 1;
-      return Response.json({ models: dynamicList });
+      return Response.json({ data: dynamicList });
     }
     throw new Error(`Unexpected ${init.method} ${pathname}`);
   });
@@ -179,11 +193,11 @@ test('caches discovered models until TTL expires and POST /api/models/refresh fo
   // GET /api/config uses TTL cache (no second upstream fetch).
   const firstConfig = await (await fetch(`${base}/api/config`)).json();
   assert.equal(firstConfig.configured, true);
-  assert.deepEqual(firstConfig.models.map(m => m.id), ['gpt-6.2-sol']);
+  assert.deepEqual(firstConfig.models.map(m => m.id), ['glm-4.7']);
   assert.equal(listCalls, 1);
 
   // Add a new model upstream and call POST /api/models/refresh.
-  dynamicList = [{ id: 'gpt-6.2-sol' }, { id: 'gpt-6.2-astra' }];
+  dynamicList = [{ id: 'glm-4.7' }, { id: 'glm-5-turbo' }];
   const refreshResponse = await fetch(`${base}/api/models/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: base },
@@ -192,32 +206,30 @@ test('caches discovered models until TTL expires and POST /api/models/refresh fo
   assert.equal(refreshResponse.status, 200);
   const refreshed = await refreshResponse.json();
   assert.equal(listCalls, 2);
-  assert.deepEqual(refreshed.models.map(m => m.id), ['gpt-6.2-sol', 'gpt-6.2-astra']);
+  assert.deepEqual(refreshed.models.map(m => m.id), ['glm-4.7', 'glm-5-turbo']);
 
   // Non-POST to /api/models/refresh returns 405.
   const badMethod = await fetch(`${base}/api/models/refresh`);
   assert.equal(badMethod.status, 405);
 });
 
-test('discovers Codex slug models with supported_reasoning_levels, skips hidden entries, and falls back between /models and /v1/models on 404', async () => {
+test('discovers slug models with supported_reasoning_levels, skips hidden entries, and falls back from /v1/models to /models on 404', async () => {
   const requestedPaths = [];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_DIRECT_API_KEY_CODEX: '1',
-    SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
+    SPECMARK_GATEWAY_KEY_OPENCODE: 'opencode-key',
   };
 
-  // Primary /gateway/specmark-codex/models returns Codex { models: [{ slug, display_name, supported_reasoning_levels }] }.
   const primaryGateway = createGateway(env, async url => {
     const pathname = new URL(url).pathname;
     requestedPaths.push(pathname);
-    assert.equal(pathname, '/gateway/specmark-codex/models');
+    assert.equal(pathname, '/gateway/specmark-opencode/v1/models');
     return Response.json({
       models: [
         {
-          slug: 'gpt-6.3-astra',
-          display_name: 'GPT-6.3 Astra',
+          slug: 'opencode-astra',
+          display_name: 'OpenCode Astra',
           visibility: 'list',
           supported_reasoning_levels: [
             { effort: 'low', description: 'Fast' },
@@ -228,12 +240,12 @@ test('discovers Codex slug models with supported_reasoning_levels, skips hidden 
           ],
         },
         {
-          slug: 'gpt-6.3-mini',
-          display_name: 'GPT-6.3 Mini',
+          slug: 'opencode-mini',
+          display_name: 'OpenCode Mini',
           supported_reasoning_levels: ['low', 'medium'],
         },
         {
-          slug: 'gpt-6.3-internal',
+          slug: 'opencode-internal',
           display_name: 'Hidden Model',
           visibility: 'hide',
         },
@@ -242,38 +254,37 @@ test('discovers Codex slug models with supported_reasoning_levels, skips hidden 
   });
 
   await primaryGateway.refreshModels({ force: true });
-  assert.deepEqual(requestedPaths, ['/gateway/specmark-codex/models']);
+  assert.deepEqual(requestedPaths, ['/gateway/specmark-opencode/v1/models']);
   const byId = new Map(primaryGateway.models.map(model => [model.id, model]));
-  assert.equal(byId.has('gpt-6.3-internal'), false);
-  assert.equal(byId.get('gpt-6.3-astra').label, 'GPT-6.3 Astra');
-  assert.deepEqual(byId.get('gpt-6.3-astra').efforts, ['low', 'medium', 'high', 'xhigh']);
-  assert.equal(byId.get('gpt-6.3-mini').label, 'GPT-6.3 Mini');
-  assert.deepEqual(byId.get('gpt-6.3-mini').efforts, ['low', 'medium']);
+  assert.equal(byId.has('opencode-internal'), false);
+  assert.equal(byId.get('opencode-astra').label, 'OpenCode Astra');
+  assert.deepEqual(byId.get('opencode-astra').efforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.equal(byId.get('opencode-mini').label, 'OpenCode Mini');
+  assert.deepEqual(byId.get('opencode-mini').efforts, ['low', 'medium']);
 
-  // Fallback to /gateway/specmark-codex/v1/models when /gateway/specmark-codex/models returns 404.
   const fallbackPaths = [];
   const fallbackGateway = createGateway(env, async url => {
     const pathname = new URL(url).pathname;
     fallbackPaths.push(pathname);
-    if (pathname === '/gateway/specmark-codex/models') {
+    if (pathname === '/gateway/specmark-opencode/v1/models') {
       return new Response('not found', { status: 404 });
     }
-    if (pathname === '/gateway/specmark-codex/v1/models') {
+    if (pathname === '/gateway/specmark-opencode/models') {
       return Response.json({
-        models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', reasoning_levels: ['medium', 'high'] }],
+        models: [{ slug: 'opencode-astra', display_name: 'OpenCode Astra', reasoning_levels: ['medium', 'high'] }],
       });
     }
     throw new Error('Unexpected path: ' + pathname);
   });
 
   await fallbackGateway.refreshModels({ force: true });
-  assert.deepEqual(fallbackPaths, ['/gateway/specmark-codex/models', '/gateway/specmark-codex/v1/models']);
+  assert.deepEqual(fallbackPaths, ['/gateway/specmark-opencode/v1/models', '/gateway/specmark-opencode/models']);
   assert.equal(fallbackGateway.models.length, 1);
-  assert.equal(fallbackGateway.models[0].id, 'gpt-6.3-astra');
+  assert.equal(fallbackGateway.models[0].id, 'opencode-astra');
   assert.deepEqual(fallbackGateway.models[0].efforts, ['medium', 'high']);
 });
 
-test('discovers OpenCode, Grok, Z.ai, and GrokBuild models across /v1/models fallback paths and items[] payloads', async () => {
+test('discovers OpenCode, Z.ai, and SubQ models across /v1/models fallback paths and items[] payloads while skipping OAuth Grok lanes', async () => {
   const seen = [];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
@@ -283,6 +294,7 @@ test('discovers OpenCode, Grok, Z.ai, and GrokBuild models across /v1/models fal
     SPECMARK_GATEWAY_KEY_GROK: 'grok-key',
     SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
     SPECMARK_GATEWAY_KEY_GROKBUILD: 'grokbuild-key',
+    SPECMARK_GATEWAY_KEY_SUBQ: 'subq-key',
   };
 
   const gateway = createGateway(env, async url => {
@@ -292,16 +304,12 @@ test('discovers OpenCode, Grok, Z.ai, and GrokBuild models across /v1/models fal
     if (pathname === '/gateway/specmark-opencode/models') {
       return Response.json({ data: [{ id: 'opencode-go-1', display_name: 'OpenCode Go 1', efforts: ['low', 'high'] }] });
     }
-    if (pathname === '/gateway/specmark-grok/xai/v1/models') return new Response('not found', { status: 404 });
-    if (pathname === '/gateway/specmark-grok/xai/models') {
-      return Response.json({ data: [{ id: 'grok-4.1-fast', display_name: 'Grok 4.1 Fast' }] });
-    }
     if (pathname === '/gateway/specmark-zai/v1/models') return new Response('not found', { status: 404 });
     if (pathname === '/gateway/specmark-zai/models') {
       return Response.json({ data: [{ id: 'glm-5-turbo', display_name: 'GLM-5 Turbo' }] });
     }
-    if (pathname === '/gateway/specmark-grokbuild/v1/models') {
-      return Response.json({ items: [{ id: 'cursor-grok-build', display_name: 'Cursor Grok Build' }] });
+    if (pathname === '/gateway/specmark-subq/v1/models') {
+      return Response.json({ items: [{ id: 'subq-reasoner', display_name: 'SubQ Reasoner' }] });
     }
     throw new Error('Unexpected path: ' + pathname);
   });
@@ -310,26 +318,24 @@ test('discovers OpenCode, Grok, Z.ai, and GrokBuild models across /v1/models fal
   const byId = new Map(gateway.models.map(model => [model.id, model]));
   assert.equal(byId.get('opencode-go-1').label, 'OpenCode Go 1');
   assert.deepEqual(byId.get('opencode-go-1').efforts, ['low', 'high']);
-  assert.equal(byId.get('grok-4.1-fast').label, 'Grok 4.1 Fast');
-  assert.deepEqual(byId.get('grok-4.1-fast').efforts, ['low', 'medium', 'high']);
   assert.equal(byId.get('glm-5-turbo').label, 'GLM-5 Turbo');
   assert.deepEqual(byId.get('glm-5-turbo').efforts, ['low', 'medium', 'high']);
-  assert.equal(byId.get('cursor-grok-build').label, 'Cursor Grok Build');
-  assert.deepEqual(byId.get('cursor-grok-build').efforts, ['low', 'medium', 'high']);
+  assert.equal(byId.get('subq-reasoner').label, 'SubQ Reasoner');
+  assert.deepEqual(byId.get('subq-reasoner').efforts, ['low', 'medium', 'high']);
   assert.ok(seen.includes('/gateway/specmark-opencode/models'));
-  assert.ok(seen.includes('/gateway/specmark-grok/xai/models'));
   assert.ok(seen.includes('/gateway/specmark-zai/models'));
+  assert.ok(!seen.some(path => path.includes('grok')));
 });
 
-test('enriches multiple static Gemini entries sharing an upstream model when discovered', async () => {
+test('enriches multiple static Gemini CLI entries sharing an upstream model with zero HTTP calls', async () => {
+  let fetchCalls = 0;
   const staticModels = [
     {
       id: 'gemini-helium-a',
       upstreamModel: 'gemini-4-helium',
       label: 'Gemini Helium A',
       provider: 'Google Gemini',
-      protocol: 'gemini-generate-content',
-      route: '/gateway/specmark-gemini/v1beta',
+      protocol: 'agy-cli',
       credential: 'GEMINI',
     },
     {
@@ -337,60 +343,63 @@ test('enriches multiple static Gemini entries sharing an upstream model when dis
       upstreamModel: 'gemini-4-helium',
       label: 'Gemini Helium B',
       provider: 'Google Gemini',
-      protocol: 'gemini-generate-content',
-      route: '/gateway/specmark-gemini/v1beta',
+      protocol: 'agy-cli',
       credential: 'GEMINI',
     },
   ];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
     SPECMARK_MODELS: JSON.stringify(staticModels),
   };
 
-  const gateway = createGateway(env, async url => {
-    const pathname = new URL(url).pathname;
-    assert.equal(pathname, '/gateway/specmark-gemini/v1beta/models');
-    return Response.json({
-      models: [
-        {
-          name: 'models/gemini-4-helium',
-          displayName: 'Gemini 4 Helium',
-          supportedGenerationMethods: ['generateContent'],
-          supported_reasoning_levels: ['low', 'medium', 'high', 'xhigh'],
-        },
-      ],
-    });
+  const gateway = createGateway(env, async () => {
+    fetchCalls += 1;
+    throw new Error('Zero HTTP calls allowed for CLI-backed Gemini');
   });
 
   await gateway.refreshModels({ force: true });
+  assert.equal(fetchCalls, 0);
   const byId = new Map(gateway.models.map(model => [model.id, model]));
-  assert.deepEqual(byId.get('gemini-helium-a').efforts, ['low', 'medium', 'high', 'xhigh']);
-  assert.deepEqual(byId.get('gemini-helium-b').efforts, ['low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(byId.get('gemini-helium-a').efforts, ['minimal', 'low', 'medium', 'high']);
+  assert.deepEqual(byId.get('gemini-helium-b').efforts, ['minimal', 'low', 'medium', 'high']);
   assert.equal(byId.get('gemini-helium-a').provider, 'Google');
   assert.equal(byId.get('gemini-helium-b').provider, 'Google');
 });
 
-test('infers native fast modes for discovered Claude Opus and Codex models and forwards wire fields', async () => {
+test('forwards native fast mode wire fields on genuine non-OAuth direct API-key endpoints', async () => {
   const requests = [];
   const staticModels = [
     {
-      id: 'codex-baseline',
-      upstreamModel: 'gpt-6.2-sol',
-      label: 'GPT-6.2 Sol Baseline',
+      id: 'gpt-6.2-astra',
+      upstreamModel: 'gpt-6.2-astra',
+      label: 'GPT-6.2 Astra',
       provider: 'OpenAI',
       protocol: 'responses',
-      route: '/gateway/specmark-codex/v1',
+      route: '/direct/openai/v1',
       credential: 'CODEX',
-      efforts: ['medium', 'high'],
+      directApiKey: true,
+      modes: ['fast'],
+      modeMap: { fast: { serviceTier: 'fast' } },
+    },
+    {
+      id: 'claude-opus-5-5',
+      upstreamModel: 'claude-opus-5-5',
+      label: 'Claude Opus 5.5',
+      provider: 'Anthropic',
+      protocol: 'anthropic-messages',
+      route: '/direct/anthropic/v1',
+      credential: 'CLAUDE',
+      directApiKey: true,
+      maxTokens: 8192,
+      modes: ['fast'],
+      modeMap: { fast: { speed: 'fast' } },
     },
   ];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'codex,claude',
     SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
     SPECMARK_MODELS: JSON.stringify(staticModels),
@@ -398,22 +407,6 @@ test('infers native fast modes for discovered Claude Opus and Codex models and f
 
   const gateway = createGateway(env, async (url, init) => {
     const pathname = new URL(url).pathname;
-    if (init.method === 'GET' && pathname === '/gateway/specmark-codex/models') {
-      return Response.json({
-        models: [
-          { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol' },
-          { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra' },
-        ],
-      });
-    }
-    if (init.method === 'GET' && pathname === '/gateway/specmark-claude/v1/models') {
-      return Response.json({
-        data: [
-          { id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5' },
-          { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' },
-        ],
-      });
-    }
     const body = JSON.parse(init.body);
     requests.push({ pathname, body });
     if (pathname.endsWith('/responses')) {
@@ -431,12 +424,6 @@ test('infers native fast modes for discovered Claude Opus and Codex models and f
     });
   });
 
-  await gateway.refreshModels({ force: true });
-  const byId = new Map(gateway.models.map(model => [model.id, model]));
-  assert.deepEqual(byId.get('codex-baseline').modes, ['fast']);
-  assert.deepEqual(byId.get('gpt-6.2-astra').modes, ['fast']);
-  assert.deepEqual(byId.get('claude-opus-5-5').modes, ['fast']);
-  assert.equal(byId.get('claude-sonnet-5-5').modes, undefined);
   assert.doesNotMatch(JSON.stringify(gateway.models), /modeMap|serviceTier|"speed"/);
 
   const codexResult = await gateway.run({
@@ -458,127 +445,35 @@ test('infers native fast modes for discovered Claude Opus and Codex models and f
   assert.equal(claudeResult.metrics.models[0].responseSpeed, 'fast');
 });
 
-test('collapses Gemini level-suffixed models into one base model with canonical efforts and clean labels', async () => {
-  const env = {
-    SPECMARK_GATEWAY_URL: 'https://ais.example',
-    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
-    SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
-  };
-
-  const gateway = createGateway(env, async url => {
-    const pathname = new URL(url).pathname;
-    assert.equal(pathname, '/gateway/specmark-gemini/v1beta/models');
-    return Response.json({
-      models: [
-        { name: 'models/gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/gemini-4-neon-low', displayName: 'Gemini 4 Neon (Low)', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/gemini-4-neon-medium', displayName: 'Gemini 4 Neon Medium', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/gemini-4-carbon-high', displayName: 'Gemini 4 Carbon - High', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/gemini-4-carbon-low', displayName: 'Gemini 4 Carbon Low', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/gemini-4-helium-max', displayName: 'Gemini 4 Helium (Max)', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/gemini-4-helium-xhigh', displayName: 'Gemini 4 Helium (XHigh)', supportedGenerationMethods: ['generateContent'] },
-        { name: 'models/gemini-4-helium-minimal', displayName: 'Gemini 4 Helium (Minimal)', supportedGenerationMethods: ['generateContent'] },
-      ],
-    });
-  });
-
-  await gateway.refreshModels({ force: true });
-  assert.deepEqual(gateway.models.map(model => model.id), ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-helium']);
-  const byId = new Map(gateway.models.map(model => [model.id, model]));
-  assert.equal(byId.get('gemini-4-neon').label, 'Gemini 4 Neon');
-  assert.deepEqual(byId.get('gemini-4-neon').efforts, ['low', 'medium', 'high']);
-  assert.equal(byId.get('gemini-4-carbon').label, 'Gemini 4 Carbon');
-  assert.deepEqual(byId.get('gemini-4-carbon').efforts, ['low', 'high']);
-  assert.equal(byId.get('gemini-4-helium').label, 'Gemini 4 Helium');
-  assert.deepEqual(byId.get('gemini-4-helium').efforts, ['minimal', 'xhigh', 'max']);
-});
-
-test('honours aisThinkingLevels on Gemini base models, merges with suffixed variants, and preserves non-level suffixes', async () => {
-  const env = {
-    SPECMARK_GATEWAY_URL: 'https://ais.example',
-    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
-    SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
-  };
-
-  const gateway = createGateway(env, async url => {
-    const pathname = new URL(url).pathname;
-    assert.equal(pathname, '/gateway/specmark-gemini/v1beta/models');
-    return Response.json({
-      models: [
-        {
-          name: 'models/gemini-4-neon',
-          displayName: 'Gemini 4 Neon',
-          supportedGenerationMethods: ['generateContent'],
-          aisThinkingLevels: ['HIGH', 'LOW'],
-        },
-        {
-          name: 'models/gemini-4-neon-medium',
-          displayName: 'Gemini 4 Neon (Medium)',
-          supportedGenerationMethods: ['generateContent'],
-        },
-        {
-          name: 'models/gemini-3.5-flash-lite',
-          displayName: 'Gemini 3.5 Flash Lite',
-          supportedGenerationMethods: ['generateContent'],
-          aisThinkingLevels: ['minimal', 'low'],
-        },
-        {
-          name: 'models/gemini-3.5-pro-preview',
-          displayName: 'Gemini 3.5 Pro Preview',
-          supportedGenerationMethods: ['generateContent'],
-        },
-        {
-          name: 'models/gemini-3.5-pro-001',
-          displayName: 'Gemini 3.5 Pro 001',
-          supportedGenerationMethods: ['generateContent'],
-        },
-      ],
-    });
-  });
-
-  await gateway.refreshModels({ force: true });
-  const byId = new Map(gateway.models.map(model => [model.id, model]));
-  assert.deepEqual(
-    gateway.models.map(model => model.id),
-    ['gemini-4-neon', 'gemini-3.5-flash-lite', 'gemini-3.5-pro-preview', 'gemini-3.5-pro-001'],
-  );
-  assert.equal(byId.get('gemini-4-neon').label, 'Gemini 4 Neon');
-  assert.deepEqual(byId.get('gemini-4-neon').efforts, ['low', 'medium', 'high']);
-  assert.equal(byId.get('gemini-3.5-flash-lite').label, 'Gemini 3.5 Flash Lite');
-  assert.deepEqual(byId.get('gemini-3.5-flash-lite').efforts, ['minimal', 'low']);
-  assert.equal(byId.get('gemini-3.5-pro-preview').label, 'Gemini 3.5 Pro Preview');
-  assert.deepEqual(byId.get('gemini-3.5-pro-preview').efforts, ['minimal', 'low', 'medium', 'high']);
-  assert.equal(byId.get('gemini-3.5-pro-001').label, 'Gemini 3.5 Pro 001');
-});
-
-test('sends thinkingConfig.thinkingLevel on collapsed Gemini base model requests', async () => {
+test('sends thinkingConfig.thinkingLevel on direct API-key Gemini requests over non-OAuth route', async () => {
   const requests = [];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
     SPECMARK_DIRECT_API_KEY_GEMINI: '1',
     SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
+    SPECMARK_MODELS: JSON.stringify([
+      {
+        id: 'gemini-4-neon',
+        upstreamModel: 'gemini-4-neon',
+        label: 'Gemini 4 Neon',
+        provider: 'Google',
+        protocol: 'gemini-generate-content',
+        route: '/direct/gemini/v1beta',
+        credential: 'GEMINI',
+        efforts: ['low', 'medium', 'high'],
+      },
+    ]),
   };
 
   const gateway = createGateway(env, async (url, init) => {
     const parsedUrl = new URL(url);
-    if (init.method === 'GET' && parsedUrl.pathname === '/gateway/specmark-gemini/v1beta/models') {
-      return Response.json({
-        models: [
-          { name: 'models/gemini-4-neon-low', displayName: 'Gemini 4 Neon (Low)', supportedGenerationMethods: ['generateContent'] },
-          { name: 'models/gemini-4-neon-medium', displayName: 'Gemini 4 Neon (Medium)', supportedGenerationMethods: ['generateContent'] },
-          { name: 'models/gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)', supportedGenerationMethods: ['generateContent'] },
-        ],
-      });
-    }
     requests.push({
       pathname: parsedUrl.pathname,
       body: JSON.parse(init.body),
     });
     return Response.json({
-      modelVersion: 'gemini-4-neon-high',
+      modelVersion: 'gemini-4-neon',
       candidates: [{
         content: { parts: [{ text: 'Gemini answer' }] },
         finishReason: 'STOP',
@@ -587,7 +482,6 @@ test('sends thinkingConfig.thinkingLevel on collapsed Gemini base model requests
     });
   });
 
-  await gateway.refreshModels({ force: true });
   const result = await gateway.run({
     modelId: 'gemini-4-neon',
     prompt: 'Hello Gemini',
@@ -596,132 +490,104 @@ test('sends thinkingConfig.thinkingLevel on collapsed Gemini base model requests
 
   assert.equal(result.output, 'Gemini answer');
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].pathname, '/gateway/specmark-gemini/v1beta/models/gemini-4-neon:generateContent');
+  assert.equal(requests[0].pathname, '/direct/gemini/v1beta/models/gemini-4-neon:generateContent');
   assert.deepEqual(requests[0].body.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH', includeThoughts: true });
 });
 
-test('discovered direct API-key Claude and Codex models inherit baseline instructions while explicit per-model instructions take precedence', async () => {
+test('discovered non-OAuth models inherit baseline maxTokens while explicit per-model settings take precedence', async () => {
   const requests = [];
   const staticModels = [
     {
-      id: 'claude-opus-5-5',
-      upstreamModel: 'claude-opus-5-5',
-      label: 'Claude Opus 5.5',
-      provider: 'Anthropic',
-      protocol: 'anthropic-messages',
-      route: '/gateway/specmark-claude/v1',
-      credential: 'CLAUDE',
-      maxTokens: 8192,
-      instructions: 'Answer the supplied benchmark task concisely.',
-      efforts: ['low', 'medium', 'high', 'max'],
-    },
-    {
-      id: 'claude-custom',
-      upstreamModel: 'claude-sonnet-5-5',
-      label: 'Claude Custom',
-      provider: 'Anthropic',
-      protocol: 'anthropic-messages',
-      route: '/gateway/specmark-claude/v1',
-      credential: 'CLAUDE',
-      maxTokens: 8192,
-      instructions: 'Custom per-model Claude instructions.',
+      id: 'glm-4.7',
+      upstreamModel: 'glm-4.7',
+      label: 'GLM 4.7',
+      provider: 'Z.ai',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-zai/v1',
+      credential: 'ZAI',
+      maxTokens: 4096,
       efforts: ['low', 'medium', 'high'],
     },
     {
-      id: 'gpt-6.3-astra',
-      upstreamModel: 'gpt-6.3-astra',
-      label: 'GPT-6.3 Astra',
-      provider: 'OpenAI',
-      protocol: 'responses',
-      route: '/gateway/specmark-codex/v1',
-      credential: 'CODEX',
-      instructions: 'Answer the supplied benchmark task.',
-      efforts: ['low', 'medium', 'high', 'xhigh'],
+      id: 'zai-custom',
+      upstreamModel: 'glm-4.7-custom',
+      label: 'Z.ai Custom',
+      provider: 'Z.ai',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-zai/v1',
+      credential: 'ZAI',
+      maxTokens: 2048,
+      efforts: ['low', 'medium', 'high'],
     },
   ];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'claude,codex',
-    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
-    SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
+    SPECMARK_GATEWAY_KEY_ZAI: 'zai-key',
     SPECMARK_MODELS: JSON.stringify(staticModels),
   };
 
   const gateway = createGateway(env, async (url, init) => {
     const pathname = new URL(url).pathname;
-    if (init.method === 'GET' && pathname === '/gateway/specmark-claude/v1/models') {
+    if (init.method === 'GET' && pathname === '/gateway/specmark-zai/v1/models') {
       return Response.json({
         data: [
-          { id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5' },
-          { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' },
-          { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2' },
-          { id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5' },
-        ],
-      });
-    }
-    if (init.method === 'GET' && pathname === '/gateway/specmark-codex/models') {
-      return Response.json({
-        models: [
-          { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra' },
-          { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol' },
+          { id: 'glm-4.7', display_name: 'GLM 4.7' },
+          { id: 'glm-5-turbo', display_name: 'GLM 5 Turbo' },
         ],
       });
     }
     const body = JSON.parse(init.body);
     requests.push({ pathname, body });
-    if (pathname.endsWith('/responses')) {
-      return Response.json({
-        model: body.model,
-        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Codex ok' }] }],
-        usage: { input_tokens: 5, output_tokens: 3 },
-      });
-    }
     return Response.json({
       model: body.model,
-      content: [{ type: 'text', text: 'Claude ok' }],
-      usage: { input_tokens: 5, output_tokens: 3 },
+      choices: [{ message: { role: 'assistant', content: 'Z.ai ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 5, completion_tokens: 3 },
     });
   });
 
   await gateway.refreshModels({ force: true });
 
-  await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hello Fable', settings: { stream: false } });
-  await gateway.run({ modelId: 'claude-haiku-5-5', prompt: 'Hello Haiku', settings: { stream: false } });
-  await gateway.run({ modelId: 'claude-custom', prompt: 'Hello Custom', settings: { stream: false } });
-  await gateway.run({ modelId: 'gpt-6.2-sol', prompt: 'Hello Sol', settings: { stream: false } });
+  await gateway.run({ modelId: 'glm-5-turbo', prompt: 'Hello Turbo', settings: { stream: false } });
+  await gateway.run({ modelId: 'zai-custom', prompt: 'Hello Custom', settings: { stream: false } });
 
-  assert.deepEqual(requests[0].body.system, [
-    { type: 'text', text: 'Answer the supplied benchmark task concisely.' },
-  ]);
-  assert.deepEqual(requests[1].body.system, [
-    { type: 'text', text: 'Answer the supplied benchmark task concisely.' },
-  ]);
-  assert.deepEqual(requests[2].body.system, [
-    { type: 'text', text: 'Custom per-model Claude instructions.' },
-  ]);
-  assert.equal(requests[3].body.instructions, 'Answer the supplied benchmark task.');
+  assert.equal(requests[0].body.max_tokens, 4096);
+  assert.equal(requests[1].body.max_tokens, 2048);
 });
 
-test('discovered direct API-key Claude models do not inject spoofed Claude Code system instructions', async () => {
+test('direct API-key Claude models on non-OAuth routes do not inject spoofed Claude Code system instructions', async () => {
   const requests = [];
   const env = {
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
     SPECMARK_DIRECT_API_KEY_CLAUDE: '1',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
+    SPECMARK_MODELS: JSON.stringify([
+      {
+        id: 'claude-fable-5-2',
+        upstreamModel: 'claude-fable-5-2',
+        label: 'Claude Fable 5.2',
+        provider: 'Anthropic',
+        protocol: 'anthropic-messages',
+        route: '/direct/claude/v1',
+        credential: 'CLAUDE',
+        maxTokens: 8192,
+      },
+      {
+        id: 'claude-haiku-5-5',
+        upstreamModel: 'claude-haiku-5-5',
+        label: 'Claude Haiku 5.5',
+        provider: 'Anthropic',
+        protocol: 'anthropic-messages',
+        route: '/direct/claude/v1',
+        credential: 'CLAUDE',
+        maxTokens: 8192,
+      },
+    ]),
   };
 
   const gateway = createGateway(env, async (url, init) => {
     const pathname = new URL(url).pathname;
-    if (init.method === 'GET' && pathname === '/gateway/specmark-claude/v1/models') {
-      return Response.json({
-        data: [
-          { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2' },
-          { id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5' },
-        ],
-      });
-    }
     const body = JSON.parse(init.body);
     requests.push({ pathname, body });
     return Response.json({
@@ -731,7 +597,6 @@ test('discovered direct API-key Claude models do not inject spoofed Claude Code 
     });
   });
 
-  await gateway.refreshModels({ force: true });
   await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hello Fable', settings: { stream: false } });
   await gateway.run({ modelId: 'claude-haiku-5-5', prompt: 'Hello Haiku', settings: { stream: false } });
 
@@ -779,12 +644,15 @@ test('blocks raw HTTP inference and /models discovery on OAuth-backed grok lane'
   assert.equal(fetchCalls, 0);
 });
 
-test('allows direct API-key grok via directApiKey flag, authMode api-key, and SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS while authMode oauth overrides opt-in', async () => {
+test('allows direct API-key grok on non-OAuth routes via directApiKey flag, authMode api-key, and SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS while authMode oauth overrides opt-in', async () => {
   let fetchCalls = 0;
   const okFetch = async (url, init) => {
     fetchCalls += 1;
     assert.equal(init.method, 'POST');
-    assert.equal(new URL(url).pathname, '/gateway/specmark-grok/xai/v1/chat/completions');
+    assert.ok(
+      new URL(url).pathname === '/direct/grok/v1/chat/completions'
+      || new URL(url).pathname === '/v1/chat/completions',
+    );
     return Response.json({
       model: 'grok-4-reasoning',
       choices: [{ message: { role: 'assistant', content: 'Grok direct ok' }, finish_reason: 'stop' }],
@@ -798,7 +666,7 @@ test('allows direct API-key grok via directApiKey flag, authMode api-key, and SP
     label: 'Grok 4 Direct',
     provider: 'xAI',
     protocol: 'chat-completions',
-    route: '/gateway/specmark-grok/xai/v1',
+    route: '/direct/grok/v1',
     credential: 'GROK',
   };
 
@@ -833,6 +701,23 @@ test('allows direct API-key grok via directApiKey flag, authMode api-key, and SP
   assert.equal(resEnv.output, 'Grok direct ok');
   assert.equal(fetchCalls, 3);
 
+  const gatewayRootV1 = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://api.x.ai/v1',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-direct-key',
+    SPECMARK_MODELS: JSON.stringify([{
+      id: 'grok-direct-v1',
+      upstreamModel: 'grok-4-reasoning',
+      label: 'Grok 4 Direct v1',
+      provider: 'xAI',
+      protocol: 'chat-completions',
+      credential: 'GROK',
+      directApiKey: true,
+    }]),
+  }, okFetch);
+  const resRootV1 = await gatewayRootV1.run({ modelId: 'grok-direct-v1', prompt: 'Hello Grok', settings: { stream: false } });
+  assert.equal(resRootV1.output, 'Grok direct ok');
+  assert.equal(fetchCalls, 4);
+
   const gatewayOAuthOverride = createGateway({
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
@@ -844,7 +729,7 @@ test('allows direct API-key grok via directApiKey flag, authMode api-key, and SP
     () => gatewayOAuthOverride.run({ modelId: 'grok-direct-model', prompt: 'Hello Grok', settings: { stream: false } }),
     error => error.code === 'INVALID_SETTINGS' && /OAuth-backed "grok" lane/.test(error.message),
   );
-  assert.equal(fetchCalls, 3);
+  assert.equal(fetchCalls, 4);
 });
 
 test('blocks OAuth-backed grokbuild, alias credentials (XAI), and explicit authMode oauth on chat-completions', async () => {
