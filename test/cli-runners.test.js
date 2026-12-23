@@ -93,23 +93,33 @@ test('guardrail refuses raw HTTP protocols on OAuth-backed claude, gemini, and c
   assert.equal(fetchCalls, 0);
 });
 
-test('allows genuine direct API-key HTTP endpoints and non-OAuth local chat-completions lanes', async () => {
+test('allows genuine direct API-key HTTP endpoints on non-OAuth routes and non-OAuth local chat-completions lanes', async () => {
   const seenUrls = [];
   const gateway = createGateway({
     SPECMARK_GATEWAY_URL: 'https://api.example',
     SPECMARK_GATEWAY_PROJECT: 'ExampleOrg/Bench',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'direct-anthropic-key',
+    SPECMARK_GATEWAY_KEY_GROK: 'direct-xai-key',
     SPECMARK_GATEWAY_KEY_LOCALLLM: 'local-key',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: 'grok',
     SPECMARK_MODELS: JSON.stringify([
       {
         id: 'direct-claude',
         provider: 'Anthropic',
         protocol: 'anthropic-messages',
-        route: '/gateway/specmark-claude/v1',
+        route: '/direct/claude/v1',
         upstreamModel: 'claude-sonnet-5-5',
         credential: 'CLAUDE',
         directApiKey: true,
         maxTokens: 1024,
+      },
+      {
+        id: 'direct-grok',
+        provider: 'xAI',
+        protocol: 'chat-completions',
+        route: '/direct/grok/v1',
+        upstreamModel: 'grok-4-reasoning',
+        credential: 'GROK',
       },
       {
         id: 'local-chat',
@@ -130,6 +140,13 @@ test('allows genuine direct API-key HTTP endpoints and non-OAuth local chat-comp
         usage: { input_tokens: 10, output_tokens: 5 },
       });
     }
+    if (seenUrls.at(-1).startsWith('/direct/grok/')) {
+      return Response.json({
+        model: 'grok-4-reasoning',
+        choices: [{ message: { content: 'Direct Grok ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 6, completion_tokens: 3 },
+      });
+    }
     return Response.json({
       model: 'local-model',
       choices: [{ message: { content: 'Local HTTP ok' }, finish_reason: 'stop' }],
@@ -138,13 +155,193 @@ test('allows genuine direct API-key HTTP endpoints and non-OAuth local chat-comp
   });
 
   const claudeRes = await gateway.run({ modelId: 'direct-claude', prompt: 'Ping', settings: { stream: false } });
+  const grokRes = await gateway.run({ modelId: 'direct-grok', prompt: 'Ping', settings: { stream: false } });
   const localRes = await gateway.run({ modelId: 'local-chat', prompt: 'Ping', settings: { stream: false } });
   assert.equal(claudeRes.output, 'Direct API ok');
+  assert.equal(grokRes.output, 'Direct Grok ok');
   assert.equal(localRes.output, 'Local HTTP ok');
   assert.deepEqual(seenUrls, [
-    '/gateway/specmark-claude/v1/messages',
+    '/direct/claude/v1/messages',
+    '/direct/grok/v1/chat/completions',
     '/gateway/specmark-localllm/v1/chat/completions',
   ]);
+});
+
+test('direct API-key flags and env opt-ins fail closed with INVALID_SETTINGS on OAuth gateway routes', async () => {
+  let fetchCalls = 0;
+  const fetchSpy = async () => {
+    fetchCalls += 1;
+    throw new Error('HTTP fetch must never be called on OAuth gateway routes');
+  };
+
+  const models = [
+    {
+      id: 'bypass-claude-specmark',
+      provider: 'Anthropic',
+      protocol: 'anthropic-messages',
+      route: '/gateway/specmark-claude/v1',
+      upstreamModel: 'claude-opus-5-5',
+      credential: 'CLAUDE',
+      directApiKey: true,
+      authMode: 'api-key',
+      maxTokens: 2048,
+    },
+    {
+      id: 'bypass-claude-plain',
+      provider: 'Custom',
+      protocol: 'anthropic-messages',
+      route: '/gateway/claude/v1',
+      upstreamModel: 'claude-opus-5-5',
+      credential: 'CUSTOM',
+      directApiKey: true,
+      maxTokens: 2048,
+    },
+    {
+      id: 'bypass-codex',
+      provider: 'OpenAI',
+      protocol: 'responses',
+      route: '/gateway/specmark-codex/v1',
+      upstreamModel: 'gpt-6.2-sol',
+      credential: 'CODEX',
+      directApiKey: true,
+    },
+    {
+      id: 'bypass-gemini',
+      provider: 'Google',
+      protocol: 'gemini-generate-content',
+      route: '/gateway/specmark-gemini/v1beta',
+      upstreamModel: 'gemini-4-neon',
+      credential: 'GEMINI',
+      directApiKey: true,
+    },
+    {
+      id: 'bypass-grok',
+      provider: 'xAI',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-grok/xai/v1',
+      upstreamModel: 'grok-4-reasoning',
+      credential: 'GROK',
+      directApiKey: true,
+      authMode: 'api-key',
+    },
+    {
+      id: 'bypass-grokbuild',
+      provider: 'Grok',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-grokbuild/v1',
+      upstreamModel: 'cursor-grok-build',
+      credential: 'GROKBUILD',
+      directApiKey: true,
+    },
+    {
+      id: 'bypass-kimi',
+      provider: 'Kimi',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-kimi/v1',
+      upstreamModel: 'kimi-k2',
+      credential: 'KIMI',
+      directApiKey: true,
+      authMode: 'api-key',
+    },
+  ];
+
+  const gateway = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_DIRECT_API_KEY_CLAUDE: '1',
+    SPECMARK_DIRECT_API_KEY_CODEX: '1',
+    SPECMARK_DIRECT_API_KEY_GEMINI: '1',
+    SPECMARK_DIRECT_API_KEY_GROK: '1',
+    SPECMARK_DIRECT_API_KEY_GROKBUILD: '1',
+    SPECMARK_DIRECT_API_KEY_KIMI: '1',
+    SPECMARK_ALLOW_DIRECT_API_KEY_PROVIDERS: '*',
+    SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
+    SPECMARK_GATEWAY_KEY_CODEX: 'codex-key',
+    SPECMARK_GATEWAY_KEY_GEMINI: 'gemini-key',
+    SPECMARK_GATEWAY_KEY_GROK: 'grok-key',
+    SPECMARK_GATEWAY_KEY_GROKBUILD: 'grokbuild-key',
+    SPECMARK_GATEWAY_KEY_KIMI: 'kimi-key',
+    SPECMARK_GATEWAY_KEY_CUSTOM: 'custom-key',
+    SPECMARK_MODELS: JSON.stringify(models),
+  }, fetchSpy);
+
+  for (const model of models) {
+    await assert.rejects(
+      gateway.run({ modelId: model.id, prompt: 'Hello', settings: { stream: false } }),
+      error => error.code === 'INVALID_SETTINGS',
+      `Expected INVALID_SETTINGS for ${model.id}`,
+    );
+  }
+  assert.equal(fetchCalls, 0);
+});
+
+test('blocks kimi and moonshot OAuth lanes by credential, route, and provider alias with zero fetch calls', async () => {
+  let fetchCalls = 0;
+  const fetchSpy = async () => {
+    fetchCalls += 1;
+    throw new Error('HTTP fetch must not be called for Kimi/Moonshot OAuth lanes');
+  };
+
+  const models = [
+    {
+      id: 'kimi-by-route',
+      provider: 'Custom',
+      protocol: 'chat-completions',
+      route: '/gateway/specmark-kimi/v1',
+      upstreamModel: 'kimi-k2',
+      credential: 'CUSTOM',
+    },
+    {
+      id: 'kimi-by-credential',
+      provider: 'Custom',
+      protocol: 'chat-completions',
+      route: '/gateway/custom/v1',
+      upstreamModel: 'kimi-k2',
+      credential: 'KIMI',
+    },
+    {
+      id: 'kimi-by-provider',
+      provider: 'Kimi',
+      protocol: 'chat-completions',
+      route: '/gateway/custom/v1',
+      upstreamModel: 'kimi-k2',
+      credential: 'CUSTOM',
+    },
+    {
+      id: 'moonshot-by-provider',
+      provider: 'Moonshot AI',
+      protocol: 'chat-completions',
+      route: '/gateway/custom/v1',
+      upstreamModel: 'kimi-k2',
+      credential: 'CUSTOM',
+    },
+    {
+      id: 'moonshot-by-route',
+      provider: 'Custom',
+      protocol: 'chat-completions',
+      route: '/gateway/moonshot/v1',
+      upstreamModel: 'kimi-k2',
+      credential: 'CUSTOM',
+      directApiKey: true,
+    },
+  ];
+
+  const gateway = createGateway({
+    SPECMARK_GATEWAY_URL: 'https://ais.example',
+    SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
+    SPECMARK_GATEWAY_KEY_KIMI: 'kimi-key',
+    SPECMARK_GATEWAY_KEY_CUSTOM: 'custom-key',
+    SPECMARK_MODELS: JSON.stringify(models),
+  }, fetchSpy);
+
+  for (const model of models) {
+    await assert.rejects(
+      gateway.run({ modelId: model.id, prompt: 'Hello', settings: { stream: false } }),
+      error => error.code === 'INVALID_SETTINGS' && /OAuth-backed "kimi" lane/.test(error.message),
+      `Expected INVALID_SETTINGS for ${model.id}`,
+    );
+  }
+  assert.equal(fetchCalls, 0);
 });
 
 test('listModels and run make zero HTTP fetches for CLI-backed claude, gemini, and codex lanes', async t => {

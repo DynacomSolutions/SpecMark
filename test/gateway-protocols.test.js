@@ -637,18 +637,23 @@ test('Responses frame parses all reasoning summary and text stream events withou
   assert.deepEqual(snapshotEvents.filter(e => e.type === 'reasoning.summary').map(e => e.text), ['Only snapshot.']);
 });
 
-test('dynamically discovered claude-fable-5-2 resolves to max_tokens 128000 by default and respects explicit overrides', async () => {
+test('direct API-key claude-fable-5-2 resolves to max_tokens 128000 by default and respects explicit overrides', async () => {
   const requests = [];
   const gateway = createGateway({
     SPECMARK_GATEWAY_URL: 'https://ais.example',
     SPECMARK_GATEWAY_PROJECT: 'DynacomSolutions/SpecMark',
-    SPECMARK_DIRECT_API_KEY_CLAUDE: '1',
     SPECMARK_GATEWAY_KEY_CLAUDE: 'claude-key',
+    SPECMARK_MODELS: JSON.stringify([{
+      id: 'claude-fable-5-2',
+      upstreamModel: 'claude-fable-5-2',
+      label: 'Claude Fable 5.2',
+      provider: 'Anthropic',
+      protocol: 'anthropic-messages',
+      route: '/direct/claude/v1',
+      credential: 'CLAUDE',
+      directApiKey: true,
+    }]),
   }, async (url, init) => {
-    const pathname = new URL(url).pathname;
-    if (pathname.endsWith('/models')) {
-      return Response.json({ data: [{ id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2' }] });
-    }
     requests.push(JSON.parse(init.body));
     return json({
       type: 'message',
@@ -658,7 +663,6 @@ test('dynamically discovered claude-fable-5-2 resolves to max_tokens 128000 by d
     });
   });
 
-  await gateway.refreshModels({ force: true });
   const defaultRun = await gateway.run({ modelId: 'claude-fable-5-2', prompt: 'Hi', settings: { stream: false } });
   assert.equal(requests[0].max_tokens, 128000);
   assert.equal(defaultRun.metrics.models[0].effectiveSettings.maxTokens, 128000);

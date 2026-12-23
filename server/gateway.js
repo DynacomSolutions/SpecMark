@@ -24,7 +24,7 @@ const RAW_OAUTH_HTTP_PROTOCOLS = new Set([
   'gemini-generate-content',
   'responses',
 ]);
-const OAUTH_PROVIDERS = new Set(['claude', 'gemini', 'codex', 'grok', 'grokbuild']);
+const OAUTH_PROVIDERS = new Set(['claude', 'gemini', 'codex', 'grok', 'grokbuild', 'kimi']);
 const OAUTH_CLI_PROTOCOL_BY_PROVIDER = new Map([
   ['claude', 'claude-cli'],
   ['gemini', 'agy-cli'],
@@ -41,8 +41,12 @@ const OAUTH_PROVIDER_ALIASES = new Map([
   ['grok', 'grok'],
   ['xai', 'grok'],
   ['grokbuild', 'grokbuild'],
+  ['kimi', 'kimi'],
+  ['moonshot', 'kimi'],
+  ['moonshot ai', 'kimi'],
+  ['moonshotai', 'kimi'],
 ]);
-const OAUTH_ROUTE_PATTERN = /^\/gateway\/(?:specmark-)?(claude|anthropic|gemini|google|codex|openai|grok|xai|grokbuild)(?:\/|$)/i;
+const OAUTH_ROUTE_PATTERN = /^\/gateway\/(?:specmark-)?(claude|anthropic|gemini|google|codex|openai|grok|xai|grokbuild|kimi|moonshot)(?:\/|$)/i;
 const CLI_DEFAULT_MODELS = new Map([
   ['claude', [
     { upstreamModel: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], modes: ['fast'], modeMap: { fast: { speed: 'fast' } } },
@@ -74,11 +78,11 @@ const nonChatModelPattern = /^(?:text-embedding|embedding|whisper|tts|dall-e|omn
 const defaultDiscoveryTtlMs = 5 * 60 * 1000;
 const defaultDiscoveryTimeoutMs = 10_000;
 const providerSpecs = new Map([
-  ['codex', { label: 'OpenAI', protocol: 'codex-cli', directHttpProtocol: 'responses', route: '/gateway/specmark-codex/v1', modelsPath: '/gateway/specmark-codex/models', fallbackModelsPaths: ['/gateway/specmark-codex/v1/models'] }],
-  ['claude', { label: 'Anthropic', protocol: 'claude-cli', directHttpProtocol: 'anthropic-messages', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, headers: { 'anthropic-version': '2023-06-01' } }],
-  ['gemini', { label: 'Google', protocol: 'agy-cli', directHttpProtocol: 'gemini-generate-content', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
-  ['grok', { label: 'xAI', protocol: 'chat-completions', directHttpProtocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
-  ['grokbuild', { label: 'Grok', protocol: 'chat-completions', directHttpProtocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
+  ['codex', { label: 'OpenAI', protocol: 'codex-cli', route: '/gateway/specmark-codex/v1', modelsPath: '/gateway/specmark-codex/models', fallbackModelsPaths: ['/gateway/specmark-codex/v1/models'] }],
+  ['claude', { label: 'Anthropic', protocol: 'claude-cli', route: '/gateway/specmark-claude/v1', modelsPath: '/gateway/specmark-claude/v1/models', fallbackModelsPaths: ['/gateway/specmark-claude/models'], defaultMaxTokens: 8192, headers: { 'anthropic-version': '2023-06-01' } }],
+  ['gemini', { label: 'Google', protocol: 'agy-cli', route: '/gateway/specmark-gemini/v1beta', modelsPath: '/gateway/specmark-gemini/v1beta/models' }],
+  ['grok', { label: 'xAI', protocol: 'chat-completions', route: '/gateway/specmark-grok/xai/v1', modelsPath: '/gateway/specmark-grok/xai/v1/models', fallbackModelsPaths: ['/gateway/specmark-grok/xai/models', '/gateway/specmark-grok/models'] }],
+  ['grokbuild', { label: 'Grok', protocol: 'chat-completions', route: '/gateway/specmark-grokbuild/v1', modelsPath: '/gateway/specmark-grokbuild/v1/models', fallbackModelsPaths: ['/gateway/specmark-grokbuild/models'] }],
   ['zai', { label: 'Z.ai', protocol: 'chat-completions', route: '/gateway/specmark-zai/v1', modelsPath: '/gateway/specmark-zai/v1/models', fallbackModelsPaths: ['/gateway/specmark-zai/models'] }],
   ['opencode', { label: 'OpenCode', protocol: 'chat-completions', route: '/gateway/specmark-opencode/v1', modelsPath: '/gateway/specmark-opencode/v1/models', fallbackModelsPaths: ['/gateway/specmark-opencode/models'] }],
   ['subq', { label: 'SubQ', protocol: 'chat-completions', route: '/gateway/specmark-subq/v1', modelsPath: '/gateway/specmark-subq/v1/models', fallbackModelsPaths: ['/gateway/specmark-subq/models'] }],
@@ -128,13 +132,16 @@ function resolveOAuthProviderSlug(value) {
   return null;
 }
 
-function detectOAuthProvider(entry, protocol) {
+function detectOAuthProvider(entry, protocol, resolvedBase = '') {
   const credSlug = typeof entry?.credential === 'string'
     ? entry.credential.toLowerCase().replace(/_/g, '-')
     : '';
   const credOAuth = resolveOAuthProviderSlug(credSlug);
   if (credOAuth) return credOAuth;
-  const routeMatch = typeof entry?.route === 'string' ? OAUTH_ROUTE_PATTERN.exec(entry.route) : null;
+  const effectiveRoute = typeof entry?.route === 'string'
+    ? entry.route
+    : (typeof resolvedBase === 'string' ? resolvedBase : '');
+  const routeMatch = effectiveRoute ? OAUTH_ROUTE_PATTERN.exec(effectiveRoute) : null;
   if (routeMatch) {
     const routeOAuth = resolveOAuthProviderSlug(routeMatch[1]);
     if (routeOAuth) return routeOAuth;
@@ -151,19 +158,24 @@ function detectOAuthProvider(entry, protocol) {
   return null;
 }
 
-function assertProtocolAllowed(entry, env = {}) {
+function assertProtocolAllowed(entry, env = {}, resolvedBase = '') {
   const protocol = entry?.protocol ?? 'chat-completions';
   if (!RAW_OAUTH_HTTP_PROTOCOLS.has(protocol)) return;
-  const oauthProvider = detectOAuthProvider(entry, protocol);
+  const effectiveRoute = typeof entry?.route === 'string'
+    ? entry.route
+    : (typeof resolvedBase === 'string' ? resolvedBase : '');
+  const oauthProvider = detectOAuthProvider(entry, protocol, effectiveRoute);
   if (!oauthProvider) return;
-  if (entry?.authMode !== 'oauth'
+  const isOAuthRoute = Boolean(effectiveRoute && OAUTH_ROUTE_PATTERN.test(effectiveRoute));
+  if (!isOAuthRoute
+    && entry?.authMode !== 'oauth'
     && (entry?.directApiKey === true || entry?.authMode === 'api-key' || isDirectApiKeyProvider(oauthProvider, env))) {
     return;
   }
   const recommended = OAUTH_CLI_PROTOCOL_BY_PROVIDER.get(oauthProvider);
   const message = recommended
-    ? `Raw HTTP protocol "${protocol}" is not allowed for OAuth-backed "${oauthProvider}" lane. Use "${recommended}" instead, or explicitly mark a direct API-key endpoint.`
-    : `Raw HTTP protocol "${protocol}" is not allowed for OAuth-backed "${oauthProvider}" lane. Use an official CLI/SDK adapter or explicitly mark a direct API-key endpoint.`;
+    ? `Raw HTTP protocol "${protocol}" is not allowed for OAuth-backed "${oauthProvider}" lane. Use "${recommended}" instead, or explicitly mark a non-OAuth direct API-key endpoint.`
+    : `Raw HTTP protocol "${protocol}" is not allowed for OAuth-backed "${oauthProvider}" lane. Use an official CLI/SDK adapter or explicitly mark a non-OAuth direct API-key endpoint.`;
   throw new GatewayError('INVALID_SETTINGS', message);
 }
 
@@ -312,15 +324,12 @@ function discoverableProviders(env, { hasHttpGateway = true } = {}) {
     const slug = alias.toLowerCase().replace(/_/g, '-');
     const known = providerSpecs.get(slug);
     const oauthSlug = resolveOAuthProviderSlug(slug);
-    const directApiKey = Boolean(
-      known?.directHttpProtocol
-      && (isDirectApiKeyProvider(slug, env) || (oauthSlug && isDirectApiKeyProvider(oauthSlug, env)))
-    );
-    const protocol = directApiKey ? known.directHttpProtocol : (known?.protocol ?? 'chat-completions');
+    const route = known?.route ?? `/gateway/specmark-${slug}/v1`;
+    const protocol = known?.protocol ?? 'chat-completions';
     const adapter = protocols.get(protocol);
     const transport = adapter?.transport === 'cli' ? 'cli' : 'http';
     if (transport === 'http' && !hasHttpGateway) continue;
-    if (transport === 'http' && oauthSlug && !directApiKey) continue;
+    if (transport === 'http' && (oauthSlug || OAUTH_ROUTE_PATTERN.test(route))) continue;
     providersBySlug.set(slug, {
       alias,
       slug,
@@ -328,8 +337,8 @@ function discoverableProviders(env, { hasHttpGateway = true } = {}) {
       label: known?.label ?? titleFromSlug(slug),
       protocol,
       transport,
-      directApiKey,
-      route: known?.route ?? `/gateway/specmark-${slug}/v1`,
+      directApiKey: false,
+      route,
       modelsPath: known?.modelsPath ?? `/gateway/specmark-${slug}/v1/models`,
       fallbackModelsPaths: known?.fallbackModelsPaths ?? [`/gateway/specmark-${slug}/models`],
       defaultMaxTokens: known?.defaultMaxTokens,
@@ -1006,7 +1015,7 @@ async function callModel({ env, trust, project, runId, binding, model, prompt, s
   questionMode, signal, redact, emit, fetchImpl }) {
   cancellation(signal);
   const { adapter, key, base, entry } = binding;
-  assertProtocolAllowed(entry, env);
+  assertProtocolAllowed(entry, env, base);
   const isCli = adapter.transport === 'cli';
   const stream = isCli || entry.streamOnly === true || settings.stream !== false;
   const requestSettings = settingsFor(settings, binding, isRoute, requestedMode);
