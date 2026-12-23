@@ -153,7 +153,7 @@ function createRequestServer(route) {
     try {
       const path = req.url.split('?')[0];
       const read = req.method === 'GET' || req.method === 'HEAD';
-      await route(req, send, path, read);
+      await route(req, send, path, read, res);
       if (!res.headersSent) throw new RequestError(404, 'Not found.');
     } catch (error) {
       req.resume();
@@ -189,7 +189,9 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
     throw new Error('Invalid SPECMARK_MAX_REQUEST_BYTES.');
   }
 
-  return createRequestServer(async (req, send, path, read) => {
+  const sseClients = new Set();
+
+  const server = createRequestServer(async (req, send, path, read, res) => {
     if (read && path === '/healthz') return send(200, { alive: true });
     if (read && path === '/readyz') {
       const ready = await isReady(runner);
@@ -236,8 +238,81 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
       }
       if (read && path === '/api/config') return send(200, await (runner.getConfig ? runner.getConfig() : runner.config));
       if (read && path === '/api/runs') return send(200, await runner.list());
-      const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews|answers))?$/.exec(path);
+      const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews|answers|retry|events))?$/.exec(path);
+      const laneRetryMatch = /^\/api\/runs\/([\da-f-]+)\/lanes\/([^/]+)\/retry$/.exec(path);
       if (read && match && !match[2]) return send(200, await runner.get(match[1]));
+      if (read && match?.[2] === 'events') {
+        const runId = match[1];
+        if (req.method === 'HEAD') {
+          await runner.get(runId);
+          return send(200, '', 'text/event-stream');
+        }
+        const buffered = [];
+        let readyForLive = false;
+        let lastSentSeq = 0;
+        const writeEvent = (event) => {
+          if (res.destroyed || res.writableEnded) return;
+          if (event.sequence !== undefined) {
+            if (event.sequence <= lastSentSeq) return;
+            lastSentSeq = event.sequence;
+          }
+          const idLine = event.sequence !== undefined ? `id: ${event.sequence}\n` : '';
+          res.write(`${idLine}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        };
+        const unsubscribe = runner.subscribe
+          ? runner.subscribe(runId, (event) => {
+            if (!readyForLive) {
+              buffered.push(event);
+              return;
+            }
+            writeEvent(event);
+          })
+          : () => {};
+        let current;
+        try {
+          current = await runner.get(runId);
+        } catch (error) {
+          unsubscribe();
+          throw error;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        const lastEventId = Number(req.headers['last-event-id']);
+        const replayAfter = Number.isSafeInteger(lastEventId) && lastEventId > 0 ? lastEventId : null;
+        res.write(`event: run.snapshot\ndata: ${JSON.stringify(current)}\n\n`);
+        if (replayAfter !== null) {
+          lastSentSeq = replayAfter;
+          for (const event of current.events ?? []) {
+            if (event.sequence > replayAfter) writeEvent(event);
+          }
+        } else {
+          lastSentSeq = current.events?.at(-1)?.sequence ?? 0;
+        }
+        readyForLive = true;
+        for (const event of buffered) writeEvent(event);
+        buffered.length = 0;
+        const keepalive = setInterval(() => {
+          if (!res.destroyed && !res.writableEnded) res.write(': keepalive\n\n');
+        }, 15_000);
+        keepalive.unref();
+        const cleanup = () => {
+          clearInterval(keepalive);
+          unsubscribe();
+          sseClients.delete(closeClient);
+        };
+        const closeClient = () => {
+          cleanup();
+          if (!res.destroyed && !res.writableEnded) res.end();
+        };
+        sseClients.add(closeClient);
+        req.once('close', cleanup);
+        res.once('close', cleanup);
+        return;
+      }
       if (req.method === 'POST') {
         const body = await jsonBody(req, maxBytes);
         if (path === '/api/models/refresh') {
@@ -247,8 +322,18 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
         if (match?.[2] === 'cancel') return send(200, await runner.cancel(match[1], body));
         if (match?.[2] === 'answers') return send(200, await runner.answer(match[1], body));
         if (match?.[2] === 'reviews') return send(200, await runner.review(match[1], body));
+        if (match?.[2] === 'retry') return send(202, await runner.retryRun(match[1], body));
+        if (laneRetryMatch) {
+          let modelId;
+          try {
+            modelId = decodeURIComponent(laneRetryMatch[2]);
+          } catch {
+            throw new RequestError(400, 'Invalid model identifier.');
+          }
+          return send(202, await runner.retryLane(laneRetryMatch[1], modelId, body));
+        }
       }
-      if (match || path === '/api/config' || path === '/api/runs' || path === '/api/models/refresh') {
+      if (match || laneRetryMatch || path === '/api/config' || path === '/api/runs' || path === '/api/models/refresh') {
         throw new RequestError(405, 'Method not allowed.');
       }
     } else if (read) {
@@ -286,4 +371,10 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
       if (file) return send(200, file.body, file.type);
     }
   });
+  const originalClose = server.close.bind(server);
+  server.close = (...args) => {
+    for (const closeClient of [...sseClients]) closeClient();
+    return originalClose(...args);
+  };
+  return server;
 }

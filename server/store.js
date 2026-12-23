@@ -1,3 +1,4 @@
+import { isTruncationStopReason } from './providers/shared.js';
 import { redact, redactText } from './storage/redact.js';
 
 export const terminalRunEvent = type => /^run\.(?:completed|partial|failed|cancelled)$/.test(type);
@@ -138,11 +139,16 @@ export async function createStore(env = process.env) {
     async list() {
       assertOpen();
       return (await track(backend.list())).map((row) => {
-        const { id, createdAt, status, scenario, modelIds } = readRun(row);
+        const { id, createdAt, status, scenario, modelIds, lanes } = readRun(row);
+        const hasTruncated = Array.isArray(lanes) && lanes.some(lane =>
+          lane?.truncated === true
+          || lane?.metrics?.truncated === true
+          || isTruncationStopReason(lane?.stopReason ?? lane?.metrics?.stopReason ?? lane?.metrics?.models?.at(-1)?.stopReason));
         return {
           id, createdAt, status,
           scenario: { id: scenario?.id, title: scenario?.title, version: scenario?.version },
           modelIds,
+          ...(hasTruncated && { hasTruncated: true }),
         };
       });
     },

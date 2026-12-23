@@ -1,5 +1,7 @@
 import { scenarios, materializeScenario, scenarioParts } from './scenarios.js';
-import { apiClient, duration, isActive, requestBody, runSpendText, settingsFrom, wallMs } from './ui/runs.js';
+import {
+  apiClient, duration, hasRetryableLanes, isActive, requestBody, retryableLanes, runSpendText, settingsFrom, wallMs,
+} from './ui/runs.js';
 import { recordReview } from './ui/dialogs.js';
 import { createBenchmarksView } from './ui/benchmarks.js';
 import { answerExample, examples, exampleHistory, exampleRun, replayFrame, reviewExample, saveExample } from './ui/example.js';
@@ -39,11 +41,15 @@ let settings = {};
 let anchorUtc;
 let run;
 let busy = false;
+let retryingRun = false;
+const retryingLanes = new Set();
 let refreshingModels = false;
 let playbackSpeed = 1;
 let stopPlayback;
 let replyToReplay;
 let refreshTimer;
+let eventSource;
+let sseRefreshTimer;
 let liveTickTimer;
 let generation = 0;
 let routeGeneration = 0;
@@ -150,6 +156,9 @@ const benchmarksView = createBenchmarksView({
   async onSelectRun(item) {
     const saved = live ? await api.run(item.id) : item;
     displaySaved(saved);
+  },
+  async onRetryRun(item) {
+    await retryRunAction(item, { fromBenchmarks: true });
   },
 });
 const updateModelPicker = setupModelPicker({
@@ -409,6 +418,15 @@ function updateControls() {
   byId('runCancel').hidden = !active;
   byId('runCancel').disabled = busy;
   byId('runCancel').replaceChildren(icon('stop'), run?.example ? 'Stop replay' : 'Cancel run');
+  const retryButton = byId('runRetry');
+  const retryable = run && !run.example ? retryableLanes(run) : [];
+  const showRetry = Boolean(live && run && !run.example && !active && hasRetryableLanes(run));
+  retryButton.hidden = !showRetry;
+  retryButton.disabled = busy || retryingRun;
+  const retryLabel = retryingRun
+    ? 'Retrying…'
+    : (run?.lanes?.length && retryable.length === run.lanes.length ? 'Retry run' : 'Retry failed');
+  retryButton.replaceChildren(icon('reset'), element('span', '', retryLabel));
   byId('revision').textContent = `${scenario.id} · v${scenario.version}`;
   byId('checks').textContent = `Acceptance checks (${stepCount})`;
   byId('custom').hidden = !edited;
@@ -500,9 +518,11 @@ function render() {
   if (run?.example && !isActive(run)) localRuns.set(run.id, run);
   showRun({
     run, selected, modelFor, lanes, benchmarkPanel: byId('benchmark'),
-    review, saveReview, announce, editor, answer, busy,
+    review, saveReview, announce, editor, answer, busy: busy || retryingRun,
     selectedModelId: benchmarkSelectedModel || undefined,
     summaryOpen: benchmarkSummaryOpen,
+    onRetryLane: live && run && !run.example ? retryLaneAction : undefined,
+    retryingLanes,
     onBenchmarkModelSelect(modelId) {
       benchmarkSelectedModel = modelId;
       if (!syncingFromRoute && ready && run && nav.read().view === 'run') {
@@ -521,13 +541,25 @@ function render() {
   syncLiveTimer();
 }
 
+function closeEventStream() {
+  clearTimeout(sseRefreshTimer);
+  sseRefreshTimer = undefined;
+  if (eventSource) {
+    eventSource.close();
+    eventSource = undefined;
+  }
+}
+
 function clearResults() {
   generation++;
   clearTimeout(refreshTimer);
+  closeEventStream();
   clearInterval(liveTickTimer);
   liveTickTimer = undefined;
   stopPlayback = undefined;
   replyToReplay = undefined;
+  retryingRun = false;
+  retryingLanes.clear();
   run = null;
   rememberActive(null);
   lanes.scrollLeft = 0;
@@ -623,9 +655,12 @@ function review(answers) {
 function applySnapshot(next, expected) {
   if (generation !== expected || next.id !== run?.id) return false;
   const sequence = snapshot => snapshot.events?.at(-1)?.sequence ?? 0;
-  if (sequence(next) < sequence(run) || (!isActive(run) && isActive(next))) return false;
+  if (sequence(next) < sequence(run) || (sequence(next) === sequence(run) && !isActive(run) && isActive(next))) return false;
   run = next;
-  if (!isActive(run)) rememberActive(null);
+  if (!isActive(run)) {
+    rememberActive(null);
+    closeEventStream();
+  }
   notice();
   render();
   return true;
@@ -657,6 +692,48 @@ async function answer(runId, questionId, text) {
   }
 }
 
+function connectRunEvents(id, expected = generation) {
+  closeEventStream();
+  if (!live || run?.example || !isActive(run) || typeof EventSource !== 'function') return;
+  const source = new EventSource(new URL(`./api/runs/${encodeURIComponent(id)}/events`, location.origin));
+  eventSource = source;
+  const scheduleFetch = (immediate = false) => {
+    if (generation !== expected || eventSource !== source) return;
+    if (immediate) {
+      clearTimeout(sseRefreshTimer);
+      sseRefreshTimer = undefined;
+      api.run(id).then(next => applySnapshot(next, expected)).catch(() => {});
+      return;
+    }
+    if (sseRefreshTimer) return;
+    sseRefreshTimer = setTimeout(() => {
+      sseRefreshTimer = undefined;
+      if (generation !== expected || eventSource !== source) return;
+      api.run(id).then(next => applySnapshot(next, expected)).catch(() => {});
+    }, 120);
+  };
+  source.addEventListener('run.snapshot', event => {
+    if (generation !== expected || eventSource !== source) return;
+    try {
+      const next = JSON.parse(event.data);
+      applySnapshot(next, expected);
+    } catch { /* ignore malformed snapshot */ }
+  });
+  for (const type of [
+    'run.retried', 'lane.retried', 'lane.started', 'lane.completed', 'lane.failed', 'lane.cancelled',
+    'agent.started', 'agent.completed', 'agent.failed', 'output.delta', 'reasoning.summary',
+    'usage.recorded', 'question.asked', 'question.answered', 'question.cancelled',
+  ]) {
+    source.addEventListener(type, () => scheduleFetch(type.startsWith('lane.') || type.startsWith('question.')));
+  }
+  for (const type of ['run.completed', 'run.partial', 'run.failed', 'run.cancelled']) {
+    source.addEventListener(type, () => {
+      scheduleFetch(true);
+      if (eventSource === source) closeEventStream();
+    });
+  }
+}
+
 // Only the currently displayed run can update the view. Leaving a live run never cancels it.
 function scheduleRefresh() {
   if (!live || run?.example || !isActive(run)) return;
@@ -679,11 +756,13 @@ function displaySaved(saved, navigate = true) {
   const changedRun = run?.id !== saved.id;
   generation++;
   clearTimeout(refreshTimer);
+  closeEventStream();
   run = saved;
   if (!saved.example && isActive(saved)) rememberActive(saved.id);
   if (navigate) openRunPath({ resetBenchmarkState: changedRun });
   else setScreen(true);
   render();
+  connectRunEvents(saved.id, generation);
   scheduleRefresh();
 }
 
@@ -767,7 +846,62 @@ async function submitRun(cancel = false) {
   } finally {
     busy = false;
     render();
+    if (run && isActive(run)) connectRunEvents(run.id, generation);
     scheduleRefresh();
+  }
+}
+
+async function retryLaneAction(modelId) {
+  if (!live || !run || run.example || busy || retryingRun || retryingLanes.has(modelId)) return;
+  const runId = run.id;
+  retryingLanes.add(modelId);
+  notice();
+  render();
+  try {
+    const updated = await api.retryLane(runId, modelId);
+    if (run?.id !== runId) return;
+    generation++;
+    clearTimeout(refreshTimer);
+    closeEventStream();
+    run = updated;
+    rememberActive(isActive(run) ? run.id : null);
+    announce(`Retrying ${modelFor(modelId).label ?? modelId}.`);
+    render();
+    connectRunEvents(run.id, generation);
+    scheduleRefresh();
+  } catch (error) {
+    notice(`Could not retry lane. ${error.message}`);
+  } finally {
+    retryingLanes.delete(modelId);
+    render();
+  }
+}
+
+async function retryRunAction(target = run, { fromBenchmarks = false } = {}) {
+  if (!live || !target || target.example || busy || retryingRun) return;
+  retryingRun = true;
+  notice();
+  if (!fromBenchmarks) render();
+  try {
+    const updated = await api.retryRun(target.id);
+    generation++;
+    clearTimeout(refreshTimer);
+    closeEventStream();
+    run = updated;
+    rememberActive(isActive(run) ? run.id : null);
+    if (fromBenchmarks) {
+      openRunPath({ resetBenchmarkState: true });
+    }
+    announce('Retrying failed lanes.');
+    render();
+    connectRunEvents(run.id, generation);
+    scheduleRefresh();
+  } catch (error) {
+    if (fromBenchmarks) throw error;
+    notice(`Could not retry run. ${error.message}`);
+  } finally {
+    retryingRun = false;
+    render();
   }
 }
 
@@ -980,6 +1114,7 @@ byId('backToSetup').onclick = () => {
   }
 };
 byId('runCancel').onclick = () => submitRun(true);
+byId('runRetry').onclick = () => retryRunAction();
 byId('resumeRun').onclick = () => { openRunPath(); render(); };
 byId('tailscaleSignIn').onclick = () => attemptTailscaleSignIn();
 byId('signOut').onclick = () => signOut();

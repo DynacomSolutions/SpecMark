@@ -36,6 +36,23 @@ export function isLaneTruncated(lane) {
   return typeof reason === 'string' && TRUNCATION_STOP_REASONS.has(reason);
 }
 
+export function isLaneRetryable(lane) {
+  if (!lane) return false;
+  if (lane.status === 'failed' || lane.status === 'cancelled') return true;
+  return lane.status === 'completed' && isLaneTruncated(lane);
+}
+
+export function retryableLanes(run) {
+  return (run?.lanes ?? []).filter(isLaneRetryable);
+}
+
+export function hasRetryableLanes(run) {
+  if (!run || isActive(run)) return false;
+  if (['failed', 'partial', 'cancelled'].includes(run.status)) return true;
+  if (run.hasTruncated === true) return true;
+  return retryableLanes(run).length > 0;
+}
+
 export function isUnclosedDeliverable(output) {
   if (typeof output !== 'string' || !output.trim()) return false;
   const hasHtmlStart = /<!doctype\s+html|<html(?:\s|>)/i.test(output);
@@ -322,7 +339,7 @@ export function timeline(run, lane) {
   for (const event of [...events].reverse()) {
     if (event.type === 'agent.completed') stepHasOutput = Boolean(event.output);
     if (event.type === 'output.delta' && stepHasOutput) snapshots.add(event);
-    if (event.type === 'agent.started') stepHasOutput = false;
+    if (event.type === 'agent.started' || event.type === 'lane.retried') stepHasOutput = false;
   }
   for (const event of events) {
     if (!Object.hasOwn(eventKinds, event.type)) continue;
@@ -513,6 +530,8 @@ export function apiClient(fetchRequest = fetch) {
     run: id => request(path(id)),
     create: input => request('runs', input),
     cancel: id => request(`${path(id)}/cancel`, {}),
+    retryRun: (id, input = {}) => request(`${path(id)}/retry`, input),
+    retryLane: (id, modelId) => request(`${path(id)}/lanes/${encodeURIComponent(modelId)}/retry`, {}),
     answer: (id, questionId, answer) => request(`${path(id)}/answers`, { questionId, answer }),
     review: (id, input) => request(`${path(id)}/reviews`, input),
   };
