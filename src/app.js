@@ -10,6 +10,7 @@ import { element, icon, laneNavigation, reviewableAnswers, showRun, stateLabel, 
 import { modelSetting, selectedSettings, setupModelPicker } from './ui/setup.js';
 import { createScenarioPicker } from './ui/scenario-picker.js';
 import { createUrlNavigator } from './ui/router.js';
+import { applyStaticTranslations, getLocale, onLocaleChange, setLocale, t } from './ui/i18n.js';
 
 // Keep API requests rooted at /api when the app opens from /runs/<id>.
 const api = apiClient((path, options) => fetch(new URL(path, location.origin), options));
@@ -287,7 +288,23 @@ function renderSessionControls() {
 function setAuthButtonBusy(pending) {
   const button = byId('tailscaleSignIn');
   button.disabled = pending;
-  button.replaceChildren(icon('shield'), element('span', '', pending ? 'Signing in…' : 'Sign in with Tailscale'));
+  button.replaceChildren(icon('shield'), element('span', '', pending ? t('auth.signingIn') : t('auth.signIn')));
+}
+
+function syncLangSwitcher() {
+  const current = getLocale();
+  for (const btn of document.querySelectorAll('.lang-switcher [data-lang]')) {
+    const active = btn.dataset.lang === current;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
+
+for (const btn of document.querySelectorAll('.lang-switcher [data-lang]')) {
+  btn.addEventListener('click', () => {
+    const next = btn.dataset.lang;
+    if (next && next !== getLocale()) setLocale(next);
+  });
 }
 
 function showAuthScreen(message = '') {
@@ -316,7 +333,7 @@ async function attemptTailscaleSignIn() {
   showAuthError();
   try {
     const result = await api.tailscaleSignIn();
-    if (!result?.authenticated) throw new Error('Tailscale sign-in did not establish a session.');
+    if (!result?.authenticated) throw new Error(t('auth.noSession'));
     authUser = result.user ?? null;
     authBusy = false;
     setAuthButtonBusy(false);
@@ -325,7 +342,7 @@ async function attemptTailscaleSignIn() {
   } catch (error) {
     authBusy = false;
     setAuthButtonBusy(false);
-    showAuthScreen(error?.message || 'Sign in with Tailscale failed.');
+    showAuthScreen(error?.message || t('auth.failed'));
   }
 }
 
@@ -341,13 +358,17 @@ async function signOut() {
   showAuthScreen();
 }
 
-const PAGE_TITLES = {
-  setup: 'SpecMark · Benchmark workspace',
-  benchmarks: 'SpecMark · Benchmarks',
-  scenarios: 'SpecMark · Scenarios',
-  settings: 'SpecMark · Settings',
-  run: 'SpecMark · Run results',
+const PAGE_TITLE_KEYS = {
+  setup: 'pageTitle.setup',
+  benchmarks: 'pageTitle.benchmarks',
+  scenarios: 'pageTitle.scenarios',
+  settings: 'pageTitle.settings',
+  run: 'pageTitle.run',
 };
+
+function updateDocumentTitle(page = activePage) {
+  document.title = t(PAGE_TITLE_KEYS[page] ?? 'pageTitle.setup');
+}
 
 function setActivePage(page) {
   activePage = page;
@@ -371,7 +392,7 @@ function setActivePage(page) {
     if (isCurrent) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   }
-  document.title = PAGE_TITLES[page] ?? 'SpecMark · Benchmark workspace';
+  updateDocumentTitle(page);
 }
 
 function setScreen(showRun) {
@@ -391,7 +412,10 @@ function openRunPath({ resetBenchmarkState = false } = {}) {
   setActivePage('run');
 }
 
-function notice(text = '') {
+let lastNoticeKey = '';
+
+function notice(text = '', key = '') {
+  lastNoticeKey = key;
   byId('notice').hidden = !text;
   byId('notice').textContent = text;
 }
@@ -417,26 +441,26 @@ function updateControls() {
   byId('resumeRun').hidden = !run || viewing;
   byId('runCancel').hidden = !active;
   byId('runCancel').disabled = busy;
-  byId('runCancel').replaceChildren(icon('stop'), run?.example ? 'Stop replay' : 'Cancel run');
+  byId('runCancel').replaceChildren(icon('stop'), run?.example ? t('run.stopReplay') : t('run.cancelRun'));
   const retryButton = byId('runRetry');
   const retryable = run && !run.example ? retryableLanes(run) : [];
   const showRetry = Boolean(live && run && !run.example && !active && hasRetryableLanes(run));
   retryButton.hidden = !showRetry;
   retryButton.disabled = busy || retryingRun;
   const retryLabel = retryingRun
-    ? 'Retrying…'
-    : (run?.lanes?.length && retryable.length === run.lanes.length ? 'Retry run' : 'Retry failed');
+    ? t('run.retrying')
+    : (run?.lanes?.length && retryable.length === run.lanes.length ? t('run.retryRun') : t('run.retryFailed'));
   retryButton.replaceChildren(icon('reset'), element('span', '', retryLabel));
-  byId('revision').textContent = `${scenario.id} · v${scenario.version}`;
-  byId('checks').textContent = `Acceptance checks (${stepCount})`;
+  byId('revision').textContent = t('setup.revision', { id: scenario.id, version: scenario.version });
+  byId('checks').textContent = t('setup.acceptanceChecksCount', { count: stepCount });
   byId('custom').hidden = !edited;
-  byId('custom').textContent = live ? 'Edited · Manual scoring' : 'Restore the sample to replay';
+  byId('custom').textContent = live ? t('setup.editedManualScoring') : t('setup.restoreSampleToReplay');
   byId('restore').hidden = !edited || locked;
   for (const id of ['settings', 'scenario', 'browseScenarios', 'answerAutomatically']) byId(id).disabled = locked;
   const refreshButton = byId('refreshModels');
   refreshButton.hidden = !live;
   refreshButton.disabled = locked || refreshingModels;
-  refreshButton.replaceChildren(icon('reset'), element('span', '', refreshingModels ? 'Refreshing…' : 'Refresh'));
+  refreshButton.replaceChildren(icon('reset'), element('span', '', refreshingModels ? t('setup.refreshing') : t('setup.refresh')));
   for (const id of ['newRun', 'benchmarksNav', 'scenariosNav', 'settingsNav']) byId(id).disabled = busy || (active && !live);
   byId('settingsSave').disabled = locked;
   byId('settingsReset').disabled = locked;
@@ -449,16 +473,16 @@ function updateControls() {
   byId('selectAllScenarioParts').disabled = locked;
   const ready = prompt.value.trim() && modelCount && stepCount && !unavailable && (live || !edited);
   runButton.disabled = busy || !ready || active;
-  const label = live ? 'Start benchmark' : 'Start replay';
-  runButton.title = `${label} (Ctrl or Command + Enter)`;
+  const label = live ? t('setup.startBenchmark') : t('setup.startReplay');
+  runButton.title = t('setup.startTitle', { label });
   runButton.replaceChildren(icon('run'), label);
-  if (busy) byId('status').textContent = active ? 'Cancelling…' : 'Starting…';
-  else if (waitingForRun(run)) byId('status').textContent = 'Run waiting for answers';
+  if (busy) byId('status').textContent = active ? t('status.cancelling') : t('status.starting');
+  else if (waitingForRun(run)) byId('status').textContent = t('status.waitingForAnswers');
   else if (run) byId('status').replaceChildren(stateLabel(run.status));
-  else byId('status').textContent = 'Ready';
-  if (unavailable) notice('A model from this run is unavailable. Choose a registered model to run again.');
-  else if (!stepCount) notice('Select at least one step before starting the benchmark.');
-  else if (byId('notice').textContent === 'Select at least one step before starting the benchmark.') notice();
+  else byId('status').textContent = t('status.ready');
+  if (unavailable) notice(t('setup.modelUnavailable'), 'setup.modelUnavailable');
+  else if (!stepCount) notice(t('setup.selectStepWarning'), 'setup.selectStepWarning');
+  else if (lastNoticeKey === 'setup.selectStepWarning' || lastNoticeKey === 'setup.modelUnavailable') notice();
 }
 
 function buildChecklist() {
@@ -488,7 +512,7 @@ function syncLiveTimer() {
         }
         updateLiveTimers(lanes);
         const timing = [
-          `Wall ${duration(wallMs(run))}`,
+          t('run.wallPrefix', { duration: duration(wallMs(run)) }),
           timingText({ activeMs: run.activeMs, humanWaitMs: run.humanWaitMs }),
           runSpendText(run),
         ].filter(Boolean).join(' · ');
@@ -507,9 +531,9 @@ function render() {
   byId('runPrompt').textContent = run?.prompt ?? prompt.value;
   byId('runSummary').textContent = run?.scenario.title ?? scenario.title;
   byId('mode').replaceChildren(icon(run?.example || !live ? 'flask' : 'activity'),
-    run?.example || !live ? 'Simulated replay' : 'Live');
+    run?.example || !live ? t('run.modeReplay') : t('run.modeLive'));
   const timing = run && [
-    `Wall ${duration(wallMs(run))}`,
+    t('run.wallPrefix', { duration: duration(wallMs(run)) }),
     timingText({ activeMs: run.activeMs, humanWaitMs: run.humanWaitMs }),
     runSpendText(run),
   ].filter(Boolean).join(' · ');
@@ -593,12 +617,12 @@ async function saveReview(original, input) {
   if (current.example) {
     localRuns.set(current.id, updated);
     try { saveExample(updated); }
-    catch { notice('This review is visible for this session. Browser storage is unavailable.'); }
+    catch { notice(t('run.reviewSaveStorageError')); }
   }
   if (run?.id === current.id) {
     run = updated;
     render();
-    announce('Review saved.');
+    announce(t('run.reviewSaved'));
   }
 }
 
@@ -668,23 +692,23 @@ function applySnapshot(next, expected) {
 
 async function answer(runId, questionId, text) {
   if (busy || run?.id !== runId || !pendingQuestions(run).some(question => question.id === questionId)) {
-    throw new Error('This question is no longer available.');
+    throw new Error(t('question.noLongerAvailable'));
   }
   if (run.example) {
-    if (!replyToReplay) throw new Error('Start a new replay to answer the simulated question.');
+    if (!replyToReplay) throw new Error(t('question.startReplayToAnswer'));
     replyToReplay(questionId, text);
-    announce('Simulated answer sent.');
+    announce(t('question.simulatedSent'));
     return;
   }
   const expected = generation;
   try {
     const next = await api.answer(runId, questionId, text);
-    if (applySnapshot(next, expected)) announce('Answer sent.');
+    if (applySnapshot(next, expected)) announce(t('question.sent'));
   } catch (error) {
     if (generation === expected) {
       const next = await api.run(runId).catch(() => null);
       if (next && applySnapshot(next, expected) && !pendingQuestions(next).some(question => question.id === questionId)) {
-        announce('This question has closed.');
+        announce(t('question.closed'));
         return;
       }
     }
@@ -746,7 +770,7 @@ function scheduleRefresh() {
       applySnapshot(next, expected);
     } catch {
       if (generation !== expected) return;
-      notice('Connection interrupted. Retrying the status check. The server may still be running this benchmark.');
+      notice(t('run.connectionInterrupted'));
     }
     scheduleRefresh();
   }, 1000);
@@ -800,7 +824,7 @@ function playReplay(initial, speed) {
       replyToReplay = undefined;
       rememberReplay(false);
       try { saveExample(run); }
-      catch { notice('The sample is visible, but this browser could not save it in Benchmarks.'); }
+      catch { notice(t('run.replaySaveError')); }
       return;
     }
     const startedAt = Date.parse(record.createdAt);
@@ -841,7 +865,7 @@ async function submitRun(cancel = false) {
       openRunPath();
     }
   } catch (error) {
-    const message = cancelling ? 'Could not confirm cancellation.' : 'Could not confirm the run. Check Benchmarks before retrying.';
+    const message = cancelling ? t('run.cancelError') : t('run.createError');
     notice(`${message} ${error.message}`);
   } finally {
     busy = false;
@@ -865,12 +889,12 @@ async function retryLaneAction(modelId) {
     closeEventStream();
     run = updated;
     rememberActive(isActive(run) ? run.id : null);
-    announce(`Retrying ${modelFor(modelId).label ?? modelId}.`);
+    announce(t('run.retryingLaneAnnounce', { model: modelFor(modelId).label ?? modelId }));
     render();
     connectRunEvents(run.id, generation);
     scheduleRefresh();
   } catch (error) {
-    notice(`Could not retry lane. ${error.message}`);
+    notice(t('run.retryLaneError', { message: error.message }));
   } finally {
     retryingLanes.delete(modelId);
     render();
@@ -892,13 +916,13 @@ async function retryRunAction(target = run, { fromBenchmarks = false } = {}) {
     if (fromBenchmarks) {
       openRunPath({ resetBenchmarkState: true });
     }
-    announce('Retrying failed lanes.');
+    announce(t('run.retryingFailedAnnounce'));
     render();
     connectRunEvents(run.id, generation);
     scheduleRefresh();
   } catch (error) {
     if (fromBenchmarks) throw error;
-    notice(`Could not retry run. ${error.message}`);
+    notice(t('run.retryRunError', { message: error.message }));
   } finally {
     retryingRun = false;
     render();
@@ -917,8 +941,8 @@ prompt.addEventListener('input', () => {
 });
 function updateQuestionMode() {
   byId('questionModeHelp').textContent = autoAnswer.checked
-    ? 'Routine questions are answered automatically. Approvals still need you.'
-    : 'The affected work pauses until you answer a question.';
+    ? t('setup.questionHelpAuto')
+    : t('setup.questionHelpAsk');
 }
 autoAnswer.addEventListener('change', updateQuestionMode);
 byId('restore').onclick = () => {
@@ -927,7 +951,7 @@ byId('restore').onclick = () => {
 };
 byId('expand').onclick = () => {
   const expanded = prompt.classList.toggle('expanded');
-  const label = expanded ? 'Collapse prompt' : 'Expand prompt';
+  const label = expanded ? t('setup.collapsePrompt') : t('setup.expandPrompt');
   const button = byId('expand');
   button.title = label;
   button.setAttribute('aria-label', label);
@@ -948,8 +972,8 @@ byId('criteria').onclick = () => {
 function hydrateSettingsForm() {
   byId('settingsAutoAnswer').checked = autoAnswer.checked;
   byId('settingsQuestionHelp').textContent = autoAnswer.checked
-    ? 'Routine questions are answered automatically. Approvals still need you.'
-    : 'The affected work pauses until you answer a question.';
+    ? t('setup.questionHelpAuto')
+    : t('setup.questionHelpAsk');
   byId('settingsSpeed').value = String(playbackSpeed);
   byId('settingsReplayGroup').hidden = live;
   for (const [id, key] of [
@@ -994,7 +1018,7 @@ async function loadBenchmarks() {
     benchmarksView.setRuns(list, { live, scenarios });
   } catch (error) {
     if (expected !== benchmarksGeneration) return;
-    benchmarksView.setError(`Could not load benchmarks. ${error.message}`, { live });
+    benchmarksView.setError(t('benchmarks.loadErrorWithMessage', { message: error.message }), { live });
   }
 }
 
@@ -1043,8 +1067,8 @@ byId('settings').onclick = () => { openSettingsPage({ pushUrl: true }); };
 byId('settingsBack').onclick = () => { openSetupPage({ pushUrl: true }); };
 byId('settingsAutoAnswer').addEventListener('change', () => {
   byId('settingsQuestionHelp').textContent = byId('settingsAutoAnswer').checked
-    ? 'Routine questions are answered automatically. Approvals still need you.'
-    : 'The affected work pauses until you answer a question.';
+    ? t('setup.questionHelpAuto')
+    : t('setup.questionHelpAsk');
 });
 byId('settingsForm').addEventListener('submit', event => {
   event.preventDefault();
@@ -1057,7 +1081,7 @@ byId('settingsForm').addEventListener('submit', event => {
   if (!live) {
     const factor = Number(data.get('speed'));
     if (!Number.isFinite(factor) || factor <= 0) {
-      errorEl.textContent = 'Enter a positive playback speed.';
+      errorEl.textContent = t('settings.invalidSpeed');
       return;
     }
     nextSpeed = factor;
@@ -1070,8 +1094,8 @@ byId('settingsForm').addEventListener('submit', event => {
   autoAnswer.checked = byId('settingsAutoAnswer').checked;
   updateQuestionMode();
   applySettings(nextSettings, nextSpeed);
-  statusEl.textContent = 'Settings saved.';
-  announce('Settings saved.');
+  statusEl.textContent = t('settings.saved');
+  announce(t('settings.saved'));
 });
 byId('settingsReset').onclick = () => {
   autoAnswer.checked = true;
@@ -1079,8 +1103,8 @@ byId('settingsReset').onclick = () => {
   const nextSettings = settings.byModel ? { byModel: settings.byModel } : {};
   applySettings(nextSettings, 1);
   hydrateSettingsForm();
-  byId('settingsStatus').textContent = 'Defaults restored.';
-  announce('Settings defaults restored.');
+  byId('settingsStatus').textContent = t('settings.defaultsRestored');
+  announce(t('settings.defaultsRestoredAnnounce'));
 };
 byId('refreshModels').onclick = async () => {
   if (!live || refreshingModels) return;
@@ -1093,10 +1117,10 @@ byId('refreshModels').onclick = async () => {
       models = refreshed.models;
       selected = selected.filter(id => models.some(model => model.id === id));
       if (!selected.length) selected = [models[0].id];
-      announce(`Models refreshed (${models.length} available).`);
+      announce(t('setup.modelsRefreshed', { count: models.length }));
     }
   } catch (error) {
-    notice(`Could not refresh models. ${error.message}`);
+    notice(t('setup.modelsRefreshError', { message: error.message }));
   } finally {
     refreshingModels = false;
     updateControls();
@@ -1277,7 +1301,7 @@ async function restoreRoute() {
         if (!answers.length) {
           closeDialogsSilently();
           nav.replace(runRouteState(run), { runId: run.id });
-          notice('This run has no completed answers ready for blind review.');
+          notice(t('run.noAnswersForBlind'));
           return;
         }
         if (activeBlindReview?.isOpen() && activeBlindReview.runId === run.id) {
@@ -1299,7 +1323,7 @@ async function restoreRoute() {
     } finally {
       syncingFromRoute = false;
     }
-    notice('Could not open this saved run. Check Benchmarks.');
+    notice(t('run.openSavedError'));
   }
 }
 
@@ -1339,11 +1363,46 @@ async function initWorkspace() {
           if (!isActive(run)) rememberActive(null);
           render();
           scheduleRefresh();
-        } catch { notice('Could not reopen the active run. Check Benchmarks.'); }
+        } catch { notice(t('run.reopenActiveError')); }
       }
     }
   }
 }
+
+onLocaleChange(() => {
+  applyStaticTranslations();
+  syncLangSwitcher();
+  updateDocumentTitle();
+  setAuthButtonBusy(authBusy);
+  if (ready && scenario) {
+    scenarioBrowser.render(scenarios, scenario.id, selectedPartIds(scenario.id));
+    if (activePage === 'scenarios') {
+      scenarioBrowser.openLibrary({
+        initialCategory: scenarioLibraryCategory,
+        initialQuery: scenarioLibraryQuery,
+        silent: true,
+      });
+    }
+    benchmarksView.render();
+    updateQuestionMode();
+    if (activePage === 'settings') {
+      byId('settingsQuestionHelp').textContent = byId('settingsAutoAnswer').checked
+        ? t('setup.questionHelpAuto')
+        : t('setup.questionHelpAsk');
+    }
+    const expanded = prompt.classList.contains('expanded');
+    const expandLabel = expanded ? t('setup.collapsePrompt') : t('setup.expandPrompt');
+    const expandBtn = byId('expand');
+    expandBtn.title = expandLabel;
+    expandBtn.setAttribute('aria-label', expandLabel);
+    render();
+    activeBlindReview?.refresh?.();
+  }
+});
+
+applyStaticTranslations();
+syncLangSwitcher();
+updateDocumentTitle();
 
 async function start() {
   let session;
@@ -1362,4 +1421,4 @@ async function start() {
   await initWorkspace();
 }
 
-start().catch(() => notice('Could not load the benchmark workspace. Reload the page to reconnect.'));
+start().catch(() => notice(t('run.loadWorkspaceError')));

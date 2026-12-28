@@ -1,4 +1,12 @@
 import { creativeBriefs } from '../scenarios/creative-briefs.js';
+import { t } from './i18n.js';
+
+function categoryLabel(item) {
+  if (item === 'All') return t('scenarios.categoryAll');
+  const key = `scenarios.cat.${item}`;
+  const translated = t(key);
+  return translated === key ? item : translated;
+}
 
 const imageUrl = '/src/ui/kestrel-r1.webp';
 const legacyDetails = {
@@ -30,7 +38,7 @@ function title(entry) {
   const copy = document.createElement('span');
   copy.className = 'scenario-card-copy';
   const meta = document.createElement('small');
-  meta.textContent = `${entry.category} · ${entry.parts.length} steps`;
+  meta.textContent = t('scenarios.stepsCount', { category: categoryLabel(entry.category), count: entry.parts.length });
   const heading = document.createElement('strong');
   heading.textContent = entry.title;
   const summary = document.createElement('span');
@@ -104,8 +112,8 @@ export function createScenarioPicker(elements, callbacks) {
       return label;
     }));
     const count = [...selected].filter(id => parts.some(part => part.id === id)).length;
-    elements.scope.textContent = `${count} of ${parts.length}`;
-    elements.selectAll.textContent = count === parts.length ? 'Clear all' : 'Select all';
+    elements.scope.textContent = t('scenarios.scopeCount', { count, total: parts.length });
+    elements.selectAll.textContent = count === parts.length ? t('setup.clearAll') : t('setup.selectAll');
   };
 
   const renderFeature = () => {
@@ -124,7 +132,7 @@ export function createScenarioPicker(elements, callbacks) {
     elements.categories.replaceChildren(...categories.map(item => {
       const button = document.createElement('button');
       button.type = 'button'; button.dataset.category = item; button.setAttribute('aria-pressed', String(item === category));
-      button.textContent = item;
+      button.textContent = categoryLabel(item);
       return button;
     }));
     const visible = entries.filter(entry => (category === 'All' || entry.category === category)
@@ -135,7 +143,7 @@ export function createScenarioPicker(elements, callbacks) {
       button.type = 'button'; button.dataset.scenarioId = entry.id; button.setAttribute('aria-pressed', String(entry.id === currentId));
       button.append(art(entry), title(entry));
       return button;
-    }) : [Object.assign(document.createElement('p'), { className: 'scenario-library-empty', textContent: 'No matching scenarios. Try a different search or category.' })]));
+    }) : [Object.assign(document.createElement('p'), { className: 'scenario-library-empty', textContent: t('scenarios.empty') })]));
   };
 
   const render = (scenarios, id, partIds) => {

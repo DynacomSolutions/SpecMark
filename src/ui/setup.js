@@ -1,25 +1,26 @@
 import { element, modelMark } from './view.js';
 import { modeLabel } from './runs.js';
+import { getLocale, t, tp } from './i18n.js';
 export { modeLabel };
 
-const effortLabels = new Map([
-  ['minimal', 'Minimal'],
-  ['low', 'Low'],
-  ['medium', 'Medium'],
-  ['high', 'High'],
-  ['xhigh', 'XHigh'],
-  ['max', 'Max'],
-  ['off', 'Off'],
-  ['dynamic', 'Dynamic'],
-  ['auto', 'Auto'],
-  ['automatic', 'Auto'],
+const effortLabelKeys = new Map([
+  ['minimal', 'effort.minimal'],
+  ['low', 'effort.low'],
+  ['medium', 'effort.medium'],
+  ['high', 'effort.high'],
+  ['xhigh', 'effort.xhigh'],
+  ['max', 'effort.max'],
+  ['off', 'effort.off'],
+  ['dynamic', 'effort.dynamic'],
+  ['auto', 'effort.auto'],
+  ['automatic', 'effort.auto'],
 ]);
 
 export function effortLabel(value) {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
-  const mapped = effortLabels.get(trimmed.toLowerCase());
-  return mapped ?? (trimmed ? trimmed[0].toUpperCase() + trimmed.slice(1) : '');
+  const key = effortLabelKeys.get(trimmed.toLowerCase());
+  return key ? t(key) : (trimmed ? trimmed[0].toUpperCase() + trimmed.slice(1) : '');
 }
 
 export function effortChoices(model) {
@@ -32,7 +33,7 @@ export function modeChoices(model) {
 }
 
 export function providerGroup(model) {
-  if (model?.steps?.length) return { key: 'routes', label: 'Routes' };
+  if (model?.steps?.length) return { key: 'routes', label: t('models.routes') };
   const raw = typeof model?.provider === 'string' ? model.provider.trim() : '';
   const lower = raw.toLowerCase();
   if (lower === 'openai' || lower === 'codex') return { key: 'openai', label: 'OpenAI' };
@@ -49,7 +50,7 @@ export function providerGroup(model) {
   if (lower === 'localllm') return { key: 'localllm', label: 'LocalLLM' };
   if (lower === 'basalt') return { key: 'basalt', label: 'Basalt' };
   if (['amazon bedrock', 'aws bedrock', 'bedrock'].includes(lower)) return { key: 'bedrock', label: 'Bedrock' };
-  return { key: lower || 'other', label: raw || 'Other' };
+  return { key: lower || 'other', label: raw || t('models.other') };
 }
 
 export function modelSettings(settings, id) {
@@ -81,12 +82,12 @@ export function reasoningComparison(models, selected, settings) {
     const effort = modelSettings(settings, model.id).effort ?? settings.effort;
     const name = typeof effort === 'string' ? effort.trim().toLowerCase() : '';
     let status;
-    if (!choices.get(model.id).length) status = 'No advertised reasoning control';
-    else if (!name || name === 'default') status = 'Provider default';
-    else if (['dynamic', 'auto', 'automatic'].includes(name)) status = 'Dynamic reasoning';
-    else if (name === 'fixed') status = 'Fixed reasoning';
-    else if (name === 'unknown' || !choices.get(model.id).includes(effort)) status = 'Unknown reasoning level';
-    else if (!supportsLevel(model, effort)) status = 'Partial route support';
+    if (!choices.get(model.id).length) status = t('models.status.noControl');
+    else if (!name || name === 'default') status = t('models.status.providerDefault');
+    else if (['dynamic', 'auto', 'automatic'].includes(name)) status = t('models.status.dynamic');
+    else if (name === 'fixed') status = t('models.status.fixed');
+    else if (name === 'unknown' || !choices.get(model.id).includes(effort)) status = t('models.status.unknown');
+    else if (!supportsLevel(model, effort)) status = t('models.status.partialRoute');
     return [model.id, status ? { status } : { level: effort }];
   }));
   const levels = [...new Set([...states.values()].flatMap(state => state.level ? [state.level] : []))];
@@ -116,7 +117,7 @@ function createCard(model, labels, callbacks) {
     || [model.provider, model.id].filter(Boolean).join(' · ');
   const checkbox = element('input');
   checkbox.type = 'checkbox';
-  checkbox.setAttribute('aria-label', `Use ${name}`);
+  checkbox.setAttribute('aria-label', t('models.useModel', { name }));
   checkbox.onchange = () => callbacks.toggle(model.id, checkbox.checked);
   const mark = element('span', 'setup-model-mark', modelMark(model));
   mark.setAttribute('aria-hidden', 'true');
@@ -138,19 +139,19 @@ function createCard(model, labels, callbacks) {
   const efforts = effortChoices(model);
   let effort;
   if (efforts.length) {
-    effort = modelSelect('effort', efforts, 'Default', effortLabel);
-    effort.setAttribute('aria-label', `Reasoning effort for ${name}`);
+    effort = modelSelect('effort', efforts, t('models.default'), effortLabel);
+    effort.setAttribute('aria-label', t('models.reasoningAria', { name }));
     effort.onchange = () => updateSetting('effort', effort.value);
-    config.append(inlineField('Reasoning', effort));
+    config.append(inlineField(t('models.reasoning'), effort));
   }
 
   const modes = modeChoices(model);
   let mode;
   if (modes.length) {
-    mode = modelSelect('mode', modes, 'Default', modeLabel);
-    mode.setAttribute('aria-label', `Mode for ${name}`);
+    mode = modelSelect('mode', modes, t('models.default'), modeLabel);
+    mode.setAttribute('aria-label', t('models.modeAria', { name }));
     mode.onchange = () => updateSetting('mode', mode.value);
-    config.append(inlineField('Mode', mode));
+    config.append(inlineField(t('models.mode'), mode));
   }
 
   const temperature = element('input', 'model-temperature-input');
@@ -159,8 +160,8 @@ function createCard(model, labels, callbacks) {
   temperature.min = '0';
   temperature.max = '2';
   temperature.step = '0.1';
-  temperature.placeholder = 'Default';
-  temperature.setAttribute('aria-label', `Temperature for ${name}`);
+  temperature.placeholder = t('models.default');
+  temperature.setAttribute('aria-label', t('models.tempAria', { name }));
   temperature.onchange = () => {
     const raw = temperature.value.trim();
     if (!raw) {
@@ -170,15 +171,15 @@ function createCard(model, labels, callbacks) {
     const parsed = Number(raw);
     if (Number.isFinite(parsed) && parsed >= 0) updateSetting('temperature', parsed);
   };
-  config.append(inlineField('Temp', temperature));
+  config.append(inlineField(t('models.temp'), temperature));
 
   const maxTokens = element('input', 'model-max-tokens-input');
   maxTokens.type = 'number';
   maxTokens.name = 'maxTokens';
   maxTokens.min = '1';
   maxTokens.step = '256';
-  maxTokens.placeholder = 'Default';
-  maxTokens.setAttribute('aria-label', `Maximum output tokens for ${name}`);
+  maxTokens.placeholder = t('models.default');
+  maxTokens.setAttribute('aria-label', t('models.maxTokensAria', { name }));
   maxTokens.onchange = () => {
     const raw = maxTokens.value.trim();
     if (!raw) {
@@ -188,7 +189,7 @@ function createCard(model, labels, callbacks) {
     const parsed = Number(raw);
     if (Number.isSafeInteger(parsed) && parsed > 0) updateSetting('maxTokens', parsed);
   };
-  config.append(inlineField('Max tokens', maxTokens));
+  config.append(inlineField(t('models.maxTokens'), maxTokens));
 
   const status = element('small', 'setup-reasoning-state');
   status.hidden = true;
@@ -203,6 +204,7 @@ function createCard(model, labels, callbacks) {
 
 export function setupModelPicker({ list, filter, all, clear, empty, summary, providers }, callbacks) {
   let catalogue;
+  let lastLocale = getLocale();
   let cards = [];
   let sections = [];
   let selected = [];
@@ -233,12 +235,12 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
     sections = [...grouped.values()].map(({ group, cards: groupCards }) => {
       const title = element('h4', 'setup-provider-section-title', group.label);
       const countEl = element('span', 'setup-provider-section-count',
-        `${groupCards.length} ${groupCards.length === 1 ? 'model' : 'models'}`);
+        tp('models.count', groupCards.length));
       const selectedEl = element('span', 'setup-provider-section-selected');
       selectedEl.hidden = true;
       const header = element('div', 'setup-provider-section-header', title, countEl, selectedEl);
       const grid = element('ul', 'setup-provider-section-grid', ...groupCards.map(item => item.card));
-      grid.setAttribute('aria-label', `${group.label} models`);
+      grid.setAttribute('aria-label', t('models.groupAria', { provider: group.label }));
       const sectionEl = element('li', 'setup-provider-section', header, grid);
       sectionEl.dataset.providerGroup = group.key;
       return { group, cards: groupCards, element: sectionEl, countEl, selectedEl };
@@ -269,7 +271,7 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
       return;
     }
     const defs = [
-      { key: 'all', label: 'All', count: cards.length },
+      { key: 'all', label: t('models.all'), count: cards.length },
       ...sections.map(section => ({ key: section.group.key, label: section.group.label, count: section.cards.length })),
     ];
     providerTabs = defs.map(group => {
@@ -304,13 +306,13 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
     for (const section of sections) {
       const count = section.cards.filter(item => selectedSet.has(item.model.id)).length;
       byGroup.set(section.group.key, count);
-      const text = count > 0 ? `${count} selected` : '';
+      const text = count > 0 ? t('setup.selectedCount', { count }) : '';
       if (section.selectedEl.textContent !== text) section.selectedEl.textContent = text;
       section.selectedEl.hidden = count === 0;
     }
     for (const tab of providerTabs) {
       const count = tab.key === 'all' ? selected.length : (byGroup.get(tab.key) ?? 0);
-      const text = count > 0 ? `${count} selected` : '';
+      const text = count > 0 ? t('setup.selectedCount', { count }) : '';
       if (tab.selectedEl.textContent !== text) tab.selectedEl.textContent = text;
       tab.selectedEl.hidden = count === 0;
     }
@@ -335,7 +337,7 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
       const total = section.cards.length;
       const countText = needle
         ? `${visibleInSection} / ${total}`
-        : `${total} ${total === 1 ? 'model' : 'models'}`;
+        : tp('models.count', total);
       if (section.countEl.textContent !== countText) section.countEl.textContent = countText;
     }
     empty.hidden = !catalogue || visible.length > 0;
@@ -357,8 +359,11 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
   };
 
   const update = (models, selection, settings, disabled) => {
-    if (catalogue !== models) {
+    const locale = getLocale();
+    if (catalogue !== models || lastLocale !== locale) {
       catalogue = models;
+      lastLocale = locale;
+      commonLevels = [];
       const labels = new Map(models.map(model => [model.id, model.label ?? model.id]));
       cards = models.map(model => createCard(model, labels, callbacks));
       buildSections();
@@ -401,16 +406,16 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
     advisory.hidden = comparison.states.size < 2 || (!comparison.mixed && !comparison.unconfirmed);
     advisory.classList.toggle('reasoning-mismatch', comparison.mixed);
     const text = advisory.hidden ? '' : [
-      comparison.mixed && 'Reasoning levels differ.',
-      comparison.unconfirmed && 'Some reasoning levels are unconfirmed.',
-      'You can still start the run.',
+      comparison.mixed && t('models.reasoningDiffer'),
+      comparison.unconfirmed && t('models.reasoningUnconfirmed'),
+      t('models.canStillStart'),
     ].filter(Boolean).join(' ');
     if (message.textContent !== text) message.textContent = text;
     const matches = advisory.hidden || locked ? [] : comparison.common;
     if (matches.length !== commonLevels.length || matches.some((level, index) => level !== commonLevels[index])) {
       commonLevels = matches;
       actions.replaceChildren(...matches.map(level => {
-        const button = element('button', '', `Match ${effortLabel(level)}`);
+        const button = element('button', '', t('models.matchEffort', { level: effortLabel(level) }));
         button.type = 'button';
         button.dataset.matchEffort = level;
         button.onclick = () => {
@@ -423,7 +428,7 @@ export function setupModelPicker({ list, filter, all, clear, empty, summary, pro
         return button;
       }));
     }
-    const label = `${selected.length} selected`;
+    const label = t('setup.selectedCount', { count: selected.length });
     if (summary.textContent !== label) summary.textContent = label;
     updateSelectionBadges();
     filterCards();

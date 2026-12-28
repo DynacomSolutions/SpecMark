@@ -1,4 +1,5 @@
 import { answerBlocks } from './runs.js';
+import { t, tp } from './i18n.js';
 
 const INLINE_TOKEN = /(!?)\[([^\[\]\n]+)\]\(([^\s()]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_(?!\w)/g;
 
@@ -51,7 +52,7 @@ function appendTable(answer, lines, headers, separators, index) {
   const wrapper = node('div', 'answer-table');
   wrapper.setAttribute('tabindex', '0');
   wrapper.setAttribute('role', 'region');
-  wrapper.setAttribute('aria-label', 'Response table');
+  wrapper.setAttribute('aria-label', t('rich.tableAria'));
   const table = node('table');
   const head = node('thead');
   const body = node('tbody');
@@ -175,26 +176,26 @@ function appendCodeBlock(answer, block, index, options) {
   wrapper.setAttribute('data-code-index', String(index));
   const header = node('div', 'code-header');
   const meta = node('div', 'code-meta');
-  meta.append(node('span', 'code-language', block.language || 'code'));
+  meta.append(node('span', 'code-language', block.language || t('rich.code')));
   const lineCount = block.text ? block.text.replace(/\r?\n$/, '').split(/\r\n?|\n/).length : 0;
-  meta.append(node('span', 'code-lines', `${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`));
+  meta.append(node('span', 'code-lines', tp('rich.lines', lineCount)));
   if (options.streaming && options.isLastCodeBlock) {
-    meta.append(node('span', 'code-streaming', 'Streaming…'));
+    meta.append(node('span', 'code-streaming', t('rich.streaming')));
   }
   header.append(meta);
 
   const actions = node('div', 'code-actions');
   if (options.showCopy) {
-    const copy = node('button', 'code-copy', 'Copy');
+    const copy = node('button', 'code-copy', t('rich.copy'));
     copy.setAttribute('type', 'button');
     copy.addEventListener?.('click', async () => {
       try {
         await navigator?.clipboard?.writeText(block.text);
-        copy.textContent = 'Copied';
-        options.onCopy?.('Code copied.');
-        setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+        copy.textContent = t('rich.copied');
+        options.onCopy?.(t('rich.codeCopied'));
+        setTimeout(() => { copy.textContent = t('rich.copy'); }, 1500);
       } catch {
-        copy.textContent = 'Copy';
+        copy.textContent = t('rich.copy');
       }
     });
     actions.append(copy);
@@ -203,13 +204,13 @@ function appendCodeBlock(answer, block, index, options) {
   if (lineCount > 12) {
     const initiallyExpanded = Boolean(options.expandedBlocks?.get(index));
     if (initiallyExpanded) wrapper.classList?.toggle('expanded', true);
-    const toggle = node('button', 'code-toggle', initiallyExpanded ? 'Collapse' : 'Expand');
+    const toggle = node('button', 'code-toggle', initiallyExpanded ? t('rich.collapse') : t('rich.expand'));
     toggle.setAttribute('type', 'button');
     toggle.setAttribute('aria-expanded', String(initiallyExpanded));
     toggle.addEventListener?.('click', () => {
       const expanded = wrapper.classList?.toggle('expanded') ?? false;
       toggle.setAttribute('aria-expanded', String(expanded));
-      toggle.textContent = expanded ? 'Collapse' : 'Expand';
+      toggle.textContent = expanded ? t('rich.collapse') : t('rich.expand');
       options.onToggleExpand?.(index, expanded);
     });
     actions.append(toggle);

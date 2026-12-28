@@ -1595,3 +1595,81 @@ dialog .criterion-description { grid-column: 1 / -1; margin: 0; }
     padding: .5rem .85rem;
   }
 }
+
+/* Language switcher */
+.lang-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--inset);
+  flex: none;
+}
+.lang-switcher .lang-option {
+  min-height: 1.75rem;
+  min-width: 2.3rem;
+  padding: .2rem .55rem;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--subtle);
+  background: transparent;
+  border: 0;
+  white-space: nowrap;
+}
+.lang-switcher .lang-option:hover:enabled {
+  color: var(--text);
+  background: var(--hover);
+}
+.lang-switcher .lang-option.is-active,
+.lang-switcher .lang-option[aria-pressed="true"] {
+  color: var(--accent-ink);
+  background: var(--accent-fill);
+}
+
+/* Thai typography, diacritic clearance, and wrapping tolerance */
+:root[lang="th"],
+[lang="th"] {
+  font-family: 'Noto Sans Thai', 'Sarabun', 'Prompt', Inter, 'Tahoma', 'Leelawadee UI', 'Thonburi', system-ui, sans-serif;
+  line-height: 1.7;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+:root[lang="th"] body,
+:root[lang="th"] p,
+:root[lang="th"] li,
+:root[lang="th"] dd,
+:root[lang="th"] dt,
+:root[lang="th"] .event-text,
+:root[lang="th"] .subtle {
+  line-height: 1.7;
+}
+:root[lang="th"] h1,
+:root[lang="th"] h2,
+:root[lang="th"] h3,
+:root[lang="th"] h4,
+:root[lang="th"] button,
+:root[lang="th"] summary,
+:root[lang="th"] select,
+:root[lang="th"] .state,
+:root[lang="th"] .badge,
+:root[lang="th"] .pill,
+:root[lang="th"] .setup-provider-pill,
+:root[lang="th"] .blind-review-candidate,
+:root[lang="th"] .blind-review-view-toggle,
+:root[lang="th"] .blind-review-progress,
+:root[lang="th"] .lang-option {
+  line-height: 1.45;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+:root[lang="th"] :is(.state, .badge, .pill, .setup-provider-pill, .blind-review-candidate, .blind-review-view-toggle, .lang-option) {
+  padding-block: max(.32rem, .25em);
+}
+:root[lang="th"] :is(.topbar, .setup-panel, .benchmarks-card, .benchmark-run, .lane, .blind-review-rail, .blind-review-stage, .scenario-card, .setup-model-card) {
+  min-width: 0;
+  overflow-x: clip;
+}

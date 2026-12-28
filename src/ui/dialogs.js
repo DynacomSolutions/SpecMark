@@ -1,6 +1,7 @@
 import { element, icon, action, renderAnswer } from './view.js';
 import { downloadArtifact, finalProduct, openInNewTab, productArtifactSpec } from './product.js';
-import { ratingLabels } from './runs.js';
+import { getRatingLabels } from './runs.js';
+import { t } from './i18n.js';
 
 function getDialogNodes() {
   return {
@@ -28,7 +29,8 @@ function optionElement(label, value) {
 }
 
 function candidateLabel(index) {
-  return index < 26 ? `Response ${String.fromCharCode(65 + index)}` : `Response ${index + 1}`;
+  const label = index < 26 ? String.fromCharCode(65 + index) : String(index + 1);
+  return t('blind.responseLabel', { label });
 }
 
 function seededShuffle(items, seedText) {
@@ -72,15 +74,15 @@ function buildBlindStage(candidate, run, onViewChange, onClose) {
   if (!availableViews.includes(candidate.view)) candidate.view = availableViews[0];
 
   const kindLabel = spec?.example
-    ? 'Concept preview'
-    : (hasHtml ? 'Interactive HTML' : (hasSvg ? 'SVG preview' : 'Text response'));
+    ? t('blind.kindConcept')
+    : (hasHtml ? t('blind.kindHtml') : (hasSvg ? t('blind.kindSvg') : t('blind.kindText')));
   const label = element('div', 'blind-review-stage-label',
     element('span', '', candidate.label),
     element('span', 'subtle', `· ${kindLabel}`));
 
   const actions = element('div', 'blind-review-stage-actions');
   if (hasHtml && hasSvg) {
-    for (const [view, text] of [['preview', 'Preview'], ['poster', 'Poster'], ['source', 'Source']]) {
+    for (const [view, text] of [['preview', t('blind.viewPreview')], ['poster', t('blind.viewPoster')], ['source', t('blind.viewSource')]]) {
       const button = element('button', 'blind-review-view-toggle', text);
       button.type = 'button';
       button.setAttribute('aria-pressed', String(candidate.view === view));
@@ -89,7 +91,7 @@ function buildBlindStage(candidate, run, onViewChange, onClose) {
     }
   } else if (hasArtifact) {
     const showingSource = candidate.view === 'source';
-    const toggle = element('button', 'blind-review-view-toggle', showingSource ? 'View preview' : 'View source');
+    const toggle = element('button', 'blind-review-view-toggle', showingSource ? t('blind.togglePreview') : t('blind.toggleSource'));
     toggle.type = 'button';
     toggle.setAttribute('aria-pressed', String(showingSource));
     toggle.addEventListener('click', () => onViewChange(showingSource ? 'preview' : 'source'));
@@ -103,8 +105,8 @@ function buildBlindStage(candidate, run, onViewChange, onClose) {
   }
   const mobileClose = element('button', 'blind-review-stage-close', icon('cross'));
   mobileClose.type = 'button';
-  mobileClose.setAttribute('aria-label', 'Close blind review');
-  mobileClose.title = 'Close blind review';
+  mobileClose.setAttribute('aria-label', t('blind.closeAria'));
+  mobileClose.title = t('blind.closeAria');
   mobileClose.addEventListener('click', onClose);
   actions.append(mobileClose);
 
@@ -117,13 +119,13 @@ function buildBlindStage(candidate, run, onViewChange, onClose) {
     body.append(element('div', 'blind-review-stage-text', sample));
   } else if (hasHtml && candidate.view === 'preview') {
     const frame = element('iframe', 'blind-review-stage-frame');
-    frame.title = `${candidate.label} interactive preview`;
+    frame.title = t('blind.interactivePreviewTitle', { label: candidate.label });
     frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
     frame.srcdoc = spec.html.toWellFormed();
     body.append(frame);
   } else if (hasSvg && (candidate.view === 'poster' || (!hasHtml && candidate.view === 'preview'))) {
     const image = element('img');
-    image.alt = `${candidate.label} static preview`;
+    image.alt = t('blind.staticPreviewAlt', { label: candidate.label });
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(spec.svg.toWellFormed());
     image.addEventListener('error', () => onViewChange('source'));
     body.append(element('div', 'blind-review-stage-svg', image));
@@ -134,7 +136,7 @@ function buildBlindStage(candidate, run, onViewChange, onClose) {
   }
 
   const stage = element('section', 'blind-review-stage', bar, body);
-  stage.setAttribute('aria-label', `${candidate.label} artefact preview`);
+  stage.setAttribute('aria-label', t('blind.stageAria', { label: candidate.label }));
   return stage;
 }
 
@@ -179,13 +181,13 @@ export function recordReview(answers, criteria, save, run, {
     if (workspace) workspace.hidden = false;
     dialog.removeEventListener('close', restoreWorkspace);
     workspace?.querySelector('.answer-review button')?.focus();
-    if (announcement) announcement.textContent = 'Blind review closed.';
+    if (announcement) announcement.textContent = t('blind.closed');
     if (!silent) onClose?.();
   };
   dialog.addEventListener('close', restoreWorkspace);
   if (workspace) workspace.hidden = true;
   dialog.classList.add('blind-review-dialog');
-  document.getElementById('dialogTitle')?.replaceChildren(icon('edit'), 'Blind review');
+  document.getElementById('dialogTitle')?.replaceChildren(icon('edit'), t('blind.title'));
 
   const closeDialog = ({ silent = false } = {}) => {
     if (saving && !silent) return;
@@ -194,27 +196,29 @@ export function recordReview(answers, criteria, save, run, {
   };
 
   function render() {
+    candidates.forEach((item, index) => { item.label = candidateLabel(index); });
+    document.getElementById('dialogTitle')?.replaceChildren(icon('edit'), t('blind.title'));
     const candidate = candidates[activeIndex];
     const savedCount = candidates.filter(item => item.saved).length;
     const hasAnotherUnsaved = candidates.some((item, index) => index !== activeIndex && !item.saved);
 
     const railClose = element('button', 'blind-review-close', icon('cross'));
     railClose.type = 'button';
-    railClose.setAttribute('aria-label', 'Close blind review');
-    railClose.title = 'Close blind review';
+    railClose.setAttribute('aria-label', t('blind.closeAria'));
+    railClose.title = t('blind.closeAria');
     railClose.disabled = saving;
     railClose.addEventListener('click', closeDialog);
 
     const railHeader = element('header', 'blind-review-rail-header',
       element('div', 'blind-review-title-group',
         icon('edit'),
-        element('h2', '', 'Blind review'),
-        element('span', 'blind-review-progress', `${savedCount} / ${candidates.length} saved`)),
+        element('h2', '', t('blind.title')),
+        element('span', 'blind-review-progress', t('blind.progress', { saved: savedCount, total: candidates.length }))),
       railClose);
 
     const candidateTabs = element('div', 'blind-review-candidates');
     candidateTabs.setAttribute('role', 'tablist');
-    candidateTabs.setAttribute('aria-label', 'Blind responses');
+    candidateTabs.setAttribute('aria-label', t('blind.responsesAria'));
     for (const [index, item] of candidates.entries()) {
       const tab = element('button', 'blind-review-candidate',
         element('span', '', item.label),
@@ -237,9 +241,10 @@ export function recordReview(answers, criteria, save, run, {
 
     const ratingInputs = new Map();
     const noteInputs = new Map();
+    const labels = getRatingLabels();
     const bodyControls = [
       element('p', 'subtle blind-review-guide',
-        criteria.length ? 'Rate each criterion from 1 (poor) to 5 (excellent).' : 'Rate the answer from 0 to 100.'),
+        criteria.length ? t('blind.guideCriteria') : t('blind.guideScore')),
     ];
 
     let scoreInput = null;
@@ -249,8 +254,8 @@ export function recordReview(answers, criteria, save, run, {
         const select = element('select');
         select.name = `rating:${check.id}`;
         select.required = true;
-        select.append(optionElement('Select a rating', ''), ...[1, 2, 3, 4, 5].map(value =>
-          optionElement(`${value} · ${ratingLabels[value - 1]}`, value)));
+        select.append(optionElement(t('blind.selectRating'), ''), ...[1, 2, 3, 4, 5].map(value =>
+          optionElement(`${value} · ${labels[value - 1]}`, value)));
         select.value = candidate.ratings[check.id] ?? '';
         select.addEventListener('change', () => { candidate.ratings[check.id] = select.value; });
         ratingInputs.set(check.id, select);
@@ -258,8 +263,8 @@ export function recordReview(answers, criteria, save, run, {
         const rating = element('label', 'field rating-field', check.label ?? check.id, select);
         rating.title = check.description ?? '';
 
-        const noteField = field(`${check.label ?? check.id} note`, `note:${check.id}`, candidate.notes[check.id] ?? '', {
-          multiline: true, rows: 2, placeholder: 'Optional note',
+        const noteField = field(t('blind.criterionNote', { label: check.label ?? check.id }), `note:${check.id}`, candidate.notes[check.id] ?? '', {
+          multiline: true, rows: 2, placeholder: t('review.notePlaceholder'),
         });
         noteField.classList.add('criterion-note');
         const noteTextarea = noteField.querySelector('textarea');
@@ -273,7 +278,7 @@ export function recordReview(answers, criteria, save, run, {
       }
       bodyControls.push(list);
     } else {
-      const scoreField = field('Score out of 100', 'score', candidate.score, {
+      const scoreField = field(t('blind.scoreOutOf100'), 'score', candidate.score, {
         type: 'number', min: '0', max: '100', step: 'any', required: true,
       });
       scoreInput = scoreField.querySelector('input');
@@ -281,13 +286,13 @@ export function recordReview(answers, criteria, save, run, {
       bodyControls.push(scoreField);
     }
 
-    const reviewerField = field('Reviewer', 'reviewer', reviewer, {
-      required: true, autocomplete: 'off', placeholder: 'Name or alias',
+    const reviewerField = field(t('blind.reviewer'), 'reviewer', reviewer, {
+      required: true, autocomplete: 'off', placeholder: t('review.nameOrAlias'),
     });
     const reviewerInput = reviewerField.querySelector('input');
     reviewerInput.addEventListener('input', () => { reviewer = reviewerInput.value; });
 
-    const reasonField = field(criteria.length ? 'Overall note (optional)' : 'Reason', 'reason', candidate.reason, {
+    const reasonField = field(criteria.length ? t('blind.overallNote') : t('blind.reason'), 'reason', candidate.reason, {
       required: !criteria.length, multiline: true, rows: 2,
     });
     const reasonInput = reasonField.querySelector('textarea');
@@ -298,9 +303,9 @@ export function recordReview(answers, criteria, save, run, {
 
     const error = element('p', 'dialog-error');
     error.setAttribute('role', 'alert');
-    const cancel = action('Close', 'cross', closeDialog);
+    const cancel = action(t('blind.close'), 'cross', closeDialog);
     cancel.disabled = saving;
-    const submit = element('button', 'primary', icon('check'), hasAnotherUnsaved ? 'Save and continue' : 'Save review');
+    const submit = element('button', 'primary', icon('check'), hasAnotherUnsaved ? t('review.saveAndContinue') : t('review.saveReview'));
     submit.type = 'submit';
     submit.disabled = saving;
     const railFooter = element('footer', 'blind-review-rail-footer',
@@ -308,7 +313,7 @@ export function recordReview(answers, criteria, save, run, {
       element('div', 'blind-review-footer-actions', cancel, submit));
 
     const rail = element('aside', 'blind-review-rail', railHeader, candidateTabs, railBody, railFooter);
-    rail.setAttribute('aria-label', 'Blind review form');
+    rail.setAttribute('aria-label', t('blind.formAria'));
 
     const stage = buildBlindStage(candidate, run, nextView => {
       if (candidate.view === nextView) return;
@@ -328,7 +333,7 @@ export function recordReview(answers, criteria, save, run, {
       candidate.reason = String(reasonInput.value ?? '');
       const reason = candidate.reason.trim();
       if (!reviewer || (!criteria.length && !reason)) {
-        error.textContent = criteria.length ? 'Enter a reviewer.' : 'Enter a reviewer and a reason.';
+        error.textContent = criteria.length ? t('blind.errReviewer') : t('blind.errReviewerAndReason');
         return;
       }
       const input = { modelId: candidate.answer.modelId, reviewer, ...(reason && { reason }) };
@@ -344,7 +349,7 @@ export function recordReview(answers, criteria, save, run, {
           if (rawNote.trim()) notes[id] = rawNote.trim();
         }
         if (Object.values(ratings).some(value => !Number.isInteger(value) || value < 1 || value > 5)) {
-          error.textContent = 'Rate every criterion from 1 to 5.';
+          error.textContent = t('blind.errRatings');
           return;
         }
         input.ratings = ratings;
@@ -354,7 +359,7 @@ export function recordReview(answers, criteria, save, run, {
         candidate.score = String(scoreInput?.value ?? candidate.score ?? '');
         const numericScore = Number(candidate.score);
         if (!Number.isFinite(numericScore) || numericScore < 0 || numericScore > 100) {
-          error.textContent = 'Enter a score from 0 to 100.';
+          error.textContent = t('blind.errScore');
           return;
         }
         input.score = numericScore;
@@ -382,7 +387,12 @@ export function recordReview(answers, criteria, save, run, {
           activeIndex = nextIndex;
           render();
           onCandidateChange?.(activeIndex + 1, candidates[activeIndex].view);
-          if (announcement) announcement.textContent = `Saved ${candidate.label}. Now reviewing ${candidates[nextIndex].label}.`;
+          if (announcement) {
+            announcement.textContent = t('blind.savedNextAnnounce', {
+              saved: candidate.label,
+              next: candidates[nextIndex].label,
+            });
+          }
         } else {
           dialog.close();
         }
@@ -420,6 +430,7 @@ export function recordReview(answers, criteria, save, run, {
       }
       if (changed) render();
     },
+    refresh: () => { if (!saving && dialog.open) render(); },
     close: closeDialog,
     isOpen: () => Boolean(dialog.open && dialog.classList.contains('blind-review-dialog')),
   };

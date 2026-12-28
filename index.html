@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -57,23 +57,27 @@
 
     <header class="topbar" id="topbar">
       <h1><svg class="icon brand" aria-hidden="true"><use href="#icon-mark"/></svg>SpecMark</h1>
-      <nav aria-label="Primary">
-        <button type="button" id="newRun" data-nav="setup" disabled title="New run">
-          <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span>New run</span>
+      <nav aria-label="Primary" data-i18n-aria-label="nav.primary">
+        <button type="button" id="newRun" data-nav="setup" disabled title="New run" data-i18n-title="nav.newRun">
+          <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span data-i18n="nav.newRun">New run</span>
         </button>
-        <button type="button" id="benchmarksNav" data-nav="benchmarks" disabled title="Benchmarks">
-          <svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg><span>Benchmarks</span>
+        <button type="button" id="benchmarksNav" data-nav="benchmarks" disabled title="Benchmarks" data-i18n-title="nav.benchmarks">
+          <svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg><span data-i18n="nav.benchmarks">Benchmarks</span>
         </button>
-        <button type="button" id="scenariosNav" data-nav="scenarios" disabled title="Scenarios">
-          <svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Scenarios</span>
+        <button type="button" id="scenariosNav" data-nav="scenarios" disabled title="Scenarios" data-i18n-title="nav.scenarios">
+          <svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg><span data-i18n="nav.scenarios">Scenarios</span>
         </button>
-        <button type="button" id="settingsNav" data-nav="settings" disabled title="Settings">
-          <svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg><span>Settings</span>
+        <button type="button" id="settingsNav" data-nav="settings" disabled title="Settings" data-i18n-title="nav.settings">
+          <svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg><span data-i18n="nav.settings">Settings</span>
         </button>
       </nav>
+      <div class="lang-switcher" role="group" aria-label="Language" data-i18n-aria-label="lang.label">
+        <button type="button" class="lang-option is-active" data-lang="en-GB" aria-pressed="true" aria-label="Switch language to English (UK)" data-i18n-aria-label="lang.switchToEn">EN</button>
+        <button type="button" class="lang-option" data-lang="th" aria-pressed="false" aria-label="Switch language to Thai" data-i18n-aria-label="lang.switchToTh">ไทย</button>
+      </div>
       <div class="session-controls" id="sessionControls" hidden>
         <span class="session-user" id="sessionUser" title=""></span>
-        <button type="button" id="signOut" title="Sign out">Sign out</button>
+        <button type="button" id="signOut" title="Sign out" data-i18n-title="nav.signOut" data-i18n="nav.signOut">Sign out</button>
       </div>
     </header>
 
@@ -84,82 +88,82 @@
             <svg class="icon brand" aria-hidden="true"><use href="#icon-mark"/></svg>
             <h2 id="authTitle">SpecMark</h2>
           </div>
-          <p class="auth-subtitle">Sign in with Tailscale to open the benchmark workspace.</p>
+          <p class="auth-subtitle" data-i18n="auth.subtitle">Sign in with Tailscale to open the benchmark workspace.</p>
           <div class="auth-error" id="authError" role="alert" hidden></div>
           <div class="auth-actions">
             <button type="button" id="tailscaleSignIn" class="primary auth-submit">
-              <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>Sign in with Tailscale</span>
+              <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span data-i18n="auth.signIn">Sign in with Tailscale</span>
             </button>
           </div>
-          <p class="subtle auth-hint" id="authHint">Connect this device to your Tailscale network to authenticate.</p>
+          <p class="subtle auth-hint" id="authHint" data-i18n="auth.hint">Connect this device to your Tailscale network to authenticate.</p>
         </div>
       </section>
-      <section id="setupScreen" aria-label="Benchmark setup">
+      <section id="setupScreen" aria-label="Benchmark setup" data-i18n-aria-label="setup.region">
         <form id="composer" aria-labelledby="setupTitle">
-          <h2 class="sr-only" id="setupTitle">New benchmark</h2>
+          <h2 class="sr-only" id="setupTitle" data-i18n="setup.title">New benchmark</h2>
           <div class="setup-grid">
             <section class="setup-column setup-brief" aria-labelledby="scenarioHeading">
-              <div class="setup-section-heading"><h3 class="setup-kicker" id="scenarioHeading">Scenario</h3><button type="button" id="browseScenarios" class="browse-scenarios">Browse scenarios <span aria-hidden="true">›</span></button></div>
+              <div class="setup-section-heading"><h3 class="setup-kicker" id="scenarioHeading" data-i18n="setup.scenario">Scenario</h3><button type="button" id="browseScenarios" class="browse-scenarios"><span data-i18n="setup.browseScenarios">Browse scenarios</span> <span aria-hidden="true">›</span></button></div>
               <label class="scenario-picker setup-scenario">
-                <span class="sr-only">Scenario</span>
+                <span class="sr-only" data-i18n="setup.scenario">Scenario</span>
                 <select id="scenario" disabled></select>
                 <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
               </label>
               <div id="scenarioFeature" class="scenario-feature" aria-live="polite"></div>
               <div class="scenario-step-heading">
-                <h4>Steps to run</h4>
+                <h4 data-i18n="setup.stepsToRun">Steps to run</h4>
                 <span id="scenarioScope" class="subtle" role="status"></span>
-                <button type="button" id="selectAllScenarioParts">Select all</button>
+                <button type="button" id="selectAllScenarioParts" data-i18n="setup.selectAll">Select all</button>
               </div>
-              <div id="scenarioParts" class="scenario-parts" role="group" aria-label="Steps to run"></div>
+              <div id="scenarioParts" class="scenario-parts" role="group" aria-label="Steps to run" data-i18n-aria-label="setup.stepsToRun"></div>
               <div class="prompt-composer">
                 <div class="prompt-heading">
-                  <label for="prompt">Prompt</label>
+                  <label for="prompt" data-i18n="setup.prompt">Prompt</label>
                   <span class="subtle" id="revision"></span>
-                  <span id="custom" hidden>Edited · Manual review</span>
-                  <button type="button" id="restore" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg>Restore</button>
-                  <button type="button" id="expand" aria-expanded="false" aria-controls="prompt" title="Expand prompt" aria-label="Expand prompt"><svg class="icon" aria-hidden="true"><use href="#icon-expand"/></svg></button>
+                  <span id="custom" hidden data-i18n="setup.editedManualReview">Edited · Manual review</span>
+                  <button type="button" id="restore" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span data-i18n="setup.restore">Restore</span></button>
+                  <button type="button" id="expand" aria-expanded="false" aria-controls="prompt" title="Expand prompt" aria-label="Expand prompt" data-i18n-title="setup.expandPrompt" data-i18n-aria-label="setup.expandPrompt"><svg class="icon" aria-hidden="true"><use href="#icon-expand"/></svg></button>
                 </div>
-                <textarea id="prompt" required disabled rows="9" spellcheck="false" placeholder="Choose a scenario or write a shared prompt"></textarea>
+                <textarea id="prompt" required disabled rows="9" spellcheck="false" placeholder="Choose a scenario or write a shared prompt" data-i18n-placeholder="setup.promptPlaceholder"></textarea>
               </div>
               <div class="setup-checks">
                 <button type="button" id="criteria" aria-expanded="true" aria-controls="checklist" disabled>
-                  <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks">Acceptance checks</span>
+                  <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="checks" data-i18n="setup.acceptanceChecks">Acceptance checks</span>
                   <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
                 </button>
-                <section id="checklist" aria-label="Acceptance criteria"></section>
+                <section id="checklist" aria-label="Acceptance criteria" data-i18n-aria-label="setup.acceptanceCriteria"></section>
               </div>
             </section>
             <section class="setup-column setup-models" aria-labelledby="modelsHeading">
               <div class="setup-section-heading">
-                <h3 class="setup-kicker" id="modelsHeading">Models</h3>
+                <h3 class="setup-kicker" id="modelsHeading" data-i18n="setup.models">Models</h3>
                 <span class="subtle" id="modelSelectionSummary" role="status"></span>
-                <button type="button" id="refreshModels" class="refresh-models-button" title="Refresh models from gateway" hidden disabled>
-                  <svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span>Refresh</span>
+                <button type="button" id="refreshModels" class="refresh-models-button" title="Refresh models from gateway" data-i18n-title="setup.refreshModelsTitle" hidden disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span data-i18n="setup.refresh">Refresh</span>
                 </button>
               </div>
               <div class="setup-model-tools">
-                <label class="setup-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">Filter models</span><input id="modelFilter" type="search" placeholder="Filter models" autocomplete="off" disabled></label>
-                <button type="button" id="selectAllModels" disabled>Select all</button>
-                <button type="button" id="clearModels" disabled>Clear</button>
+                <label class="setup-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only" data-i18n="setup.filterModels">Filter models</span><input id="modelFilter" type="search" placeholder="Filter models" data-i18n-placeholder="setup.filterModels" autocomplete="off" disabled></label>
+                <button type="button" id="selectAllModels" disabled data-i18n="setup.selectAll">Select all</button>
+                <button type="button" id="clearModels" disabled data-i18n="setup.clear">Clear</button>
               </div>
-              <div id="modelProviderFilters" class="setup-provider-filters" role="tablist" aria-label="Filter models by provider" hidden></div>
-              <ul id="setupModelList" class="setup-model-list" aria-label="Available models"></ul>
-              <p id="modelFilterEmpty" class="subtle" hidden>No matching models.</p>
+              <div id="modelProviderFilters" class="setup-provider-filters" role="tablist" aria-label="Filter models by provider" data-i18n-aria-label="setup.filterModelsByProvider" hidden></div>
+              <ul id="setupModelList" class="setup-model-list" aria-label="Available models" data-i18n-aria-label="setup.availableModels"></ul>
+              <p id="modelFilterEmpty" class="subtle" hidden data-i18n="setup.noMatchingModels">No matching models.</p>
             </section>
             <section class="setup-run-settings" aria-labelledby="runSettingsHeading">
-              <h3 class="setup-kicker" id="runSettingsHeading">Run settings</h3>
-              <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
+              <h3 class="setup-kicker" id="runSettingsHeading" data-i18n="setup.runSettings">Run settings</h3>
+              <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person." data-i18n-title="setup.answerAutomaticallyTitle">
                 <input type="checkbox" id="answerAutomatically" aria-describedby="questionModeHelp" checked disabled>
-                <span>Answer automatically</span>
+                <span data-i18n="setup.answerAutomatically">Answer automatically</span>
               </label>
-              <p id="questionModeHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
+              <p id="questionModeHelp" class="subtle" data-i18n="setup.questionHelpAuto">Routine questions are answered automatically. Approvals still need you.</p>
             </section>
           </div>
           <div class="controls setup-actions">
-            <button type="button" id="settings" disabled><svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg>Settings</button>
-            <button type="button" id="resumeRun" hidden><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg>Open current run</button>
-            <button type="submit" class="primary" id="runButton" aria-keyshortcuts="Control+Enter Meta+Enter" disabled><svg class="icon" aria-hidden="true"><use href="#icon-run"/></svg>Start</button>
+            <button type="button" id="settings" disabled><svg class="icon" aria-hidden="true"><use href="#icon-manage"/></svg><span data-i18n="nav.settings">Settings</span></button>
+            <button type="button" id="resumeRun" hidden><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span data-i18n="setup.openCurrentRun">Open current run</span></button>
+            <button type="submit" class="primary" id="runButton" aria-keyshortcuts="Control+Enter Meta+Enter" disabled><svg class="icon" aria-hidden="true"><use href="#icon-run"/></svg><span data-i18n="setup.start">Start</span></button>
           </div>
         </form>
       </section>
@@ -168,35 +172,35 @@
         <header class="page-header">
           <div class="page-header-copy">
             <div class="page-title-row">
-              <h2 id="benchmarksTitle">Benchmarks</h2>
+              <h2 id="benchmarksTitle" data-i18n="benchmarks.title">Benchmarks</h2>
               <span id="benchmarksCount" class="page-count-badge" role="status"></span>
             </div>
-            <p id="benchmarksSubtitle" class="subtle">Previous benchmark runs and reviews</p>
+            <p id="benchmarksSubtitle" class="subtle" data-i18n="benchmarks.subtitleLive">Previous benchmark runs and reviews</p>
           </div>
           <div class="page-header-actions">
-            <button type="button" id="benchmarksRefresh" title="Refresh benchmarks">
-              <svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span>Refresh</span>
+            <button type="button" id="benchmarksRefresh" title="Refresh benchmarks" data-i18n-title="benchmarks.refreshTitle">
+              <svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span data-i18n="setup.refresh">Refresh</span>
             </button>
             <button type="button" id="benchmarksNewRun" class="primary">
-              <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span>New run</span>
+              <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span data-i18n="nav.newRun">New run</span>
             </button>
           </div>
         </header>
-        <div class="benchmarks-toolbar" role="search" aria-label="Filter benchmarks">
+        <div class="benchmarks-toolbar" role="search" aria-label="Filter benchmarks" data-i18n-aria-label="benchmarks.filterAria">
           <label class="page-search">
             <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
-            <span class="sr-only">Search benchmarks</span>
-            <input id="benchmarksSearch" type="search" placeholder="Search by scenario, model, or run ID" autocomplete="off">
+            <span class="sr-only" data-i18n="benchmarks.searchLabel">Search benchmarks</span>
+            <input id="benchmarksSearch" type="search" placeholder="Search by scenario, model, or run ID" data-i18n-placeholder="benchmarks.searchPlaceholder" autocomplete="off">
           </label>
           <label class="benchmarks-select-field">
-            <span class="sr-only">Filter by status</span>
+            <span class="sr-only" data-i18n="benchmarks.filterByStatus">Filter by status</span>
             <select id="benchmarksStatus"></select>
           </label>
           <label class="benchmarks-select-field">
-            <span class="sr-only">Filter by scenario</span>
+            <span class="sr-only" data-i18n="benchmarks.filterByScenario">Filter by scenario</span>
             <select id="benchmarksScenario"></select>
           </label>
-          <button type="button" id="benchmarksClearFilters" hidden>Clear filters</button>
+          <button type="button" id="benchmarksClearFilters" hidden data-i18n="benchmarks.clearFilters">Clear filters</button>
         </div>
         <div id="benchmarksList" class="benchmarks-list" aria-live="polite"></div>
       </section>
@@ -204,21 +208,21 @@
         <header class="page-header">
           <div class="page-header-copy">
             <div class="page-title-row">
-              <button type="button" id="closeScenarioLibrary" class="page-back-button" title="Back to setup">
-                <svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg><span>Setup</span>
+              <button type="button" id="closeScenarioLibrary" class="page-back-button" title="Back to setup" data-i18n-title="scenarios.backTitle">
+                <svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg><span data-i18n="scenarios.backLabel">Setup</span>
               </button>
-              <h2 id="scenarioLibraryTitle">Scenarios</h2>
+              <h2 id="scenarioLibraryTitle" data-i18n="scenarios.title">Scenarios</h2>
             </div>
-            <p class="subtle">Choose a benchmark brief to load into setup.</p>
+            <p class="subtle" data-i18n="scenarios.subtitle">Choose a benchmark brief to load into setup.</p>
           </div>
         </header>
         <div class="scenarios-toolbar">
           <label class="page-search">
             <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
-            <span class="sr-only">Search scenarios</span>
-            <input id="scenarioLibrarySearch" type="search" placeholder="Search scenarios and steps" autocomplete="off">
+            <span class="sr-only" data-i18n="scenarios.searchLabel">Search scenarios</span>
+            <input id="scenarioLibrarySearch" type="search" placeholder="Search scenarios and steps" data-i18n-placeholder="scenarios.searchPlaceholder" autocomplete="off">
           </label>
-          <div id="scenarioCategories" class="scenario-categories" role="group" aria-label="Scenario category"></div>
+          <div id="scenarioCategories" class="scenario-categories" role="group" aria-label="Scenario category" data-i18n-aria-label="scenarios.categoryAria"></div>
         </div>
         <div id="scenarioChoices" class="scenario-choices"></div>
       </section>
@@ -226,101 +230,101 @@
         <header class="page-header">
           <div class="page-header-copy">
             <div class="page-title-row">
-              <button type="button" id="settingsBack" class="page-back-button" title="Back to setup">
-                <svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg><span>Setup</span>
+              <button type="button" id="settingsBack" class="page-back-button" title="Back to setup" data-i18n-title="scenarios.backTitle">
+                <svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg><span data-i18n="scenarios.backLabel">Setup</span>
               </button>
-              <h2 id="settingsPageTitle">Settings</h2>
+              <h2 id="settingsPageTitle" data-i18n="settings.title">Settings</h2>
             </div>
-            <p class="subtle">Configure question handling, replay playback speed, and shared model defaults.</p>
+            <p class="subtle" data-i18n="settings.subtitle">Configure question handling, replay playback speed, and shared model defaults.</p>
           </div>
         </header>
         <form id="settingsForm" class="settings-form">
           <fieldset class="settings-card">
-            <legend>Question handling</legend>
-            <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person.">
+            <legend data-i18n="settings.questionHandling">Question handling</legend>
+            <label class="question-mode" title="Resolve routine clarifications automatically. Approvals still require a person." data-i18n-title="setup.answerAutomaticallyTitle">
               <input type="checkbox" id="settingsAutoAnswer" name="autoAnswer" checked>
-              <span>Answer routine questions automatically</span>
+              <span data-i18n="settings.autoAnswerLabel">Answer routine questions automatically</span>
             </label>
-            <p id="settingsQuestionHelp" class="subtle">Routine questions are answered automatically. Approvals still need you.</p>
+            <p id="settingsQuestionHelp" class="subtle" data-i18n="setup.questionHelpAuto">Routine questions are answered automatically. Approvals still need you.</p>
           </fieldset>
           <fieldset id="settingsReplayGroup" class="settings-card">
-            <legend>Replay playback</legend>
+            <legend data-i18n="settings.replayPlayback">Replay playback</legend>
             <label class="field">
-              <span>Playback speed (×)</span>
+              <span data-i18n="settings.playbackSpeed">Playback speed (×)</span>
               <input id="settingsSpeed" name="speed" type="number" min="0.1" step="any" value="1" required>
             </label>
-            <p class="subtle">Controls how fast simulated replays advance when running without a live gateway.</p>
+            <p class="subtle" data-i18n="settings.replayHelp">Controls how fast simulated replays advance when running without a live gateway.</p>
           </fieldset>
           <fieldset class="settings-card">
-            <legend>Shared model defaults</legend>
+            <legend data-i18n="settings.sharedDefaults">Shared model defaults</legend>
             <div class="settings-grid">
               <label class="field">
-                <span>Temperature</span>
-                <input id="settingsTemperature" name="temperature" type="number" min="0" step="any" placeholder="Provider default">
+                <span data-i18n="settings.temperature">Temperature</span>
+                <input id="settingsTemperature" name="temperature" type="number" min="0" step="any" placeholder="Provider default" data-i18n-placeholder="settings.providerDefault">
               </label>
               <label class="field">
-                <span>Maximum output tokens</span>
-                <input id="settingsMaxTokens" name="maxTokens" type="number" min="1" step="1" placeholder="Provider default">
+                <span data-i18n="settings.maxOutputTokens">Maximum output tokens</span>
+                <input id="settingsMaxTokens" name="maxTokens" type="number" min="1" step="1" placeholder="Provider default" data-i18n-placeholder="settings.providerDefault">
               </label>
               <label class="field">
-                <span>Route deadline (ms)</span>
-                <input id="settingsDeadlineMs" name="deadlineMs" type="number" min="1" step="1" placeholder="Provider default">
+                <span data-i18n="settings.routeDeadline">Route deadline (ms)</span>
+                <input id="settingsDeadlineMs" name="deadlineMs" type="number" min="1" step="1" placeholder="Provider default" data-i18n-placeholder="settings.providerDefault">
               </label>
               <label class="field">
-                <span>Request timeout (ms)</span>
-                <input id="settingsTimeoutMs" name="timeoutMs" type="number" min="1" step="1" placeholder="Provider default">
+                <span data-i18n="settings.requestTimeout">Request timeout (ms)</span>
+                <input id="settingsTimeoutMs" name="timeoutMs" type="number" min="1" step="1" placeholder="Provider default" data-i18n-placeholder="settings.providerDefault">
               </label>
               <label class="field">
-                <span>Route spend stop (USD)</span>
-                <input id="settingsMaxCostUsd" name="maxCostUsd" type="number" min="0" step="any" placeholder="Provider default">
+                <span data-i18n="settings.routeSpendStop">Route spend stop (USD)</span>
+                <input id="settingsMaxCostUsd" name="maxCostUsd" type="number" min="0" step="any" placeholder="Provider default" data-i18n-placeholder="settings.providerDefault">
               </label>
             </div>
-            <p class="subtle">Per-model settings on Setup override these defaults. The spend stop checks known cost between requests.</p>
+            <p class="subtle" data-i18n="settings.sharedHelp">Per-model settings on Setup override these defaults. The spend stop checks known cost between requests.</p>
           </fieldset>
           <p id="settingsError" class="dialog-error" role="alert"></p>
           <p id="settingsStatus" class="settings-status subtle" role="status"></p>
           <div class="settings-actions">
-            <button type="button" id="settingsReset">Reset defaults</button>
+            <button type="button" id="settingsReset" data-i18n="settings.resetDefaults">Reset defaults</button>
             <button type="submit" id="settingsSave" class="primary">
-              <svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span>Save settings</span>
+              <svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span data-i18n="settings.saveSettings">Save settings</span>
             </button>
           </div>
         </form>
       </section>
-      <section id="runScreen" aria-label="Run results" hidden>
+      <section id="runScreen" aria-label="Run results" data-i18n-aria-label="run.region" hidden>
         <div class="run-toolbar">
           <div class="run-heading" id="runHeader">
-            <button id="backToSetup" type="button" title="Back to setup"><svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg>Setup</button>
+            <button id="backToSetup" type="button" title="Back to setup" data-i18n-title="run.backToSetupTitle"><svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg><span data-i18n="run.backToSetup">Setup</span></button>
             <h2 id="runSummary"></h2>
             <div class="run-state">
-              <span id="status" role="status">Connecting…</span>
+              <span id="status" role="status" data-i18n="status.connecting">Connecting…</span>
               <span id="mode" class="mode"></span>
             </div>
             <span id="runTiming" class="subtle" hidden></span>
             <button type="button" id="waitingQuestions" aria-controls="lanes" hidden></button>
-            <button type="button" id="runCancel" hidden>Cancel run</button>
-            <button type="button" id="runRetry" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span>Retry failed</span></button>
-            <details id="runPromptDetails"><summary><svg class="icon" aria-hidden="true"><use href="#icon-message"/></svg>Shared prompt<svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><p id="runPrompt" tabindex="0"></p></details>
+            <button type="button" id="runCancel" hidden data-i18n="run.cancelRun">Cancel run</button>
+            <button type="button" id="runRetry" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span data-i18n="run.retryFailed">Retry failed</span></button>
+            <details id="runPromptDetails"><summary><svg class="icon" aria-hidden="true"><use href="#icon-message"/></svg><span data-i18n="run.sharedPrompt">Shared prompt</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><p id="runPrompt" tabindex="0"></p></details>
             <div id="navigation" hidden>
-              <button id="previous" aria-label="Previous model" title="Previous model"><svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg></button>
-              <button id="next" aria-label="Next model" title="Next model"><svg class="icon" aria-hidden="true"><use href="#icon-next"/></svg></button>
+              <button id="previous" aria-label="Previous model" title="Previous model" data-i18n-aria-label="run.previousModel" data-i18n-title="run.previousModel"><svg class="icon" aria-hidden="true"><use href="#icon-previous"/></svg></button>
+              <button id="next" aria-label="Next model" title="Next model" data-i18n-aria-label="run.nextModel" data-i18n-title="run.nextModel"><svg class="icon" aria-hidden="true"><use href="#icon-next"/></svg></button>
             </div>
           </div>
         </div>
-        <div class="lanes" id="lanes" role="region" aria-label="Model transcripts" tabindex="0"></div>
-        <section class="benchmark" id="benchmark" aria-label="Benchmark results" hidden></section>
+        <div class="lanes" id="lanes" role="region" aria-label="Model transcripts" data-i18n-aria-label="run.modelTranscripts" tabindex="0"></div>
+        <section class="benchmark" id="benchmark" aria-label="Benchmark results" data-i18n-aria-label="run.benchmarkResults" hidden></section>
       </section>
     </main>
 
     <dialog id="dialog" aria-labelledby="dialogTitle">
       <header>
         <h2 id="dialogTitle"></h2>
-        <button id="dismiss" aria-label="Close dialog" title="Close dialog"><svg class="icon" aria-hidden="true"><use href="#icon-cross"/></svg></button>
+        <button id="dismiss" aria-label="Close dialog" title="Close dialog" data-i18n-aria-label="dialog.closeAria" data-i18n-title="dialog.closeAria"><svg class="icon" aria-hidden="true"><use href="#icon-cross"/></svg></button>
       </header>
       <form id="dialogForm"></form>
     </dialog>
     <div id="announcement" class="sr-only" role="status"></div>
-    <noscript>Enable JavaScript to select a scenario and compare responses.</noscript>
+    <noscript>Enable JavaScript to select a scenario and compare responses. / กรุณาเปิดใช้งาน JavaScript เพื่อเลือกสถานการณ์และเปรียบเทียบคำตอบ</noscript>
     <script type="module" src="/src/app.js"></script>
   </body>
 </html>

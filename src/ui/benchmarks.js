@@ -1,21 +1,19 @@
 import { element, icon, stateLabel } from './view.js';
 import { duration, hasRetryableLanes, isLaneTruncated, runSpendText, wallMs } from './runs.js';
+import { formatDateTimeIntl, t, tp } from './i18n.js';
 
-const STATUS_OPTIONS = [
-  ['all', 'All statuses'],
-  ['completed', 'Completed'],
-  ['running', 'Running'],
-  ['queued', 'Queued'],
-  ['partial', 'Partial'],
-  ['failed', 'Failed'],
-  ['cancelled', 'Cancelled'],
+const STATUS_OPTION_KEYS = [
+  ['all', 'benchmarks.allStatuses'],
+  ['completed', 'status.completedFilter'],
+  ['running', 'status.running'],
+  ['queued', 'status.queued'],
+  ['partial', 'status.partial'],
+  ['failed', 'status.failed'],
+  ['cancelled', 'status.cancelled'],
 ];
 
 function formatTimestamp(iso) {
-  if (!iso) return '—';
-  const time = Date.parse(iso);
-  if (!Number.isFinite(time)) return '—';
-  return new Date(time).toLocaleString(undefined, {
+  return formatDateTimeIntl(iso, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -69,7 +67,10 @@ export function createBenchmarksView(elements, callbacks) {
   let retryingRunId = null;
   let filters = { q: '', status: 'all', scenario: '' };
 
-  function syncScenarioOptions(scenarios = []) {
+  let knownScenarios = [];
+
+  function syncScenarioOptions(scenarios = knownScenarios) {
+    knownScenarios = scenarios;
     if (!elements.scenarioFilter) return;
     const current = filters.scenario;
     const seen = new Map();
@@ -81,7 +82,7 @@ export function createBenchmarksView(elements, callbacks) {
         seen.set(run.scenario.id, run.scenario.title ?? run.scenario.id);
       }
     }
-    const options = [new Option('All scenarios', '')];
+    const options = [new Option(t('benchmarks.allScenarios'), '')];
     for (const [id, title] of seen.entries()) {
       options.push(new Option(`${id} · ${title}`, id));
     }
@@ -91,10 +92,8 @@ export function createBenchmarksView(elements, callbacks) {
 
   function syncStatusOptions() {
     if (!elements.statusFilter) return;
-    if (!elements.statusFilter.options.length) {
-      elements.statusFilter.replaceChildren(...STATUS_OPTIONS.map(([value, label]) => new Option(label, value)));
-    }
-    elements.statusFilter.value = STATUS_OPTIONS.some(([value]) => value === filters.status) ? filters.status : 'all';
+    elements.statusFilter.replaceChildren(...STATUS_OPTION_KEYS.map(([value, key]) => new Option(t(key), value)));
+    elements.statusFilter.value = STATUS_OPTION_KEYS.some(([value]) => value === filters.status) ? filters.status : 'all';
   }
 
   function updateClearButton() {
@@ -105,25 +104,26 @@ export function createBenchmarksView(elements, callbacks) {
 
   function render() {
     syncStatusOptions();
+    syncScenarioOptions();
     if (elements.search && elements.search.value !== filters.q) {
       elements.search.value = filters.q;
     }
     if (elements.subtitle) {
       elements.subtitle.textContent = liveMode
-        ? 'Previous benchmark runs and reviews'
-        : 'Simulated benchmark runs saved in this browser';
+        ? t('benchmarks.subtitleLive')
+        : t('benchmarks.subtitleReplay');
     }
     updateClearButton();
 
     if (loading) {
-      if (elements.count) elements.count.textContent = 'Loading…';
-      elements.list.replaceChildren(element('p', 'benchmarks-state subtle', 'Loading benchmarks…'));
+      if (elements.count) elements.count.textContent = t('benchmarks.loadingBadge');
+      elements.list.replaceChildren(element('p', 'benchmarks-state subtle', t('benchmarks.loadingList')));
       return;
     }
 
     if (errorMessage) {
       if (elements.count) elements.count.textContent = '';
-      const retry = element('button', '', icon('reset'), 'Retry');
+      const retry = element('button', '', icon('reset'), t('benchmarks.retry'));
       retry.type = 'button';
       retry.onclick = () => callbacks.onRefresh?.();
       elements.list.replaceChildren(
@@ -137,30 +137,30 @@ export function createBenchmarksView(elements, callbacks) {
     const filtered = filterBenchmarkRuns(runs, filters);
     if (elements.count) {
       if (!runs.length) {
-        elements.count.textContent = '0 runs';
+        elements.count.textContent = t('benchmarks.runCountZero');
       } else if (filtered.length === runs.length) {
-        elements.count.textContent = `${runs.length} ${runs.length === 1 ? 'run' : 'runs'}`;
+        elements.count.textContent = tp('benchmarks.runCount', runs.length);
       } else {
-        elements.count.textContent = `${filtered.length} of ${runs.length} runs`;
+        elements.count.textContent = t('benchmarks.runCountFiltered', { filtered: filtered.length, total: runs.length });
       }
     }
 
     if (!runs.length) {
-      const startBtn = element('button', 'primary', icon('plus'), 'Start a benchmark');
+      const startBtn = element('button', 'primary', icon('plus'), t('benchmarks.startBenchmark'));
       startBtn.type = 'button';
       startBtn.onclick = () => callbacks.onNewRun?.();
       elements.list.replaceChildren(
         element('div', 'benchmarks-empty',
           element('p', 'subtle', liveMode
-            ? 'No benchmarks have been run yet.'
-            : 'No simulated benchmarks saved yet. Start a replay to see it here.'),
+            ? t('benchmarks.emptyLive')
+            : t('benchmarks.emptyReplay')),
           startBtn),
       );
       return;
     }
 
     if (!filtered.length) {
-      const clearBtn = element('button', '', 'Clear filters');
+      const clearBtn = element('button', '', t('benchmarks.clearFilters'));
       clearBtn.type = 'button';
       clearBtn.onclick = () => {
         filters = { q: '', status: 'all', scenario: '' };
@@ -172,14 +172,14 @@ export function createBenchmarksView(elements, callbacks) {
       };
       elements.list.replaceChildren(
         element('div', 'benchmarks-empty',
-          element('p', 'subtle', 'No benchmarks match the current filters.'),
+          element('p', 'subtle', t('benchmarks.emptyFiltered')),
           clearBtn),
       );
       return;
     }
 
     const cards = filtered.map(run => {
-      const title = run.scenario?.title ?? run.scenario?.id ?? 'Benchmark run';
+      const title = run.scenario?.title ?? run.scenario?.id ?? t('benchmarks.defaultTitle');
       const scenarioMeta = [run.scenario?.id, run.scenario?.version ? `v${run.scenario.version}` : '']
         .filter(Boolean).join(' · ');
       const modelIds = Array.isArray(run.modelIds) ? run.modelIds : [];
@@ -189,8 +189,7 @@ export function createBenchmarksView(elements, callbacks) {
       const elapsed = runDurationSummary(run);
       const metaItems = [
         element('span', 'benchmark-run-meta-item', icon('clock'), formatTimestamp(run.createdAt)),
-        element('span', 'benchmark-run-meta-item', icon('model'),
-          `${modelIds.length} ${modelIds.length === 1 ? 'model' : 'models'}`),
+        element('span', 'benchmark-run-meta-item', icon('model'), tp('benchmarks.modelCount', modelIds.length)),
         elapsed && element('span', 'benchmark-run-meta-item', icon('activity'), elapsed),
         spend && element('span', 'benchmark-run-meta-item', icon('cost'), spend),
       ].filter(Boolean);
@@ -202,7 +201,7 @@ export function createBenchmarksView(elements, callbacks) {
           scenarioMeta && element('small', 'benchmark-run-code', scenarioMeta),
           element('strong', '', title)),
         element('div', 'benchmark-run-statuses',
-          hasTruncated && element('span', 'truncation-badge', 'Truncated'),
+          hasTruncated && element('span', 'truncation-badge', t('benchmarks.truncated')),
           stateLabel(run.status)));
 
       const metaRow = element('div', 'benchmark-run-meta', ...metaItems);
@@ -217,7 +216,7 @@ export function createBenchmarksView(elements, callbacks) {
         try {
           await callbacks.onSelectRun?.(run);
         } catch (error) {
-          errorMessage = error?.message || 'Could not open this benchmark run.';
+          errorMessage = error?.message || t('benchmarks.openError');
           render();
         } finally {
           selecting = false;
@@ -229,11 +228,11 @@ export function createBenchmarksView(elements, callbacks) {
       if (liveMode && callbacks.onRetryRun && hasRetryableLanes(run)) {
         const isRetrying = retryingRunId === run.id;
         const retryBtn = element('button', 'benchmark-run-retry', icon('reset'),
-          element('span', '', isRetrying ? 'Retrying…' : 'Retry'));
+          element('span', '', isRetrying ? t('benchmarks.retrying') : t('benchmarks.retry')));
         retryBtn.type = 'button';
         retryBtn.dataset.retryRunId = run.id;
-        retryBtn.title = `Retry failed lanes in ${title}`;
-        retryBtn.setAttribute('aria-label', `Retry ${title}`);
+        retryBtn.title = t('benchmarks.retryRunTitle', { title });
+        retryBtn.setAttribute('aria-label', t('benchmarks.retryRunAria', { title }));
         retryBtn.disabled = Boolean(selecting || retryingRunId);
         retryBtn.onclick = async () => {
           if (selecting || retryingRunId) return;
@@ -242,7 +241,7 @@ export function createBenchmarksView(elements, callbacks) {
           try {
             await callbacks.onRetryRun(run);
           } catch (error) {
-            errorMessage = error?.message || 'Could not retry this benchmark run.';
+            errorMessage = error?.message || t('benchmarks.retryError');
           } finally {
             retryingRunId = null;
             render();
@@ -325,9 +324,10 @@ export function createBenchmarksView(elements, callbacks) {
     },
     setError(message, { live } = {}) {
       loading = false;
-      errorMessage = message || 'Could not load benchmarks.';
+      errorMessage = message || t('benchmarks.loadError');
       if (live !== undefined) liveMode = Boolean(live);
       render();
     },
+    render,
   };
 }

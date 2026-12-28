@@ -1,4 +1,5 @@
 import { duration, isActive } from './runs.js';
+import { t, tp } from './i18n.js';
 
 export function pendingQuestions(run) {
   return isActive(run) ? run.pendingQuestions ?? [] : [];
@@ -17,30 +18,35 @@ export function waitingForRun(run) {
 // Describe recorded progress without inferring provider state from missing events.
 export function workStatus(run) {
   if (!run) return '';
-  if (waitingForRun(run)) return 'Whole run stalled while waiting for an answer.';
-  if (run.lanes?.some(lane => waitingForLane(run, lane))) return 'Work continued while another lane waited for an answer.';
+  if (waitingForRun(run)) return t('question.status.stalled');
+  if (run.lanes?.some(lane => waitingForLane(run, lane))) return t('question.status.continued');
   if (!isActive(run) && Number.isFinite(run.humanWaitMs) && run.humanWaitMs > 0) {
     return Number.isFinite(run.activeMs) && run.activeMs > 0
-      ? 'Work continued before the run closed.' : 'Whole run stalled before it closed.';
+      ? t('question.status.continuedClosed') : t('question.status.stalledClosed');
   }
-  if (!isActive(run) && Number.isFinite(run.activeMs)) return 'Run closed after recorded work.';
+  if (!isActive(run) && Number.isFinite(run.activeMs)) return t('question.status.closed');
   return '';
 }
 
 export function timingText(record) {
   return [
-    Number.isFinite(record?.elapsedMs) && `Elapsed ${duration(record.elapsedMs)}`,
-    Number.isFinite(record?.activeMs) && `Active ${duration(record.activeMs)}`,
-    Number.isFinite(record?.humanWaitMs) && `User wait ${duration(record.humanWaitMs)}`,
+    Number.isFinite(record?.elapsedMs) && t('question.elapsed', { duration: duration(record.elapsedMs) }),
+    Number.isFinite(record?.activeMs) && t('question.active', { duration: duration(record.activeMs) }),
+    Number.isFinite(record?.humanWaitMs) && t('question.userWait', { duration: duration(record.humanWaitMs) }),
   ].filter(Boolean).join(' · ');
 }
 
 export function questionContext({ scope, step, blocking }) {
-  const labels = { main: 'Main task', subagent: 'Sub-agent', lane: 'This lane', run: 'Whole run' };
+  const labels = {
+    main: t('question.scope.main'),
+    subagent: t('question.scope.subagent'),
+    lane: t('question.scope.lane'),
+    run: t('question.scope.run'),
+  };
   return [
     scope && (Object.hasOwn(labels, scope) ? labels[scope] : scope),
-    step != null && `Step ${step}`,
-    blocking === true ? 'Waiting for an answer' : blocking === false ? 'Can continue without an answer' : null,
+    step != null && t('question.step', { step }),
+    blocking === true ? t('question.waitingForAnswer') : blocking === false ? t('question.canContinue') : null,
   ].filter(Boolean).join(' · ');
 }
 
@@ -59,7 +65,7 @@ export async function submitAnswer(draft, send) {
     draft.text = '';
   } catch (error) {
     draft.error = error instanceof Error && error.message
-      ? error.message : 'Could not send the answer. Try again.';
+      ? error.message : t('question.sendError');
   } finally {
     draft.busy = false;
   }
@@ -90,11 +96,11 @@ export function questionEditor(element) {
     field.required = true;
     field.autocomplete = 'off';
     field.value = draft.text;
-    const button = element('button', 'primary', 'Send answer');
+    const button = element('button', 'primary', t('question.sendAnswer'));
     button.type = 'submit';
     const status = element('p', 'question-status subtle');
     status.setAttribute('role', 'status');
-    const label = element('label', '', element('span', '', 'Your answer'), field);
+    const label = element('label', '', element('span', '', t('question.yourAnswer')), field);
     const node = element('form', 'question-answer', label, element('div', 'question-actions', button, status));
     node.dataset.question = question.id;
 
@@ -102,8 +108,8 @@ export function questionEditor(element) {
       if (draft.sent) field.value = draft.text;
       field.readOnly = disabled || draft.busy || draft.sent;
       button.disabled = field.readOnly || !field.value.trim();
-      status.textContent = draft.sent ? 'Answer sent. Checking run status…'
-        : draft.busy ? 'Sending answer…' : draft.error;
+      status.textContent = draft.sent ? t('question.sentChecking')
+        : draft.busy ? t('question.sending') : draft.error;
       status.hidden = !status.textContent;
     };
     field.addEventListener('input', () => {
@@ -167,7 +173,7 @@ export function waitingIndicator(button, root) {
     }
     const count = pendingQuestions(run).length;
     button.hidden = !count;
-    const text = count === 1 ? '1 question waiting' : `${count} questions waiting`;
+    const text = tp('question.waiting', count);
     if (button.textContent !== text) button.textContent = text;
   };
 }
