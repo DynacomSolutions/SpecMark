@@ -1385,7 +1385,11 @@ onLocaleChange(() => {
     }
     benchmarksView.render();
     updateQuestionMode();
-    if (activePage === 'settings') hydrateSettingsForm();
+    if (activePage === 'settings') {
+      byId('settingsQuestionHelp').textContent = byId('settingsAutoAnswer').checked
+        ? t('setup.questionHelpAuto')
+        : t('setup.questionHelpAsk');
+    }
     const expanded = prompt.classList.contains('expanded');
     const expandLabel = expanded ? t('setup.collapsePrompt') : t('setup.expandPrompt');
     const expandBtn = byId('expand');

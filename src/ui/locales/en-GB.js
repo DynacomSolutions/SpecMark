@@ -6,7 +6,6 @@ export default {
   'pageTitle.scenarios': 'SpecMark · Scenarios',
   'pageTitle.settings': 'SpecMark · Settings',
   'pageTitle.run': 'SpecMark · Run results',
-  'noscript': 'Enable JavaScript to select a scenario and compare responses.',
 
   // Navigation and shell
   'nav.primary': 'Primary',
@@ -134,12 +133,10 @@ export default {
   'scenarios.cat.Infrastructure': 'Infrastructure',
   'scenarios.cat.Operations': 'Operations',
   'scenarios.cat.Release': 'Release',
-  'scenarios.cat.Web': 'Web',
-  'scenarios.cat.Film': 'Film',
-  'scenarios.cat.Game': 'Game',
+  'scenarios.cat.Web design': 'Web design',
+  'scenarios.cat.Video': 'Video',
+  'scenarios.cat.Games': 'Games',
   'scenarios.cat.3D': '3D',
-  'scenarios.cat.Motion': 'Motion',
-  'scenarios.cat.Product': 'Product',
 
   // Settings screen
   'settings.title': 'Settings',

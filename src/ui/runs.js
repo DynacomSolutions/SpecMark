@@ -2,8 +2,6 @@ import { metricNumber } from '../scenarios/common.js';
 import { formatCurrencyIntl, formatNumberIntl, t } from './i18n.js';
 
 // View data is always derived from one server snapshot, including its recorded criteria.
-export const ratingLabels = ['Poor', 'Weak', 'Fair', 'Good', 'Excellent'];
-
 export function getRatingLabels() {
   return [t('rating.1'), t('rating.2'), t('rating.3'), t('rating.4'), t('rating.5')];
 }

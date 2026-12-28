@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import enGB from '../src/ui/locales/en-GB.js';
 import th from '../src/ui/locales/th.js';
+import { creativeBriefs } from '../src/scenarios/creative-briefs.js';
 import {
   DEFAULT_LOCALE,
   LOCALE_STORAGE_KEY,
@@ -181,4 +182,23 @@ test('detectLocale respects persisted selection then navigator.language then en-
     globalThis.localStorage = prevStorage;
     Object.defineProperty(globalThis, 'navigator', { value: prevNavigator, configurable: true });
   }
+});
+
+test('all scenario categories in use have en-GB and th translations and Setup differs from Settings', () => {
+  const categories = new Set([
+    'Benchmark',
+    'Planning',
+    'Engineering',
+    'Infrastructure',
+    'Operations',
+    'Release',
+    ...creativeBriefs.map(brief => brief.category),
+  ]);
+  for (const category of categories) {
+    const key = `scenarios.cat.${category}`;
+    assert.ok(Object.hasOwn(enGB, key), `Missing en-GB translation for category "${category}" (${key})`);
+    assert.ok(Object.hasOwn(th, key), `Missing th translation for category "${category}" (${key})`);
+  }
+  assert.notEqual(th['scenarios.backLabel'], th['settings.title'], 'Thai Setup and Settings labels must be distinct');
+  assert.notEqual(th['run.backToSetup'], th['settings.title'], 'Thai Run back-to-Setup and Settings labels must be distinct');
 });

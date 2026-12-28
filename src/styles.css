@@ -24,7 +24,7 @@
   --mono: "JetBrains Mono", "SF Mono", ui-monospace, Consolas, monospace;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.6 Inter, 'Noto Sans Thai', 'Sarabun', 'Prompt', 'Tahoma', 'Leelawadee UI', 'Thonburi', system-ui, sans-serif;
+  font: 15px/1.6 Inter, system-ui, sans-serif;
   scrollbar-color: #505058 transparent;
 }
 
@@ -1633,6 +1633,7 @@ dialog .criterion-description { grid-column: 1 / -1; margin: 0; }
 /* Thai typography, diacritic clearance, and wrapping tolerance */
 :root[lang="th"],
 [lang="th"] {
+  font-family: 'Noto Sans Thai', 'Sarabun', 'Prompt', Inter, 'Tahoma', 'Leelawadee UI', 'Thonburi', system-ui, sans-serif;
   line-height: 1.7;
   word-break: normal;
   overflow-wrap: anywhere;
@@ -1665,7 +1666,7 @@ dialog .criterion-description { grid-column: 1 / -1; margin: 0; }
   word-break: normal;
   overflow-wrap: anywhere;
 }
-:root[lang="th"] :is(button, summary, .state, .badge, .pill, .setup-provider-pill, .blind-review-candidate, .blind-review-view-toggle) {
+:root[lang="th"] :is(.state, .badge, .pill, .setup-provider-pill, .blind-review-candidate, .blind-review-view-toggle, .lang-option) {
   padding-block: max(.32rem, .25em);
 }
 :root[lang="th"] :is(.topbar, .setup-panel, .benchmarks-card, .benchmark-run, .lane, .blind-review-rail, .blind-review-stage, .scenario-card, .setup-model-card) {

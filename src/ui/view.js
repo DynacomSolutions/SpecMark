@@ -9,6 +9,7 @@ import { providerLogo } from './logos.js';
 import { questionContext, timingText, waitingForLane } from './questions.js';
 import { renderRichAnswer as renderAnswer } from './rich-output.js';
 import { finalProduct } from './product.js';
+import { effortLabel } from './setup.js';
 import { formatDateTimeIntl, t, tp } from './i18n.js';
 
 export { renderAnswer };
@@ -540,7 +541,7 @@ function settingsLabels(run, metrics) {
   const fallback = run.example ? t('metrics.defaultUnconfirmed') : t('metrics.unconfirmed');
   const responsePrefix = run.example ? t('metrics.responseRecorded') : t('metrics.responseProvider');
   return [
-    t('metrics.effortLine', { prefix, value: effort ?? fallback }),
+    t('metrics.effortLine', { prefix, value: effort ? effortLabel(effort) : fallback }),
     t('metrics.modeLine', { prefix: modePrefix, value: modeLabel(mode) ?? fallback }),
     ...(serviceTier ? [t('metrics.requestedServiceTier', { value: serviceTier })] : []),
     ...(serviceTier || responseServiceTier

@@ -6,7 +6,6 @@ export default {
   'pageTitle.scenarios': 'SpecMark · สถานการณ์ทดสอบ',
   'pageTitle.settings': 'SpecMark · ตั้งค่า',
   'pageTitle.run': 'SpecMark · ผลการทดสอบ',
-  'noscript': 'กรุณาเปิดใช้งาน JavaScript เพื่อเลือกสถานการณ์และเปรียบเทียบคำตอบ',
 
   // Navigation and shell
   'nav.primary': 'เมนูหลัก',
@@ -30,7 +29,7 @@ export default {
   'auth.failed': 'เข้าสู่ระบบด้วย Tailscale ไม่สำเร็จ',
 
   // Setup screen
-  'setup.region': 'ตั้งค่าการทดสอบ',
+  'setup.region': 'เตรียมการทดสอบ',
   'setup.title': 'การทดสอบใหม่',
   'setup.scenario': 'สถานการณ์ทดสอบ',
   'setup.browseScenarios': 'เลือกดูสถานการณ์',
@@ -118,9 +117,9 @@ export default {
 
   // Scenarios screen
   'scenarios.title': 'สถานการณ์ทดสอบ',
-  'scenarios.backTitle': 'กลับไปหน้าตั้งค่า',
-  'scenarios.backLabel': 'ตั้งค่า',
-  'scenarios.subtitle': 'เลือกโจทย์การทดสอบเพื่อโหลดเข้าสู่หน้าตั้งค่า',
+  'scenarios.backTitle': 'กลับไปหน้าเตรียมการทดสอบ',
+  'scenarios.backLabel': 'เตรียมการทดสอบ',
+  'scenarios.subtitle': 'เลือกโจทย์การทดสอบเพื่อโหลดเข้าสู่หน้าเตรียมการทดสอบ',
   'scenarios.searchLabel': 'ค้นหาสถานการณ์',
   'scenarios.searchPlaceholder': 'ค้นหาสถานการณ์และขั้นตอน',
   'scenarios.categoryAria': 'หมวดหมู่สถานการณ์',
@@ -134,12 +133,10 @@ export default {
   'scenarios.cat.Infrastructure': 'โครงสร้างพื้นฐาน',
   'scenarios.cat.Operations': 'ปฏิบัติการ',
   'scenarios.cat.Release': 'การปล่อยระบบ',
-  'scenarios.cat.Web': 'เว็บ',
-  'scenarios.cat.Film': 'ภาพยนตร์',
-  'scenarios.cat.Game': 'เกม',
+  'scenarios.cat.Web design': 'ออกแบบเว็บ',
+  'scenarios.cat.Video': 'วิดีโอ',
+  'scenarios.cat.Games': 'เกม',
   'scenarios.cat.3D': '3 มิติ',
-  'scenarios.cat.Motion': 'แอนิเมชัน',
-  'scenarios.cat.Product': 'ผลิตภัณฑ์',
 
   // Settings screen
   'settings.title': 'ตั้งค่า',
@@ -156,7 +153,7 @@ export default {
   'settings.requestTimeout': 'หมดเวลาต่อคำขอ (ms)',
   'settings.routeSpendStop': 'หยุดเมื่อค่าใช้จ่ายถึง (USD)',
   'settings.providerDefault': 'ค่าเริ่มต้นของผู้ให้บริการ',
-  'settings.sharedHelp': 'การตั้งค่าเฉพาะโมเดลในหน้าตั้งค่าจะเขียนทับค่าเหล่านี้ จุดหยุดค่าใช้จ่ายจะตรวจสอบยอดที่ทราบระหว่างคำขอ',
+  'settings.sharedHelp': 'การตั้งค่าเฉพาะโมเดลในหน้าเตรียมการทดสอบจะเขียนทับค่าเหล่านี้ จุดหยุดค่าใช้จ่ายจะตรวจสอบยอดที่ทราบระหว่างคำขอ',
   'settings.resetDefaults': 'คืนค่าเริ่มต้น',
   'settings.saveSettings': 'บันทึกการตั้งค่า',
   'settings.invalidSpeed': 'กรุณาระบุความเร็วในการเล่นเป็นตัวเลขที่มากกว่าศูนย์',
@@ -219,8 +216,8 @@ export default {
 
   // Run view & toolbar
   'run.region': 'ผลการทดสอบ',
-  'run.backToSetup': 'ตั้งค่า',
-  'run.backToSetupTitle': 'กลับไปหน้าตั้งค่า',
+  'run.backToSetup': 'เตรียมการทดสอบ',
+  'run.backToSetupTitle': 'กลับไปหน้าเตรียมการทดสอบ',
   'run.cancelRun': 'ยกเลิกการทดสอบ',
   'run.stopReplay': 'หยุดการจำลอง',
   'run.retryRun': 'รันใหม่ทั้งหมด',
@@ -437,7 +434,7 @@ export default {
 
   // Benchmark summary table and inline review
   'rating.1': 'ต้องปรับปรุง',
-  'rating.2': 'พอใช้',
+  'rating.2': 'อ่อน',
   'rating.3': 'ปานกลาง',
   'rating.4': 'ดี',
   'rating.5': 'ยอดเยี่ยม',
