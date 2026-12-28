@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import enGB from '../src/ui/locales/en-GB.js';
 import th from '../src/ui/locales/th.js';
 import { creativeBriefs } from '../src/scenarios/creative-briefs.js';
+import { formatEffortValue } from '../src/ui/view.js';
 import {
   DEFAULT_LOCALE,
   LOCALE_STORAGE_KEY,
@@ -201,4 +202,24 @@ test('all scenario categories in use have en-GB and th translations and Setup di
   }
   assert.notEqual(th['scenarios.backLabel'], th['settings.title'], 'Thai Setup and Settings labels must be distinct');
   assert.notEqual(th['run.backToSetup'], th['settings.title'], 'Thai Run back-to-Setup and Settings labels must be distinct');
+});
+
+test('formatEffortValue localises named efforts and preserves numeric budgets including 0', () => {
+  const originalLocale = getLocale();
+  try {
+    setLocale('en-GB', { persist: false, notify: false });
+    assert.equal(formatEffortValue('high', 'unconfirmed'), 'High');
+    assert.equal(formatEffortValue(8000, 'unconfirmed'), 8000);
+    assert.equal(formatEffortValue(0, 'unconfirmed'), 0);
+    assert.equal(formatEffortValue(undefined, 'unconfirmed'), 'unconfirmed');
+    assert.equal(formatEffortValue(null, 'unconfirmed'), 'unconfirmed');
+
+    setLocale('th', { persist: false, notify: false });
+    assert.equal(formatEffortValue('high', 'ยังไม่ยืนยัน'), th['effort.high']);
+    assert.equal(formatEffortValue(8000, 'ยังไม่ยืนยัน'), 8000);
+    assert.equal(formatEffortValue(0, 'ยังไม่ยืนยัน'), 0);
+    assert.equal(formatEffortValue(undefined, 'ยังไม่ยืนยัน'), 'ยังไม่ยืนยัน');
+  } finally {
+    setLocale(originalLocale, { persist: false, notify: false });
+  }
 });

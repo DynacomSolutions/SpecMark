@@ -524,6 +524,10 @@ export function buildLane(run, lane, model, announce, editor, answer, busy, opti
   return article;
 }
 
+export function formatEffortValue(effort, fallback) {
+  return typeof effort === 'string' && effort ? effortLabel(effort) : effort ?? fallback;
+}
+
 function settingsLabels(run, metrics) {
   // A direct lane's final totals keep provider settings on its only step.
   const provenance = metrics.models?.length === 1 && !metrics.failedStep
@@ -541,7 +545,10 @@ function settingsLabels(run, metrics) {
   const fallback = run.example ? t('metrics.defaultUnconfirmed') : t('metrics.unconfirmed');
   const responsePrefix = run.example ? t('metrics.responseRecorded') : t('metrics.responseProvider');
   return [
-    t('metrics.effortLine', { prefix, value: effort ? effortLabel(effort) : fallback }),
+    t('metrics.effortLine', {
+      prefix,
+      value: formatEffortValue(effort, fallback),
+    }),
     t('metrics.modeLine', { prefix: modePrefix, value: modeLabel(mode) ?? fallback }),
     ...(serviceTier ? [t('metrics.requestedServiceTier', { value: serviceTier })] : []),
     ...(serviceTier || responseServiceTier
