@@ -1,19 +1,23 @@
 import { metricNumber } from '../scenarios/common.js';
+import { formatCurrencyIntl, formatNumberIntl, t } from './i18n.js';
 
 // View data is always derived from one server snapshot, including its recorded criteria.
 export const ratingLabels = ['Poor', 'Weak', 'Fair', 'Good', 'Excellent'];
 
+export function getRatingLabels() {
+  return [t('rating.1'), t('rating.2'), t('rating.3'), t('rating.4'), t('rating.5')];
+}
+
 export function modeLabel(value) {
-  if (value === 'fast') return 'Fast';
-  if (value === 'ultrafast') return 'Ultra-Fast';
-  if (value === 'ultracode') return 'UltraCode';
+  if (value === 'fast') return t('mode.fast');
+  if (value === 'ultrafast') return t('mode.ultrafast');
+  if (value === 'ultracode') return t('mode.ultracode');
   return value;
 }
 
 export const isActive = run => ['queued', 'running'].includes(run?.status);
 export const laneScore = lane => lane.reviewedScore ?? lane.evaluation?.score ?? null;
-export const formatNumber = value => Number.isFinite(value)
-  ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—';
+export const formatNumber = value => formatNumberIntl(value, { maximumFractionDigits: 2 });
 
 const TRUNCATION_STOP_REASONS = new Set([
   'max_tokens',
@@ -68,21 +72,21 @@ export function isUnclosedDeliverable(output) {
 export function truncationNotice(lane) {
   if (!isLaneTruncated(lane)) return null;
   const reason = laneStopReason(lane) ?? 'max_tokens';
-  const label = `Truncated (${reason})`;
+  const label = t('status.truncatedReason', { reason });
   const outputTokens = metricNumber(lane?.metrics, 'outputTokens');
   const maxTokens = metricNumber(lane?.metrics?.effectiveSettings, 'maxTokens')
     ?? metricNumber(lane?.metrics?.models?.at(-1)?.effectiveSettings, 'maxTokens');
   const unclosed = isUnclosedDeliverable(lane?.output);
   const tokenPart = outputTokens !== null && maxTokens !== null
-    ? `Output stopped after ${formatNumber(outputTokens)} of ${formatNumber(maxTokens)} output tokens.`
+    ? t('truncation.stoppedBoth', { outputTokens: formatNumber(outputTokens), maxTokens: formatNumber(maxTokens) })
     : outputTokens !== null
-      ? `Output stopped after ${formatNumber(outputTokens)} output tokens.`
+      ? t('truncation.stoppedOutput', { outputTokens: formatNumber(outputTokens) })
       : maxTokens !== null
-        ? `Output stopped at the ${formatNumber(maxTokens)} output token limit.`
-        : 'Output stopped at the model output token limit.';
+        ? t('truncation.stoppedMax', { maxTokens: formatNumber(maxTokens) })
+        : t('truncation.stoppedDefault');
   const detail = unclosed
-    ? `${tokenPart} The HTML or SVG deliverable was cut off before its closing tag or code fence.`
-    : `${tokenPart} The response may be incomplete.`;
+    ? `${tokenPart} ${t('truncation.unclosedSuffix')}`
+    : `${tokenPart} ${t('truncation.genericSuffix')}`;
   return { label, detail, reason, outputTokens, maxTokens, unclosedDeliverable: unclosed };
 }
 
@@ -115,18 +119,18 @@ export function wallMs(record, now = Date.now()) {
 export function money(usd) {
   if (!Number.isFinite(usd)) return '—';
   if (usd > 0 && usd < .000001) return '<$0.000001';
-  return usd.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+  return formatCurrencyIntl(usd, 'USD', { maximumFractionDigits: 6 });
 }
 
 export function costText(metrics = {}) {
   const cost = metricNumber(metrics, 'costUsd');
   const known = metricNumber(metrics, 'knownCostUsd');
-  const basis = metrics?.costBasis === 'gateway_reported' ? 'reported'
-    : metrics?.costBasis === 'tariff_estimate' ? 'tariff estimate'
-      : metrics?.costBasis === 'mixed' ? 'mixed basis' : '';
+  const basis = metrics?.costBasis === 'gateway_reported' ? t('metrics.costReported')
+    : metrics?.costBasis === 'tariff_estimate' ? t('metrics.costTariff')
+      : metrics?.costBasis === 'mixed' ? t('metrics.costMixed') : '';
   if (cost !== null) return `${money(cost)}${basis ? ` · ${basis}` : ''}`;
-  if (known !== null) return `Known spend subtotal ${money(known)}${basis ? ` · ${basis}` : ''}`;
-  return 'Unknown';
+  if (known !== null) return `${t('metrics.knownSpendSubtotal', { money: money(known) })}${basis ? ` · ${basis}` : ''}`;
+  return t('metrics.costUnknown');
 }
 
 export function sumIfKnown(items) {
@@ -169,10 +173,12 @@ export function checkSummary(evaluation) {
   const checks = [...(evaluation?.checks ?? []), ...(evaluation?.manualChecks ?? [])];
   if (!checks.length) return '—';
   const reviewed = checks.filter(check => typeof check.passed === 'boolean');
-  if (!reviewed.length) return 'Manual review';
+  if (!reviewed.length) return t('evidence.manualReview');
   const passed = reviewed.filter(check => check.passed).length;
   const pending = checks.length - reviewed.length;
-  return `${passed}/${reviewed.length} passed` + (pending ? ` · ${pending} pending` : '');
+  return pending
+    ? t('evidence.checksSummaryPending', { passed, reviewed: reviewed.length, pending })
+    : t('evidence.checksSummary', { passed, reviewed: reviewed.length });
 }
 
 export function runTotals(run) {
@@ -207,7 +213,7 @@ export function runTotals(run) {
 
 export function runSpendText(run) {
   const totals = runTotals(run);
-  return totals.partialSpend ? costText(totals) : `Spend ${costText(totals)}`;
+  return totals.partialSpend ? costText(totals) : t('metrics.spend', { cost: costText(totals) });
 }
 
 export function settingsFrom(fields) {
@@ -299,28 +305,32 @@ export function answerBlocks(text) {
   return blocks;
 }
 
-const eventKinds = {
-  'lane.queued': ['clock', 'Queued'],
-  'lane.started': ['run', 'Started'],
-  'lane.retried': ['reset', 'Retry'],
-  'lane.retrying': ['reset', 'Retry'],
-  'lane.failed': ['error', 'Request failed'],
-  'lane.cancelled': ['stop', 'Cancelled'],
-  'agent.started': ['agent', 'Agent started'],
-  'agent.completed': ['branch', 'Agent response'],
-  'agent.failed': ['error', 'Agent failed'],
-  'plan.created': ['task', 'Plan'],
-  'reasoning.summary': ['thought', 'Reasoning summary'],
-  'tool.called': ['tool', 'Tool call'],
-  'tool.completed': ['event', 'Tool result'],
-  'tool.failed': ['error', 'Tool failed'],
-  'output.delta': ['message', 'Response'],
-  'output.image': ['image', 'Image'],
-  'question.asked': ['message', 'Clarification'],
-  'question.answered': ['check', 'Answer'],
-  'question.auto_resolved': ['check', 'Clarification answered automatically'],
-  'question.cancelled': ['stop', 'Clarification cancelled'],
+const eventIcons = {
+  'lane.queued': 'clock',
+  'lane.started': 'run',
+  'lane.retried': 'reset',
+  'lane.retrying': 'reset',
+  'lane.failed': 'error',
+  'lane.cancelled': 'stop',
+  'agent.started': 'agent',
+  'agent.completed': 'branch',
+  'agent.failed': 'error',
+  'plan.created': 'task',
+  'reasoning.summary': 'thought',
+  'tool.called': 'tool',
+  'tool.completed': 'event',
+  'tool.failed': 'error',
+  'output.delta': 'message',
+  'output.image': 'image',
+  'question.asked': 'message',
+  'question.answered': 'check',
+  'question.auto_resolved': 'check',
+  'question.cancelled': 'stop',
 };
+
+function eventTitle(type) {
+  return t(`event.${type}`);
+}
 
 // Keep the transcript chronological, with a single block for adjacent streaming fragments.
 // Only provider summaries are displayed. Unknown event payloads never enter the DOM.
@@ -342,11 +352,12 @@ export function timeline(run, lane) {
     if (event.type === 'agent.started' || event.type === 'lane.retried') stepHasOutput = false;
   }
   for (const event of events) {
-    if (!Object.hasOwn(eventKinds, event.type)) continue;
+    if (!Object.hasOwn(eventIcons, event.type)) continue;
     const { type, sequence, occurredAt } = event;
     if (type === 'lane.queued' && lane.status !== 'queued') continue;
     if (event === finalAgent || snapshots.has(event)) continue;
-    const [icon, name] = eventKinds[type];
+    const icon = eventIcons[type];
+    const name = eventTitle(type);
     const questionId = event.questionId ?? event.question?.id;
     if (type === 'question.asked') {
       const question = pending.get(questionId);
@@ -362,7 +373,7 @@ export function timeline(run, lane) {
     if (type === 'question.answered') {
       const automatic = event.source === 'auto' || event.mode === 'auto' || event.automatic === true;
       const answer = event.answer ?? event.text ?? '';
-      const title = event.reused ? 'Previous answer reused' : automatic ? 'Automatic answer' : 'Your answer';
+      const title = event.reused ? t('event.answer.reused') : automatic ? t('event.answer.auto') : t('event.answer.user');
       items.push({ sequence, occurredAt, icon, title,
         type, modelId: event.modelId, text: answer });
       continue;
@@ -382,12 +393,12 @@ export function timeline(run, lane) {
       image: type === 'output.image' ? safeImage(event.url) : null });
   }
   for (const question of pending.values()) {
-    items.push({ occurredAt: question.askedAt, icon: 'message', title: 'Clarification', type: 'question.asked',
+    items.push({ occurredAt: question.askedAt, icon: 'message', title: t('event.question.asked'), type: 'question.asked',
       text: question.text, scope: question.scope, step: question.step, blocking: question.blocking,
       modelId: question.modelId, question });
   }
   if (lane.error && !items.some(item => item.type === 'lane.failed')) {
-    items.push({ type: 'lane.failed', icon: 'error', title: 'Request failed', text: lane.error });
+    items.push({ type: 'lane.failed', icon: 'error', title: t('event.lane.failed'), text: lane.error });
   }
   return items;
 }
@@ -474,18 +485,19 @@ function byteSize(bytes) {
   return `${formatNumber(bytes / 1024 ** index)} ${units[index]}`;
 }
 
-const counters = {
-  cpuTime: 'CPU time', ioRead: 'Disk read', ioWrite: 'Disk written',
-  networkRx: 'Network received', networkTx: 'Network sent',
-  pressureCpuSome: 'CPU stalls', pressureMemorySome: 'Memory stalls', pressureIoSome: 'I/O stalls',
-};
+const counterKeys = [
+  'cpuTime', 'ioRead', 'ioWrite',
+  'networkRx', 'networkTx',
+  'pressureCpuSome', 'pressureMemorySome', 'pressureIoSome',
+];
 
 export function resourceRows(resources) {
   const samples = resources.samples ?? [];
   const start = samples[0];
   const finish = samples.at(-1);
   const rows = [];
-  for (const [key, label] of Object.entries(counters)) {
+  for (const key of counterKeys) {
+    const label = t(`resources.${key}`);
     const before = start?.[key];
     const after = finish?.[key];
     const valid = samples.length > 1 && Number.isFinite(before?.value) && Number.isFinite(after?.value)
@@ -494,12 +506,12 @@ export function resourceRows(resources) {
     rows.push([label, value === null ? '—' : after.unit === 'bytes' ? byteSize(value)
       : after.unit === 'µs' ? duration(value / 1000) : `${formatNumber(value)} ${after.unit}`, after?.provenance]);
   }
-  for (const [key, label] of [['memory', 'Final memory'], ['peakMemory', 'Environment peak memory']]) {
+  for (const [key, labelKey] of [['memory', 'resources.finalMemory'], ['peakMemory', 'resources.peakMemory']]) {
     const counter = finish?.[key];
-    rows.push([label, Number.isFinite(counter?.value) ? byteSize(counter.value) : '—', counter?.provenance]);
+    rows.push([t(labelKey), Number.isFinite(counter?.value) ? byteSize(counter.value) : '—', counter?.provenance]);
   }
-  rows.push(['Stored data', Number.isFinite(resources.storageBytes) ? byteSize(resources.storageBytes) : '—']);
-  rows.push(['Storage cost', money(resources.storageCostUsd?.value), resources.storageCostUsd?.provenance]);
+  rows.push([t('resources.storedData'), Number.isFinite(resources.storageBytes) ? byteSize(resources.storageBytes) : '—']);
+  rows.push([t('resources.storageCost'), money(resources.storageCostUsd?.value), resources.storageCostUsd?.provenance]);
   return rows;
 }
 

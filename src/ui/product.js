@@ -1,6 +1,7 @@
 import { creativeBriefs } from '../scenarios/creative-briefs.js';
 import { extractProductArtifacts } from '../scenarios/product-parser.js';
 import { renderRichAnswer } from './rich-output.js';
+import { t } from './i18n.js';
 
 export function productPoster(output) {
   return extractProductArtifacts(output).svg;
@@ -33,7 +34,7 @@ function sampleConcept(section, brief, output) {
 }
 
 export function downloadArtifact(source, filename, mimeType) {
-  const button = node('button', 'product-download', 'Download');
+  const button = node('button', 'product-download', t('product.download'));
   button.type = 'button';
   button.addEventListener('click', () => {
     const download = node('a');
@@ -45,7 +46,7 @@ export function downloadArtifact(source, filename, mimeType) {
 }
 
 export function openInNewTab(run, lane, source, mimeType) {
-  const link = node('a', 'product-open-tab', 'Open in new tab');
+  const link = node('a', 'product-open-tab', t('product.openInNewTab'));
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   if (run?.id && lane?.modelId) {
@@ -113,12 +114,12 @@ export function injectPreviewErrorShim(html, { runId = '', modelId = '' } = {}) 
 }
 
 export function formatArtefactError({ message, line, column } = {}) {
-  const cleanMessage = String(message ?? '').trim() || 'Unknown runtime error';
+  const cleanMessage = String(message ?? '').trim() || t('product.unknownRuntimeError');
   const lineNumber = Number.isInteger(line) && line > 0 ? line : null;
   const colNumber = Number.isInteger(column) && column > 0 ? column : null;
-  if (lineNumber && colNumber) return `Runtime error: ${cleanMessage} (line ${lineNumber}:${colNumber})`;
-  if (lineNumber) return `Runtime error: ${cleanMessage} (line ${lineNumber})`;
-  return `Runtime error: ${cleanMessage}`;
+  if (lineNumber && colNumber) return t('product.runtimeErrorLineCol', { message: cleanMessage, line: lineNumber, column: colNumber });
+  if (lineNumber) return t('product.runtimeErrorLine', { message: cleanMessage, line: lineNumber });
+  return t('product.runtimeError', { message: cleanMessage });
 }
 
 const previewErrorListeners = new Set();
@@ -167,14 +168,14 @@ export function finalProduct(run, lane) {
   const { html, svg } = extractProductArtifacts(lane.output);
   const details = node('details', 'product-source');
   details.open = !html && !svg;
-  const title = node('summary', '', 'Full response and source');
+  const title = node('summary', '', t('product.fullResponseAndSource'));
   details.append(title, inertAnswer(lane.output));
   if (svg) {
     const image = node('img', 'product-preview');
-    image.alt = brief.title + ' static preview';
+    image.alt = t('product.staticPreviewAlt', { title: brief.title });
     image.addEventListener('error', () => {
       image.remove();
-      title.textContent = 'Preview unavailable. Full response and source';
+      title.textContent = t('product.previewUnavailable');
       details.open = true;
     });
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.toWellFormed());
@@ -186,13 +187,13 @@ export function finalProduct(run, lane) {
     const errorBanner = node('div', 'product-runtime-errors');
     errorBanner.setAttribute('role', 'alert');
     errorBanner.hidden = true;
-    const errorTitle = node('strong', 'product-runtime-errors-title', 'Runtime QA error');
+    const errorTitle = node('strong', 'product-runtime-errors-title', t('product.runtimeErrorTitle'));
     const errorList = node('ul', 'product-runtime-errors-list');
     errorBanner.append(errorTitle, errorList);
     const seenErrors = new Map();
 
     const frame = node('iframe', 'product-frame');
-    frame.title = brief.title + ' interactive preview';
+    frame.title = t('product.interactivePreviewTitle', { title: brief.title });
     frame.setAttribute('sandbox', 'allow-scripts allow-downloads');
     frame.setAttribute('loading', 'lazy');
     frame.srcdoc = injectPreviewErrorShim(html, { runId, modelId });
@@ -215,7 +216,7 @@ export function finalProduct(run, lane) {
       },
     });
     section.append(errorBanner, frame, productActions(run, lane, { html, svg }), node('p', 'product-guidance',
-      'Live preview runs in a sandboxed iframe with Three.js and WebGL2 support. Use Open in new tab for a full-screen sandboxed view, or Download to save the file locally.'));
+      t('product.guidance')));
   } else if (svg) {
     section.append(productActions(run, lane, { html, svg }));
   }
