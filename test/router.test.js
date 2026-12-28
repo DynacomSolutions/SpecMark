@@ -479,7 +479,7 @@ test('Benchmarks, Scenarios, and Settings render as full-page sections without d
   assert.match(html, /<section id="scenariosScreen"[^>]*>/);
   assert.match(html, /<section id="settingsScreen"[^>]*>/);
   assert.doesNotMatch(html, /<dialog[^>]*id="scenarioLibrary"/);
-  assert.match(html, /id="benchmarksNav"[^>]*>[\s\S]*<span>Benchmarks<\/span>/);
+  assert.match(html, /id="benchmarksNav"[^>]*>[\s\S]*<span[^>]*>Benchmarks<\/span>/);
   assert.doesNotMatch(html, /<span>History<\/span>/);
   assert.doesNotMatch(html, /aria-haspopup="dialog"/);
 });
