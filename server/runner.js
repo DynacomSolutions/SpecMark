@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createAdmissionPolicy } from './admission.js';
 import { isTruncationStopReason } from './providers/shared.js';
-import { terminalRunEvent } from './store.js';
+import { decodeListCursor, MAX_LIST_LIMIT, terminalRunEvent } from './store.js';
 import { endsWithProtectedName, hasIncompleteProtectedValue, redact, redactText } from './storage/redact.js';
 
 export class RequestError extends Error {
@@ -1462,11 +1462,40 @@ export function createRunner({ gateway, store, catalogue, startTelemetry, env, a
       ...(retirement && { retirement }) };
   }
 
+  async function list(options = {}) {
+    if (options && typeof options !== 'object') {
+      throw new RequestError(400, 'Invalid list parameters.');
+    }
+    const query = {};
+    if (options?.limit !== undefined) {
+      if (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > MAX_LIST_LIMIT) {
+        throw new RequestError(400, `Limit must be an integer between 1 and ${MAX_LIST_LIMIT}.`);
+      }
+      query.limit = options.limit;
+    }
+    if (options?.cursor !== undefined && options?.cursor !== null) {
+      try {
+        decodeListCursor(options.cursor);
+      } catch {
+        throw new RequestError(400, 'Invalid pagination cursor.');
+      }
+      query.cursor = options.cursor;
+    }
+    const page = await store.list(query);
+    if (Array.isArray(page)) {
+      return { runs: safe(page), nextCursor: null };
+    }
+    return {
+      runs: safe(page.runs ?? []),
+      nextCursor: page.nextCursor ?? null,
+    };
+  }
+
   return {
     get config() { return structuredClone(config); },
     getConfig,
     refreshModels,
-    create, get, list: async () => safe(await store.list()), cancel, answer, review, retryArchive,
+    create, get, list, cancel, answer, review, retryArchive,
     retryLane, retryRun, subscribe,
     metrics,
     get ready() { return !draining && config.configured; },

@@ -1519,6 +1519,23 @@ dialog .criterion-description { grid-column: 1 / -1; margin: 0; }
 .benchmarks-state {
   padding: 1rem 0;
 }
+.benchmarks-pagination {
+  display: grid;
+  justify-items: center;
+  gap: .5rem;
+  padding-top: .5rem;
+}
+.benchmarks-load-more {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  padding: .45rem 1.1rem;
+}
+.benchmarks-load-more:hover:enabled {
+  border-color: color-mix(in srgb, var(--accent-fill) 55%, var(--line-strong));
+  background: var(--selection);
+  color: var(--accent);
+}
 
 /* Settings page */
 .settings-form {

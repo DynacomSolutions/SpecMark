@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import { rootCertificates } from 'node:tls';
 import pg from 'pg';
 import { openPostgres } from '../server/storage/postgres.js';
-import { queries } from '../server/storage/schema.js';
-import { createStore } from '../server/store.js';
+import { queries, schema } from '../server/storage/schema.js';
+import { createStore, encodeListCursor } from '../server/store.js';
 
 const productionStore = (url) => createStore({
   NODE_ENV: 'production',
@@ -176,4 +176,89 @@ test('bundled pg requests TLS and refuses a server that only accepts plaintext',
     message: 'Unable to initialise PostgreSQL storage',
   });
   assert.deepEqual(requests, [Buffer.from('0000000804d2162f', 'hex')]);
+});
+
+test('PostgreSQL list uses projected summary SQL with keyset cursor and limit + 1', async (t) => {
+  assert.match(schema, /CREATE INDEX IF NOT EXISTS specmark_runs_created_at_id_idx\s+ON specmark_runs \(created_at DESC, id DESC\)/);
+  // Ensure list queries project summary fields rather than selecting raw initial_snapshot/snapshot columns.
+  for (const sql of [queries.listPostgres, queries.listPostgresAfter, queries.listSqlite, queries.listSqliteAfter]) {
+    assert.doesNotMatch(sql, /SELECT[\s\S]*,\s*(?:initial_snapshot|snapshot)\s*(?:,|FROM)/i);
+  }
+
+  const queryCalls = [];
+  const initClient = {
+    async query() { return { rowCount: 0, rows: [] }; },
+    release() {},
+  };
+  t.mock.method(pg.Pool.prototype, 'connect', async () => initClient);
+  t.mock.method(pg.Pool.prototype, 'end', async () => {});
+  t.mock.method(pg.Pool.prototype, 'query', async (query, params) => {
+    queryCalls.push([query, params]);
+    if (query === queries.listPostgres) {
+      return {
+        rows: [
+          {
+            id: 'run-c', created_at: '2026-12-22T05:02:00.000Z', status: 'completed',
+            scenario_id: 'BM-01', scenario_title: 'One', scenario_version: 1,
+            model_ids: ['model-a'], has_truncated: true,
+          },
+          {
+            id: 'run-b', created_at: '2026-12-22T05:01:00.000Z', status: 'failed',
+            scenario_id: 'BM-02', scenario_title: 'Two', scenario_version: '2',
+            model_ids: ['model-b'], has_truncated: false,
+          },
+          {
+            id: 'run-a', created_at: '2026-12-22T05:00:00.000Z', status: 'completed',
+            scenario_id: 'BM-03', scenario_title: 'Three', scenario_version: 3,
+            model_ids: ['model-c'], has_truncated: false,
+          },
+        ],
+      };
+    }
+    if (query === queries.listPostgresAfter) {
+      return {
+        rows: [
+          {
+            id: 'run-a', created_at: '2026-12-22T05:00:00.000Z', status: 'completed',
+            scenario_id: 'BM-03', scenario_title: 'Three', scenario_version: 3,
+            model_ids: ['model-c'], has_truncated: false,
+          },
+        ],
+      };
+    }
+    throw new Error('Unexpected query');
+  });
+
+  const store = await createStore({ SPECMARK_DATABASE_URL: 'postgresql://fixture.invalid/specmark' });
+  t.after(() => store.close());
+
+  const first = await store.list({ limit: 2 });
+  assert.equal(queryCalls.length, 1);
+  assert.deepEqual(queryCalls[0], [queries.listPostgres, [3]]);
+  assert.deepEqual(first, {
+    runs: [
+      {
+        id: 'run-c', createdAt: '2026-12-22T05:02:00.000Z', status: 'completed',
+        scenario: { id: 'BM-01', title: 'One', version: 1 }, modelIds: ['model-a'], hasTruncated: true,
+      },
+      {
+        id: 'run-b', createdAt: '2026-12-22T05:01:00.000Z', status: 'failed',
+        scenario: { id: 'BM-02', title: 'Two', version: '2' }, modelIds: ['model-b'],
+      },
+    ],
+    nextCursor: encodeListCursor({ createdAt: '2026-12-22T05:01:00.000Z', id: 'run-b' }),
+  });
+
+  const second = await store.list({ limit: 2, cursor: first.nextCursor });
+  assert.equal(queryCalls.length, 2);
+  assert.deepEqual(queryCalls[1], [queries.listPostgresAfter, ['2026-12-22T05:01:00.000Z', 'run-b', 3]]);
+  assert.deepEqual(second, {
+    runs: [
+      {
+        id: 'run-a', createdAt: '2026-12-22T05:00:00.000Z', status: 'completed',
+        scenario: { id: 'BM-03', title: 'Three', version: 3 }, modelIds: ['model-c'],
+      },
+    ],
+    nextCursor: null,
+  });
 });

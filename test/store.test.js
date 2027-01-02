@@ -90,10 +90,13 @@ test('recovers original snapshot, latest snapshot and history after reopen', asy
   assert.deepEqual(restored.events, [event]);
   restored.events[0].text = 'mutated read';
   assert.equal((await second.get(run.id)).events[0].text, 'first');
-  assert.deepEqual(await second.list(), [{
-    id: run.id, createdAt: created.createdAt, status: 'completed',
-    scenario: { id: 'BM-01', title: 'Fixture', version: 1 }, modelIds: ['model-a'],
-  }]);
+  assert.deepEqual(await second.list(), {
+    runs: [{
+      id: run.id, createdAt: created.createdAt, status: 'completed',
+      scenario: { id: 'BM-01', title: 'Fixture', version: 1 }, modelIds: ['model-a'],
+    }],
+    nextCursor: null,
+  });
 
   const db = new DatabaseSync(files.path, { readOnly: true });
   try {
@@ -386,4 +389,82 @@ test('rejects unsafe SQLite locations and fails closed for production configurat
     SPECMARK_DATABASE_URL: `postgresql:///specmark?host=${missingSocket}&sslmode=disable`,
   }), { code: 'ENOTDIR' });
   await assert.rejects(readFile(files.path), { code: 'ENOENT' });
+});
+
+test('list paginates summary-only runs by (created_at DESC, id DESC) with cap 50 and detects truncation in SQL', async (t) => {
+  const files = await fixture(t);
+  const store = await files.open();
+
+  // Create 55 runs including same-timestamp ties and various truncation indicators.
+  const baseMs = Date.parse('2026-12-22T00:00:00.000Z');
+  const expectedOrder = [];
+  for (let i = 0; i < 55; i++) {
+    const id = `run-${String(i).padStart(3, '0')}`;
+    // Give pairs of runs identical timestamps to verify id DESC tie-breaking.
+    const createdAt = new Date(baseMs + Math.floor(i / 2) * 1000).toISOString();
+    const run = sampleRun(id, ['model-a', 'model-b']);
+    run.createdAt = createdAt;
+    run.prompt = 'LARGE_PROMPT_' + 'p'.repeat(2048);
+    run.status = 'completed';
+    run.lanes[0].output = 'LARGE_OUTPUT_' + 'o'.repeat(4096);
+    if (i === 54) run.lanes[0].truncated = true;
+    if (i === 53) run.lanes[1].metrics = { truncated: true };
+    if (i === 52) run.lanes[0].stopReason = 'max_tokens';
+    if (i === 51) run.lanes[0].metrics = { models: [{ stopReason: 'end_turn' }, { stopReason: 'MAX_TOKENS' }] };
+    if (i === 50) {
+      // Explicit non-truncating lane.stopReason overrides older route step stopReason.
+      run.lanes[0].stopReason = 'end_turn';
+      run.lanes[0].metrics = { models: [{ stopReason: 'max_tokens' }] };
+    }
+    await store.create(run);
+    expectedOrder.push({ id, createdAt });
+  }
+  expectedOrder.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : (a.id < b.id ? 1 : -1)));
+
+  // Default page returns at most 50 runs and a nextCursor.
+  const page1 = await store.list();
+  assert.equal(page1.runs.length, 50);
+  assert.equal(typeof page1.nextCursor, 'string');
+  assert.deepEqual(page1.runs.map(r => r.id), expectedOrder.slice(0, 50).map(r => r.id));
+
+  // Verify truncation flags on the first 5 runs (indices 54..50).
+  const byId = new Map(page1.runs.map(r => [r.id, r]));
+  assert.equal(byId.get('run-054').hasTruncated, true);
+  assert.equal(byId.get('run-053').hasTruncated, true);
+  assert.equal(byId.get('run-052').hasTruncated, true);
+  assert.equal(byId.get('run-051').hasTruncated, true);
+  assert.equal(byId.get('run-050').hasTruncated, undefined);
+
+  // Verify summary-only payload guarantee.
+  for (const summary of page1.runs) {
+    assert.deepEqual(Object.keys(summary).filter(k => k !== 'hasTruncated').sort(),
+      ['createdAt', 'id', 'modelIds', 'scenario', 'status']);
+    assert.deepEqual(Object.keys(summary.scenario).sort(), ['id', 'title', 'version']);
+    assert.equal(summary.prompt, undefined);
+    assert.equal(summary.lanes, undefined);
+    assert.equal(summary.events, undefined);
+  }
+
+  // Second page fetches remaining 5 runs and terminates pagination.
+  const page2 = await store.list({ cursor: page1.nextCursor });
+  assert.equal(page2.runs.length, 5);
+  assert.equal(page2.nextCursor, null);
+  assert.deepEqual(page2.runs.map(r => r.id), expectedOrder.slice(50).map(r => r.id));
+
+  // Verify index exists on SQLite database.
+  const db = new DatabaseSync(files.path, { readOnly: true });
+  try {
+    const idx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'specmark_runs_created_at_id_idx'").get();
+    assert.equal(idx?.name, 'specmark_runs_created_at_id_idx');
+  } finally {
+    db.close();
+  }
+
+  // Invalid limit and cursor values reject cleanly.
+  for (const badLimit of [0, -1, 51, 1.5, '10', NaN]) {
+    await assert.rejects(store.list({ limit: badLimit }), /Limit/);
+  }
+  for (const badCursor of ['', '!!!', 'e30', Buffer.from(JSON.stringify({ createdAt: 'x' })).toString('base64url')]) {
+    await assert.rejects(store.list({ cursor: badCursor }), /Invalid pagination cursor/);
+  }
 });

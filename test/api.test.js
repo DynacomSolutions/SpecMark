@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { constants } from 'node:buffer';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { get as httpGet } from 'node:http';
+import { get as httpGet, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApplication } from '../server/index.js';
 import { createGateway } from '../server/gateway.js';
+import { createHttpServer, DEFAULT_MAX_REQUEST_BYTES, MAX_SSE_PENDING_EVENTS } from '../server/http.js';
 import { createStore } from '../server/store.js';
 import { materializeScenario, exampleOutput } from '../src/scenarios.js';
 
@@ -125,8 +127,9 @@ test('parallel lanes stream independent output and survive a failed neighbour', 
   });
   assert.doesNotMatch(JSON.stringify(done), /internal-only/);
   const summaries = await (await api.get('/api/runs')).json();
-  assert.equal(summaries[0].id, done.id);
-  assert.equal(summaries[0].prompt, undefined);
+  assert.equal(summaries.runs[0].id, done.id);
+  assert.equal(summaries.runs[0].prompt, undefined);
+  assert.equal(summaries.nextCursor, null);
   const report = await (await api.get('/metrics')).text();
   assert.match(report, /specmark_lanes_total\{outcome="failed"\} 1/);
   assert.doesNotMatch(report, /\bfirst\b|\bsecond\b|BM-01|partial output/);
@@ -250,7 +253,7 @@ test('unconfigured gateways reject live work without creating fallback records',
   assert.equal((await api.get('/readyz')).status, 503);
   assert.deepEqual(await (await api.get('/api/config')).json(), { configured: false, models: [] });
   assert.equal((await api.post('/api/runs', request)).status, 503);
-  assert.deepEqual(await (await api.get('/api/runs')).json(), []);
+  assert.deepEqual(await (await api.get('/api/runs')).json(), { runs: [], nextCursor: null });
 });
 
 test('production warms the client modules and serves the API only on its configured host', async t => {
@@ -367,7 +370,7 @@ test('invalid inputs are rejected before the first gateway request', async t => 
   ]) assert.equal((await api.post('/api/runs', { ...request, ...bad })).status, 400, JSON.stringify(bad));
   assert.equal((await api.post('/api/runs', { ...request, scenarioVersion: 'unknown' })).status, 409);
   assert.equal(calls, 0);
-  assert.deepEqual(await (await api.get('/api/runs')).json(), []);
+  assert.deepEqual(await (await api.get('/api/runs')).json(), { runs: [], nextCursor: null });
 });
 
 test('draining rejects new work while an accepted run finishes and remains durable', async t => {
@@ -453,4 +456,196 @@ test('artifact route serves extracted HTML with sandboxed CSP and returns 404 wh
 
   const missingRun = await api.get('/runs/00000000-0000-4000-8000-000000000000/artifacts/' + encodeURIComponent(modelId));
   assert.equal(missingRun.status, 404);
+});
+
+test('default request body limit enforces 8 MiB and supports validated env override', async t => {
+  assert.equal(DEFAULT_MAX_REQUEST_BYTES, 8 * 1024 * 1024);
+
+  const api = await fixture(t);
+  // Payload exceeding 8 MiB is rejected with 413.
+  const oversize = JSON.stringify({ ...request, prompt: 'a'.repeat(DEFAULT_MAX_REQUEST_BYTES + 1) });
+  const overRes = await fetch(api.base + '/api/runs', {
+    method: 'POST',
+    headers: { Origin: api.base, 'Content-Type': 'application/json' },
+    body: oversize,
+  });
+  assert.equal(overRes.status, 413);
+
+  // Chunked payload (no Content-Length) exceeding 8 MiB is also rejected with 413.
+  const chunkedStatus = await new Promise((resolve, reject) => {
+    const req = httpRequest(api.base + '/api/runs', {
+      method: 'POST',
+      headers: { Origin: api.base, 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' },
+    }, res => {
+      res.resume();
+      res.once('end', () => resolve(res.statusCode));
+    });
+    req.on('error', err => {
+      if (err.code === 'EPIPE' || err.code === 'ECONNRESET') return;
+      reject(err);
+    });
+    const chunk = Buffer.alloc(1024 * 1024, 'a');
+    req.write('{"scenarioId":"BM-01","modelIds":["first"],"prompt":"');
+    for (let i = 0; i < 9; i++) {
+      if (req.destroyed) break;
+      req.write(chunk);
+    }
+    if (!req.destroyed) req.end('"}');
+  });
+  assert.equal(chunkedStatus, 413);
+
+  // Payload within 8 MiB is accepted.
+  const withinLimit = await api.post('/api/runs', { ...request, prompt: 'b'.repeat(256 * 1024) });
+  assert.equal(withinLimit.status, 202);
+  const accepted = await withinLimit.json();
+  await api.finish(accepted.id);
+
+  // Explicit env override above 8 MiB allows larger bodies.
+  const overrideLimit = 9 * 1024 * 1024;
+  const bigger = await fixture(t, { env: { SPECMARK_MAX_REQUEST_BYTES: String(overrideLimit) } });
+  const bigPrompt = 'c'.repeat(DEFAULT_MAX_REQUEST_BYTES + 1024);
+  const bigRes = await bigger.post('/api/runs', { ...request, prompt: bigPrompt });
+  assert.equal(bigRes.status, 202);
+  const bigRun = await bigRes.json();
+  await bigger.finish(bigRun.id);
+
+  // Invalid SPECMARK_MAX_REQUEST_BYTES values fail server creation.
+  for (const invalid of ['0', '-1', '1.5', 'not-a-number', '', String(constants.MAX_STRING_LENGTH + 1)]) {
+    await assert.rejects(
+      createHttpServer({ runner: api.app.runner, env: { SPECMARK_MAX_REQUEST_BYTES: invalid } }),
+      /Invalid SPECMARK_MAX_REQUEST_BYTES/,
+    );
+  }
+});
+
+test('GET /api/runs paginates summary-only runs and validates limit and cursor', async t => {
+  const api = await fixture(t);
+  const createdIds = [];
+  for (let i = 0; i < 5; i++) {
+    const queued = await api.start({ ...request, prompt: `Secret-free prompt ${i}` });
+    await api.finish(queued.id);
+    createdIds.push(queued.id);
+  }
+
+  // Page through 2 at a time.
+  const seen = [];
+  let cursor = null;
+  for (let page = 0; page < 4; page++) {
+    const qs = cursor ? `?limit=2&cursor=${encodeURIComponent(cursor)}` : '?limit=2';
+    const res = await api.get('/api/runs' + qs);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(Array.isArray(body.runs));
+    for (const item of body.runs) {
+      seen.push(item.id);
+      assert.equal(item.prompt, undefined);
+      assert.equal(item.lanes, undefined);
+      assert.equal(item.events, undefined);
+      assert.equal(item.settings, undefined);
+    }
+    cursor = body.nextCursor;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.equal(seen.length, 5);
+  assert.deepEqual(new Set(seen), new Set(createdIds));
+
+  // Invalid query parameters return 400.
+  for (const query of [
+    '?limit=0',
+    '?limit=-1',
+    '?limit=51',
+    '?limit=abc',
+    '?limit=1.5',
+    '?limit=1&limit=2',
+    '?cursor=',
+    '?cursor=not-valid-cursor',
+    '?cursor=e30',
+    '?cursor=a&cursor=b',
+    '?unknown=1',
+  ]) {
+    const bad = await api.get('/api/runs' + query);
+    assert.equal(bad.status, 400, query);
+  }
+});
+
+test('GET /api/runs/:id/events handles SSE backpressure and disconnects stalled clients', async t => {
+  const subscribers = new Map();
+  let unsubscribedCount = 0;
+  const runId = '11111111-2222-4333-8444-555555555555';
+  const fakeRunner = {
+    ready: true,
+    config: { configured: true, models: [] },
+    metrics: () => ({ activeRuns: 0, runs: {}, lanes: {} }),
+    async get(id) {
+      assert.equal(id, runId);
+      return { id: runId, status: 'running', lanes: [], events: [{ sequence: 1, type: 'run.started' }] };
+    },
+    subscribe(id, listener) {
+      subscribers.set(id, listener);
+      return () => {
+        if (subscribers.get(id) === listener) {
+          subscribers.delete(id);
+          unsubscribedCount++;
+        }
+      };
+    },
+  };
+
+  const server = await createHttpServer({ runner: fakeRunner, env: {} });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+
+  // 1. Slow consumer that pauses reading and later resumes receives events in order without dropping.
+  const [slowRes] = await once(httpGet({ host: '127.0.0.1', port, path: `/api/runs/${runId}/events` }), 'response');
+  assert.equal(slowRes.statusCode, 200);
+  slowRes.pause();
+  // Wait briefly until subscription is registered.
+  for (let i = 0; i < 20 && !subscribers.has(runId); i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const emit = subscribers.get(runId);
+  assert.equal(typeof emit, 'function');
+  for (let seq = 2; seq <= 25; seq++) {
+    emit({ sequence: seq, type: 'output.delta', text: 'x'.repeat(2048) });
+  }
+  let received = '';
+  const allArrived = Promise.withResolvers();
+  slowRes.on('data', chunk => {
+    received += chunk.toString('utf8');
+    if (received.includes('id: 25\n')) allArrived.resolve();
+  });
+  slowRes.resume();
+  await allArrived.promise;
+  const ids = [...received.matchAll(/^id: (\d+)$/gm)].map(m => Number(m[1]));
+  assert.deepEqual(ids, Array.from({ length: 24 }, (_, i) => i + 2));
+  slowRes.destroy();
+  for (let i = 0; i < 30 && unsubscribedCount < 1; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(unsubscribedCount, 1);
+
+  // 2. Stalled consumer whose queue overflows MAX_SSE_PENDING_EVENTS is disconnected and unsubscribed.
+  const [stalledRes] = await once(httpGet({ host: '127.0.0.1', port, path: `/api/runs/${runId}/events` }), 'response');
+  assert.equal(stalledRes.statusCode, 200);
+  stalledRes.pause();
+  for (let i = 0; i < 20 && !subscribers.has(runId); i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const stalledEmit = subscribers.get(runId);
+  assert.equal(typeof stalledEmit, 'function');
+  // Push large payloads to fill socket send buffer and overflow pending queue.
+  const bigChunk = 'z'.repeat(16 * 1024);
+  for (let seq = 2; seq <= MAX_SSE_PENDING_EVENTS + 400; seq++) {
+    stalledEmit({ sequence: seq, type: 'output.delta', text: bigChunk });
+    if (!subscribers.has(runId)) break;
+  }
+  for (let i = 0; i < 50 && unsubscribedCount < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(unsubscribedCount, 2);
+  assert.equal(subscribers.has(runId), false);
+  stalledRes.destroy();
 });

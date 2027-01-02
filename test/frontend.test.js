@@ -109,6 +109,7 @@ test('the browser sends the server contract for config, history, runs, cancellat
   await api.logout();
   await api.config();
   await api.history();
+  await api.history({ limit: 25, cursor: 'abc_123' });
   await api.create(body);
   await api.run('run-id');
   await api.cancel('run-id');
@@ -120,6 +121,7 @@ test('the browser sends the server contract for config, history, runs, cancellat
     ['./api/auth/logout', 'POST', {}],
     ['./api/config', 'GET', undefined],
     ['./api/runs', 'GET', undefined],
+    ['./api/runs?limit=25&cursor=abc_123', 'GET', undefined],
     ['./api/runs', 'POST', {
       scenarioId: scenario.id, anchorUtc: anchor, scenarioVersion: scenario.version,
       modelIds: selected, prompt: scenario.prompt, settings,

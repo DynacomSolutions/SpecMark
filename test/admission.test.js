@@ -101,7 +101,7 @@ test('requires an explicit matching policy and exposes only safe rollout identit
   ];
   async function expectFenced() {
     await assert.rejects(old.runner.create(input), { status: 503 });
-    assert.deepEqual(await old.store.list(), []);
+    assert.deepEqual(await old.store.list(), { runs: [], nextCursor: null });
     assert.doesNotMatch(await old.scrape(), /specmark_release_retirement_ready/);
   }
   await expectFenced();
@@ -161,7 +161,7 @@ test('retirement waits across create and archive writes, with no new write after
   assert.equal(old.runner.metrics().activeRuns, 0);
   assert.equal(retirement(old).ready, false);
   await assert.rejects(old.runner.create(input), { status: 503 });
-  assert.deepEqual(await old.store.list(), []);
+  assert.deepEqual(await old.store.list(), { runs: [], nextCursor: null });
   releaseCreate.resolve();
   const { id, events } = await accepted;
   assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
@@ -177,7 +177,7 @@ test('retirement waits across create and archive writes, with no new write after
   releaseArchive.resolve();
   await ready(old);
   assert.equal((await old.runner.get(id)).archive.status, 'published');
-  assert.equal((await old.store.list()).length, 1);
+  assert.equal((await old.store.list()).runs.length, 1);
 });
 
 test('a rejected initial queue write leaves no run for either worker and holds retirement', options, async t => {
@@ -196,8 +196,8 @@ test('a rejected initial queue write leaves no run for either worker and holds r
       BEGIN SELECT RAISE(ABORT, 'forced lane queue failure'); END;
     `);
     await assert.rejects(old.runner.create(input), /forced lane queue failure/);
-    assert.deepEqual(await old.store.list(), []);
-    assert.deepEqual(await candidate.store.list(), []);
+    assert.deepEqual(await old.store.list(), { runs: [], nextCursor: null });
+    assert.deepEqual(await candidate.store.list(), { runs: [], nextCursor: null });
     assert.equal(db.prepare('SELECT count(*) AS count FROM specmark_events').get().count, 0);
     assert.equal(old.runner.metrics().activeRuns, 0);
     assert.equal(calls, 0);
@@ -229,7 +229,7 @@ test('a request still reading its body is fenced before any store admission', op
   res.resume();
   await once(res, 'end');
   assert.equal(res.statusCode, 503);
-  assert.deepEqual(await old.store.list(), []);
+  assert.deepEqual(await old.store.list(), { runs: [], nextCursor: null });
 });
 
 test('emergency drain waits for pending admissions to enter the job set', options, async t => {
@@ -551,7 +551,7 @@ for (const stage of ['create', 'terminal', 'archive']) {
       await old.runner.create(input);
       await waitFor(() => old.runner.metrics(), value => value.activeRuns === 0);
     }
-    const [saved] = await old.store.list();
+    const { runs: [saved] } = await old.store.list();
     assert.equal(saved.status, stage === 'create' ? 'queued' : 'completed');
     if (stage === 'create') {
       assert.deepEqual((await old.store.get(saved.id)).events.map(({ type }) => type),
@@ -623,5 +623,5 @@ test('rejects raw UltraCode settings before any storage or model work', options,
   ]) {
     await assert.rejects(local.runner.create({ ...input, settings }), { status: 400 });
   }
-  assert.deepEqual(await local.store.list(), []);
+  assert.deepEqual(await local.store.list(), { runs: [], nextCursor: null });
 });

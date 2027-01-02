@@ -45,7 +45,7 @@ Use `partIds` to select benchmark tasks by their registered criterion IDs. The a
 
 All selected lanes share the prompt and run concurrently. Each route runs its configured steps in order. The saved snapshot records the scenario version, prompt and hash, model data, shared and per-model settings, and UTC anchor.
 
-`GET /api/runs` lists run summaries. It does not return prompts or outputs.
+`GET /api/runs` returns a paginated object `{ "runs": [...], "nextCursor": string | null }` of summary-only run records ordered by `createdAt DESC, id DESC`. It does not return prompts, outputs, or event histories. Optional query parameters: `limit` (integer from `1` to `50`, default `50`) and `cursor` (opaque keyset cursor returned as `nextCursor` by the previous page). Invalid `limit`, `cursor`, or unsupported query parameters return HTTP 400.
 
 `GET /api/runs/:id` returns the saved snapshot and ordered event history. Events contain a gap-free `sequence`, `occurredAt`, and `runId`.
 

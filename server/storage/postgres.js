@@ -123,7 +123,13 @@ export async function openPostgres(connectionString, { production = false } = {}
         return { run, events };
       });
     },
-    list: async () => (await pool.query(queries.list)).rows,
+    list: async ({ limit, cursor } = {}) => {
+      const fetchLimit = limit + 1;
+      const result = cursor
+        ? await pool.query(queries.listPostgresAfter, [cursor.createdAt, cursor.id, fetchLimit])
+        : await pool.query(queries.listPostgres, [fetchLimit]);
+      return result.rows;
+    },
     close: () => pool.end(),
   };
 }

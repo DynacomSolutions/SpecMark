@@ -135,7 +135,7 @@ test('browser client completes a single-model baseline and compares it with a st
   const review = calls.find(({ model }) => model === 'review');
   assert.ok(review.messages[0].content.includes(scenario.prompt));
   assert.ok(review.messages[0].content.includes(draft));
-  assert.deepEqual(new Set((await client.history()).map(({ id }) => id)), new Set([single.id, compared.id]));
+  assert.deepEqual(new Set((await client.history()).runs.map(({ id }) => id)), new Set([single.id, compared.id]));
 });
 
 for (const { id } of scenarios) {
@@ -190,7 +190,7 @@ test('browser client cancels a streamed response and reads the saved run after r
   const reopened = await restart();
   assert.deepEqual(await reopened.run(queued.id), cancelled);
   assert.deepEqual(await reopened.cancel(queued.id), cancelled);
-  assert.deepEqual((await reopened.history()).map(({ id, status }) => [id, status]), [[queued.id, 'cancelled']]);
+  assert.deepEqual((await reopened.history()).runs.map(({ id, status }) => [id, status]), [[queued.id, 'cancelled']]);
   assert.equal(calls.length, 1);
 });
 

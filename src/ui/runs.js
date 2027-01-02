@@ -536,7 +536,13 @@ export function apiClient(fetchRequest = fetch) {
     logout: () => request('auth/logout', {}),
     config: () => request('config'),
     refreshModels: () => request('models/refresh', {}),
-    history: () => request('runs'),
+    history: ({ limit, cursor } = {}) => {
+      const params = new URLSearchParams();
+      if (limit !== undefined && limit !== null) params.set('limit', String(limit));
+      if (cursor !== undefined && cursor !== null && cursor !== '') params.set('cursor', String(cursor));
+      const query = params.toString();
+      return request(query ? `runs?${query}` : 'runs');
+    },
     run: id => request(path(id)),
     create: input => request('runs', input),
     cancel: id => request(`${path(id)}/cancel`, {}),

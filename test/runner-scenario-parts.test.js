@@ -49,7 +49,7 @@ test('runner validates scope before calling the gateway and retains it across a 
   }
   await assert.rejects(runner.create({ ...input, criteria: [] }), { status: 400 });
   assert.deepEqual(calls, []);
-  assert.deepEqual(await runner.list(), []);
+  assert.deepEqual(await runner.list(), { runs: [], nextCursor: null });
 
   const partIds = ['AC-08.2', 'AC-08.4'];
   const focused = materializeScenario(scenarioId, anchorUtc, partIds);

@@ -54,7 +54,18 @@ export function openSQLite(env) {
   try {
     db.exec('PRAGMA busy_timeout = 15000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
     transaction('BEGIN IMMEDIATE', () => db.exec(schema));
-    const sql = Object.fromEntries(Object.entries(queries).map(([name, query]) => [name, db.prepare(query)]));
+    const sqliteQueries = {
+      create: queries.create,
+      save: queries.save,
+      reserveSequence: queries.reserveSequence,
+      reserveTerminal: queries.reserveTerminal,
+      insertEvent: queries.insertEvent,
+      run: queries.run,
+      events: queries.events,
+      list: queries.listSqlite,
+      listAfter: queries.listSqliteAfter,
+    };
+    const sql = Object.fromEntries(Object.entries(sqliteQueries).map(([name, query]) => [name, db.prepare(query)]));
     const bind = (...values) => Object.fromEntries(values.map((value, i) => [`$${i + 1}`, value]));
 
     function insertEvent(id, payload, terminal) {
@@ -87,7 +98,12 @@ export function openSQLite(env) {
           return run && { run, events: sql.events.all(bind(id)) };
         });
       },
-      list: () => sql.list.all(),
+      list({ limit, cursor } = {}) {
+        const fetchLimit = limit + 1;
+        return cursor
+          ? sql.listAfter.all(bind(cursor.createdAt, cursor.id, fetchLimit))
+          : sql.list.all(bind(fetchLimit));
+      },
       close: () => db.close(),
     };
   } catch (error) {
