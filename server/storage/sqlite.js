@@ -66,6 +66,9 @@ export function openSQLite(env) {
       if (!columns.some(col => col.name === 'summary')) {
         db.exec('ALTER TABLE specmark_runs ADD COLUMN summary TEXT');
       }
+      if (!columns.some(col => col.name === 'summary_sequence')) {
+        db.exec('ALTER TABLE specmark_runs ADD COLUMN summary_sequence BIGINT');
+      }
     });
     const sqliteQueries = {
       create: queries.create,

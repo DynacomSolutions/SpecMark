@@ -202,7 +202,7 @@ test('PostgreSQL list reads only summary column with keyset cursor, no jsonb cas
     assert.doesNotMatch(sql, /::jsonb?\b/i);
   }
   assert.match(queries.listMissingSummaryPostgres, /\bFOR\s+UPDATE\b/i);
-  assert.match(queries.updateSummary, /\bAND\s+summary\s+IS\s+NULL\b/i);
+  assert.match(queries.updateSummary, /summary_sequence\s*!=\s*last_sequence/i);
 
   const initCalls = [];
   const backfilled = [];

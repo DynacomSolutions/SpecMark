@@ -7,6 +7,7 @@ export const schema = `
     initial_snapshot TEXT NOT NULL,
     snapshot TEXT NOT NULL,
     summary TEXT,
+    summary_sequence BIGINT,
     last_sequence BIGINT NOT NULL DEFAULT 0
   );
 
@@ -63,10 +64,17 @@ export function mergeRunSummary(existingSummary, initialSnapshot, createdAt, nex
 
 export const queries = {
   create: `
-    INSERT INTO specmark_runs (id, created_at, initial_snapshot, snapshot, summary)
-    VALUES ($1, $2, $3, $4, $5)
+    INSERT INTO specmark_runs (id, created_at, initial_snapshot, snapshot, summary, summary_sequence)
+    VALUES ($1, $2, $3, $4, $5, 0)
   `,
-  save: 'UPDATE specmark_runs SET snapshot = $2, summary = COALESCE($3, summary) WHERE id = $1',
+  save: `
+    UPDATE specmark_runs
+    SET
+      snapshot = $2,
+      summary = COALESCE($3, summary),
+      summary_sequence = CASE WHEN $3 IS NOT NULL THEN last_sequence ELSE summary_sequence END
+    WHERE id = $1
+  `,
   summaryForUpdate: `
     SELECT
       created_at,
@@ -85,11 +93,23 @@ export const queries = {
     FOR UPDATE
   `,
   reserveSequence: `
-    UPDATE specmark_runs SET last_sequence = last_sequence + 1
+    UPDATE specmark_runs
+    SET
+      summary_sequence = CASE
+        WHEN summary IS NOT NULL AND summary_sequence = last_sequence THEN last_sequence + 1
+        ELSE summary_sequence
+      END,
+      last_sequence = last_sequence + 1
     WHERE id = $1 RETURNING last_sequence, created_at, summary
   `,
   reserveTerminal: `
-    UPDATE specmark_runs SET last_sequence = last_sequence + 1
+    UPDATE specmark_runs
+    SET
+      summary_sequence = CASE
+        WHEN summary IS NOT NULL AND summary_sequence = last_sequence THEN last_sequence + 1
+        ELSE summary_sequence
+      END,
+      last_sequence = last_sequence + 1
     WHERE id = $1 RETURNING last_sequence, created_at, snapshot, summary
   `,
   insertEvent: `
@@ -107,7 +127,7 @@ export const queries = {
       created_at,
       summary,
       CASE
-        WHEN summary IS NULL OR (
+        WHEN summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence OR (
           summary NOT LIKE '%"status":"completed"%'
           AND summary NOT LIKE '%"status":"partial"%'
           AND summary NOT LIKE '%"status":"failed"%'
@@ -116,7 +136,7 @@ export const queries = {
         ELSE NULL
       END AS initial_snapshot,
       CASE
-        WHEN summary IS NULL OR (
+        WHEN summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence OR (
           summary NOT LIKE '%"status":"completed"%'
           AND summary NOT LIKE '%"status":"partial"%'
           AND summary NOT LIKE '%"status":"failed"%'
@@ -134,7 +154,7 @@ export const queries = {
       created_at,
       summary,
       CASE
-        WHEN summary IS NULL OR (
+        WHEN summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence OR (
           summary NOT LIKE '%"status":"completed"%'
           AND summary NOT LIKE '%"status":"partial"%'
           AND summary NOT LIKE '%"status":"failed"%'
@@ -143,7 +163,7 @@ export const queries = {
         ELSE NULL
       END AS initial_snapshot,
       CASE
-        WHEN summary IS NULL OR (
+        WHEN summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence OR (
           summary NOT LIKE '%"status":"completed"%'
           AND summary NOT LIKE '%"status":"partial"%'
           AND summary NOT LIKE '%"status":"failed"%'
@@ -159,19 +179,24 @@ export const queries = {
   listMissingSummary: `
     SELECT id, created_at, initial_snapshot, snapshot
     FROM specmark_runs
-    WHERE summary IS NULL
+    WHERE summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence
     ORDER BY created_at DESC, id DESC
     LIMIT $1
   `,
   listMissingSummaryPostgres: `
     SELECT id, created_at, initial_snapshot, snapshot
     FROM specmark_runs
-    WHERE summary IS NULL
+    WHERE summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence
     ORDER BY created_at DESC, id DESC
     LIMIT $1
     FOR UPDATE
   `,
-  updateSummary: 'UPDATE specmark_runs SET summary = $2 WHERE id = $1 AND summary IS NULL',
+  updateSummary: `
+    UPDATE specmark_runs
+    SET summary = $2, summary_sequence = last_sequence
+    WHERE id = $1
+      AND (summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence)
+  `,
 };
 
 export function prepareEvent(sequence, payload) {

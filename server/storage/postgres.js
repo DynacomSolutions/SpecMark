@@ -89,6 +89,7 @@ export async function openPostgres(connectionString, { production = false } = {}
       await client.query("SELECT pg_advisory_xact_lock(hashtext('specmark.storage.schema'))");
       await client.query(schema);
       await client.query('ALTER TABLE specmark_runs ADD COLUMN IF NOT EXISTS summary TEXT');
+      await client.query('ALTER TABLE specmark_runs ADD COLUMN IF NOT EXISTS summary_sequence BIGINT');
     });
     for (;;) {
       const updated = await transaction('BEGIN', async (client) => {

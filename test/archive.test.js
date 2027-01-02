@@ -326,6 +326,10 @@ test('forced flush inside folded header whitespace-only indent redacts continuat
     ['x-api-key: AAA\n ', ' SECRET_KEY_VALUE\nnext line\n', 'SECRET_KEY_VALUE'],
     ['Authorization: Basic AAA\n ', ' SECRET_BASIC_VALUE\nnext line\n', 'SECRET_BASIC_VALUE'],
     ['x-api-key: AAA\n\t', '  \tSECRET_TAB_VALUE\nnext line\n', 'SECRET_TAB_VALUE'],
+    ['x-api-key: AAA\n \n ', ' SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
+    ['x-api-key: AAA\n \n B', ' SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
+    ['Authorization: Basic AAA\n\t\n ', ' SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
+    ['x-api-key: AAA\r\n \r\n ', ' SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
   ]) {
     const events = [{ type: 'output.delta', modelId: 'lane-a', text: firstChunk, sequence: 1 }];
     let seq = 2;
@@ -336,6 +340,6 @@ test('forced flush inside folded header whitespace-only indent redacts continuat
 
     const { ndjson, byStream } = await archiveAndReconstruct(events);
     assert.doesNotMatch(ndjson, new RegExp(secretToken), `leaked ${secretToken}`);
-    assert.match(byStream.get('lane-a:output.delta'), /next line\n$/);
+    assert.match(byStream.get('lane-a:output.delta'), /next(?: line)?\n$/);
   }
 });

@@ -642,4 +642,53 @@ test('list handles rolling-deploy legacy writers that leave summary NULL or stal
     { id: 'run-rolling-active', status: 'completed', hasTruncated: true },
     { id: 'run-rolling-settled', status: 'completed', hasTruncated: undefined },
   ]);
+
+  // Simulate an old replica retrying a previously failed run and completing it (advances last_sequence without updating summary/summary_sequence).
+  const failedRun = sampleRun('run-rolling-retried', ['model-a']);
+  failedRun.createdAt = '2026-12-22T12:00:00.000Z';
+  failedRun.status = 'failed';
+  await store.create(failedRun);
+  assert.equal((await store.list()).runs[0].status, 'failed');
+
+  const legacyRetryDb = new DatabaseSync(files.path);
+  try {
+    const retriedRunning = { status: 'running', lanes: [{ modelId: 'model-a', status: 'running' }] };
+    legacyRetryDb.prepare('UPDATE specmark_runs SET last_sequence = last_sequence + 1, snapshot = ? WHERE id = ?')
+      .run(JSON.stringify(retriedRunning), 'run-rolling-retried');
+  } finally {
+    legacyRetryDb.close();
+  }
+  assert.equal((await store.list()).runs[0].status, 'running');
+
+  const legacyCompleteDb = new DatabaseSync(files.path);
+  try {
+    const retriedCompleted = {
+      status: 'completed',
+      lanes: [{ modelId: 'model-a', status: 'completed', output: 'recovered', stopReason: 'max_tokens' }],
+    };
+    legacyCompleteDb.prepare('UPDATE specmark_runs SET last_sequence = last_sequence + 1, snapshot = ? WHERE id = ?')
+      .run(JSON.stringify(retriedCompleted), 'run-rolling-retried');
+  } finally {
+    legacyCompleteDb.close();
+  }
+  const afterComplete = await store.list();
+  assert.equal(afterComplete.runs[0].id, 'run-rolling-retried');
+  assert.equal(afterComplete.runs[0].status, 'completed');
+  assert.equal(afterComplete.runs[0].hasTruncated, true);
+
+  // Reopen runs backfill, which must repair the mismatched summary_sequence row permanently.
+  const reopened = await files.open();
+  const afterReopen = await reopened.list();
+  assert.equal(afterReopen.runs[0].id, 'run-rolling-retried');
+  assert.equal(afterReopen.runs[0].status, 'completed');
+  assert.equal(afterReopen.runs[0].hasTruncated, true);
+  const verifyDb = new DatabaseSync(files.path, { readOnly: true });
+  try {
+    const mismatched = verifyDb.prepare(
+      'SELECT COUNT(*) AS count FROM specmark_runs WHERE summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence',
+    ).get();
+    assert.equal(mismatched.count, 0);
+  } finally {
+    verifyDb.close();
+  }
 });
