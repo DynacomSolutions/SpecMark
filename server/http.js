@@ -11,6 +11,8 @@ import { createTailscaleAuthenticator } from './tailscale.js';
 
 export const DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 export const MAX_SSE_PENDING_EVENTS = 256;
+export const MAX_SSE_PENDING_BYTES = 2 * 1024 * 1024;
+export const SSE_DRAIN_TIMEOUT_MS = 30_000;
 
 const entries = [
   '/index.html', '/favicon.svg', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png',
@@ -214,11 +216,20 @@ function parseRunListQuery(rawUrl) {
   return { limit, ...(cursor !== undefined && { cursor }) };
 }
 
-async function writeChunkWithBackpressure(res, chunk, isClosed) {
+function serializeSseItem(item) {
+  if (typeof item === 'string') return { sequence: undefined, chunk: item, bytes: Buffer.byteLength(item) };
+  const idLine = item.sequence !== undefined ? `id: ${item.sequence}\n` : '';
+  const chunk = `${idLine}event: ${item.type}\ndata: ${JSON.stringify(item)}\n\n`;
+  return { sequence: item.sequence, chunk, bytes: Buffer.byteLength(chunk) };
+}
+
+async function writeChunkWithBackpressure(res, chunk, isClosed, drainTimeoutMs = SSE_DRAIN_TIMEOUT_MS) {
   if (isClosed() || res.destroyed || res.writableEnded) return false;
   if (res.write(chunk)) return true;
   return new Promise(resolve => {
+    let timer;
     const finish = ok => {
+      clearTimeout(timer);
       res.off('drain', onDrain);
       res.off('close', onEnd);
       res.off('error', onEnd);
@@ -229,10 +240,17 @@ async function writeChunkWithBackpressure(res, chunk, isClosed) {
     res.once('drain', onDrain);
     res.once('close', onEnd);
     res.once('error', onEnd);
+    timer = setTimeout(onEnd, drainTimeoutMs);
+    timer.unref();
   });
 }
 
-export async function createHttpServer({ runner, env, serveMetrics = true }) {
+export async function createHttpServer({
+  runner,
+  env,
+  serveMetrics = true,
+  sseDrainTimeoutMs = SSE_DRAIN_TIMEOUT_MS,
+}) {
   const canonical = allowedOrigin(env);
   const production = env.NODE_ENV === 'production';
   const authenticate = createTailscaleAuthenticator(env);
@@ -305,6 +323,7 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
           return send(200, '', 'text/event-stream');
         }
         const pendingQueue = [];
+        let pendingBytes = 0;
         let readyForLive = false;
         let pumping = false;
         let closed = false;
@@ -318,6 +337,7 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
           closed = true;
           clearInterval(keepalive);
           pendingQueue.length = 0;
+          pendingBytes = 0;
           unsubscribe();
           sseClients.delete(closeClient);
         };
@@ -330,26 +350,20 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
           if (!res.destroyed) res.destroy();
         };
 
-        const formatEvent = (event) => {
-          if (event.sequence !== undefined) {
-            if (event.sequence <= lastSentSeq) return null;
-            lastSentSeq = event.sequence;
-          }
-          const idLine = event.sequence !== undefined ? `id: ${event.sequence}\n` : '';
-          return `${idLine}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
-        };
-
         const pumpQueue = async () => {
           if (pumping || isClosed()) return;
           pumping = true;
           try {
             while (!isClosed() && pendingQueue.length > 0) {
               const next = pendingQueue.shift();
-              const chunk = typeof next === 'string' ? next : formatEvent(next);
-              if (chunk === null) continue;
-              const ok = await writeChunkWithBackpressure(res, chunk, isClosed);
+              pendingBytes -= next.bytes;
+              if (next.sequence !== undefined) {
+                if (next.sequence <= lastSentSeq) continue;
+                lastSentSeq = next.sequence;
+              }
+              const ok = await writeChunkWithBackpressure(res, next.chunk, isClosed, sseDrainTimeoutMs);
               if (!ok) {
-                cleanup();
+                dropSlowClient();
                 return;
               }
             }
@@ -363,11 +377,13 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
 
         const enqueueEvent = (item) => {
           if (isClosed()) return;
-          if (pendingQueue.length >= MAX_SSE_PENDING_EVENTS) {
+          const entry = serializeSseItem(item);
+          if (pendingQueue.length >= MAX_SSE_PENDING_EVENTS || pendingBytes + entry.bytes > MAX_SSE_PENDING_BYTES) {
             dropSlowClient();
             return;
           }
-          pendingQueue.push(item);
+          pendingQueue.push(entry);
+          pendingBytes += entry.bytes;
           if (readyForLive) void pumpQueue();
         };
 
@@ -402,22 +418,22 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
           res,
           `event: run.snapshot\ndata: ${JSON.stringify(current)}\n\n`,
           isClosed,
+          sseDrainTimeoutMs,
         );
         if (!snapshotSent) {
-          cleanup();
+          dropSlowClient();
           return;
         }
         if (replayAfter !== null) {
           lastSentSeq = replayAfter;
           for (const event of current.events ?? []) {
             if (event.sequence > replayAfter) {
-              const chunk = formatEvent(event);
-              if (chunk !== null) {
-                const ok = await writeChunkWithBackpressure(res, chunk, isClosed);
-                if (!ok) {
-                  cleanup();
-                  return;
-                }
+              const entry = serializeSseItem(event);
+              lastSentSeq = event.sequence;
+              const ok = await writeChunkWithBackpressure(res, entry.chunk, isClosed, sseDrainTimeoutMs);
+              if (!ok) {
+                dropSlowClient();
+                return;
               }
             }
           }

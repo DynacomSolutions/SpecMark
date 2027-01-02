@@ -8,7 +8,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApplication } from '../server/index.js';
 import { createGateway } from '../server/gateway.js';
-import { createHttpServer, DEFAULT_MAX_REQUEST_BYTES, MAX_SSE_PENDING_EVENTS } from '../server/http.js';
+import {
+  createHttpServer,
+  DEFAULT_MAX_REQUEST_BYTES,
+  MAX_SSE_PENDING_BYTES,
+  MAX_SSE_PENDING_EVENTS,
+} from '../server/http.js';
 import { createStore } from '../server/store.js';
 import { materializeScenario, exampleOutput } from '../src/scenarios.js';
 
@@ -648,4 +653,73 @@ test('GET /api/runs/:id/events handles SSE backpressure and disconnects stalled 
   assert.equal(unsubscribedCount, 2);
   assert.equal(subscribers.has(runId), false);
   stalledRes.destroy();
+
+  // 3. Stalled consumer whose queued bytes exceed MAX_SSE_PENDING_BYTES is disconnected before hitting event cap.
+  const [byteCapRes] = await once(httpGet({ host: '127.0.0.1', port, path: `/api/runs/${runId}/events` }), 'response');
+  assert.equal(byteCapRes.statusCode, 200);
+  byteCapRes.pause();
+  for (let i = 0; i < 20 && !subscribers.has(runId); i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const byteCapEmit = subscribers.get(runId);
+  assert.equal(typeof byteCapEmit, 'function');
+  const hugePayload = 'b'.repeat(256 * 1024);
+  let sentForByteCap = 0;
+  for (let seq = 2; seq <= 32; seq++) {
+    byteCapEmit({ sequence: seq, type: 'output.delta', text: hugePayload });
+    sentForByteCap++;
+    if (!subscribers.has(runId)) break;
+  }
+  assert.ok(sentForByteCap < MAX_SSE_PENDING_EVENTS);
+  for (let i = 0; i < 50 && unsubscribedCount < 3; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(unsubscribedCount, 3);
+  assert.equal(subscribers.has(runId), false);
+  assert.ok(MAX_SSE_PENDING_BYTES > 0);
+  byteCapRes.destroy();
+
+  // 4. Stalled client on a quiet run times out on drain and is closed cleanly.
+  const quietRunId = '22222222-2222-4333-8444-555555555555';
+  const quietRunner = {
+    ...fakeRunner,
+    async get(id) {
+      assert.equal(id, quietRunId);
+      return {
+        id: quietRunId,
+        status: 'running',
+        lanes: [],
+        events: [{ sequence: 1, type: 'run.started' }],
+      };
+    },
+  };
+  const shortTimeoutServer = await createHttpServer({ runner: quietRunner, env: {}, sseDrainTimeoutMs: 100 });
+  shortTimeoutServer.on('request', (req, res) => {
+    if (req.url === `/api/runs/${quietRunId}/events`) {
+      // Simulate a full socket send buffer that never emits 'drain'.
+      res.write = () => false;
+    }
+  });
+  shortTimeoutServer.listen(0, '127.0.0.1');
+  await once(shortTimeoutServer, 'listening');
+  t.after(() => new Promise(resolve => shortTimeoutServer.close(resolve)));
+  const timeoutPort = shortTimeoutServer.address().port;
+
+  const { createConnection } = await import('node:net');
+  const rawSocket = createConnection({ host: '127.0.0.1', port: timeoutPort });
+  await once(rawSocket, 'connect');
+  t.after(() => rawSocket.destroy());
+  rawSocket.write(
+    `GET /api/runs/${quietRunId}/events HTTP/1.1\r\n`
+    + `Host: 127.0.0.1:${timeoutPort}\r\n`
+    + `Connection: keep-alive\r\n\r\n`,
+  );
+  const closedByServer = once(rawSocket, 'close');
+  for (let i = 0; i < 40 && unsubscribedCount < 4; i++) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  await closedByServer;
+  assert.equal(unsubscribedCount, 4);
+  assert.equal(subscribers.has(quietRunId), false);
+  rawSocket.destroy();
 });

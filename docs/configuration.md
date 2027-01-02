@@ -24,7 +24,7 @@ SQLite is the local default for live run storage. The default file is `$XDG_STAT
 | `SPECMARK_GATEWAY_KEY_<ALIAS>` | Server-only bearer token for a direct model's credential alias. |
 | `SPECMARK_GATEWAY_PROJECT` | Gateway project label. Required for app-prefixed model routes. |
 | `SPECMARK_MODELS` | JSON array of direct models and optional ordered routes. |
-| `SPECMARK_MAX_REQUEST_BYTES` | Optional positive JSON request-body limit in bytes. |
+| `SPECMARK_MAX_REQUEST_BYTES` | Optional positive integer JSON request-body limit in bytes. Defaults to `8388608` (8 MiB). Maximum is Node.js `buffer.constants.MAX_STRING_LENGTH`. |
 | `SPECMARK_SAMPLE_MS` | Optional positive resource sampling interval in milliseconds. Start and stop samples are captured by default. |
 | `SPECMARK_STORAGE_PATH` | Optional filesystem path for footprint sampling. |
 | `SPECMARK_STORAGE_USD_GIB_HOUR` | Optional non-negative storage tariff for estimates. |
