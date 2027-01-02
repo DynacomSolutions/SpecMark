@@ -151,6 +151,9 @@ const benchmarksView = createBenchmarksView({
   onRefresh() {
     loadBenchmarks();
   },
+  onLoadMore(cursor) {
+    loadMoreBenchmarks(cursor);
+  },
   onNewRun() {
     openSetupPage({ pushUrl: true });
   },
@@ -1013,12 +1016,36 @@ async function loadBenchmarks() {
   const expected = ++benchmarksGeneration;
   benchmarksView.setLoading(true, { live });
   try {
-    const list = live ? await api.history() : exampleHistory();
-    if (expected !== benchmarksGeneration) return;
-    benchmarksView.setRuns(list, { live, scenarios });
+    if (live) {
+      const page = await api.history();
+      if (expected !== benchmarksGeneration) return;
+      const runs = Array.isArray(page) ? page : (page?.runs ?? []);
+      const nextCursor = Array.isArray(page) ? null : (page?.nextCursor ?? null);
+      benchmarksView.setRuns(runs, { live, scenarios, nextCursor });
+    } else {
+      const list = exampleHistory();
+      if (expected !== benchmarksGeneration) return;
+      benchmarksView.setRuns(list, { live, scenarios, nextCursor: null });
+    }
   } catch (error) {
     if (expected !== benchmarksGeneration) return;
     benchmarksView.setError(t('benchmarks.loadErrorWithMessage', { message: error.message }), { live });
+  }
+}
+
+async function loadMoreBenchmarks(cursor) {
+  if (!live || !cursor) return;
+  const expected = benchmarksGeneration;
+  benchmarksView.setLoadingMore(true);
+  try {
+    const page = await api.history({ cursor });
+    if (expected !== benchmarksGeneration) return;
+    const runs = Array.isArray(page) ? page : (page?.runs ?? []);
+    const nextCursor = Array.isArray(page) ? null : (page?.nextCursor ?? null);
+    benchmarksView.appendRuns(runs, { scenarios, nextCursor });
+  } catch (error) {
+    if (expected !== benchmarksGeneration) return;
+    benchmarksView.setLoadMoreError(t('benchmarks.loadMoreError', { message: error.message }));
   }
 }
 

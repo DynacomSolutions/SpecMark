@@ -886,22 +886,31 @@ function collector({ model, adapter, provenance, redact, emit, signal, startedAt
   };
 }
 
+export const MAX_SSE_LINE_BYTES = 1024 * 1024;
+export const MAX_SSE_EVENT_BYTES = 4 * 1024 * 1024;
+const SSE_DECODE_CHUNK_BYTES = 64 * 1024;
+
 async function readSse(response, adapter, consume, signal) {
   if (!response.body || typeof response.body[Symbol.asyncIterator] !== 'function') {
     throw new GatewayError('INVALID_UPSTREAM_RESPONSE', 'Gateway returned no stream');
   }
   const decoder = new TextDecoder();
   let buffer = '';
+  let bufferBytes = 0;
+  let skipLeadingLf = false;
   let event;
   let data = [];
+  let eventBytes = 0;
   let finished = false;
   async function dispatch() {
     if (!data.length) {
       event = undefined;
+      eventBytes = 0;
       return false;
     }
     const payload = data.join('\n');
     data = [];
+    eventBytes = 0;
     if (adapter.doneMarker && payload.trim() === '[DONE]') return true;
     let frame;
     try {
@@ -915,25 +924,87 @@ async function readSse(response, adapter, consume, signal) {
     finished ||= frame.finished === true;
     return frame.done === true;
   }
-  async function consumeLine(line) {
+  async function consumeLine(line, lineBytes = Buffer.byteLength(line, 'utf8')) {
+    if (lineBytes > MAX_SSE_LINE_BYTES) {
+      throw new GatewayError('INVALID_UPSTREAM_RESPONSE', 'Gateway SSE line exceeded maximum length');
+    }
     if (!line) return dispatch();
     const colon = line.indexOf(':');
     const field = colon < 0 ? line : line.slice(0, colon);
     const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
-    if (field === 'data') data.push(value);
+    if (field === 'data') {
+      const addedBytes = Buffer.byteLength(value, 'utf8') + (data.length > 0 ? 1 : 0);
+      if (eventBytes + addedBytes > MAX_SSE_EVENT_BYTES) {
+        throw new GatewayError('INVALID_UPSTREAM_RESPONSE', 'Gateway SSE event exceeded maximum size');
+      }
+      data.push(value);
+      eventBytes += addedBytes;
+    }
     if (field === 'event') event = value;
+    return false;
+  }
+  async function processDecoded(chunk) {
+    if (!chunk) return false;
+    let start = 0;
+    if (skipLeadingLf) {
+      skipLeadingLf = false;
+      if (chunk[0] === '\n') start = 1;
+    }
+    for (let i = start; i < chunk.length; i++) {
+      const ch = chunk[i];
+      if (ch !== '\n' && ch !== '\r') continue;
+      if (i > start) {
+        const segment = chunk.slice(start, i);
+        bufferBytes += Buffer.byteLength(segment, 'utf8');
+        if (bufferBytes > MAX_SSE_LINE_BYTES) {
+          throw new GatewayError('INVALID_UPSTREAM_RESPONSE', 'Gateway SSE line exceeded maximum length');
+        }
+        buffer += segment;
+      }
+      const line = buffer;
+      const lineBytes = bufferBytes;
+      buffer = '';
+      bufferBytes = 0;
+      if (await consumeLine(line, lineBytes)) return true;
+      if (ch === '\r') {
+        if (i + 1 < chunk.length) {
+          if (chunk[i + 1] === '\n') i++;
+        } else {
+          skipLeadingLf = true;
+        }
+      }
+      start = i + 1;
+    }
+    if (start < chunk.length) {
+      const tail = chunk.slice(start);
+      bufferBytes += Buffer.byteLength(tail, 'utf8');
+      if (bufferBytes > MAX_SSE_LINE_BYTES) {
+        throw new GatewayError('INVALID_UPSTREAM_RESPONSE', 'Gateway SSE line exceeded maximum length');
+      }
+      buffer += tail;
+    }
     return false;
   }
   for await (const part of response.body) {
     cancellation(signal);
-    buffer += decoder.decode(part, { stream: true });
-    const lines = buffer.split(/\r\n|\n|\r(?!$)/);
-    buffer = lines.pop() ?? '';
-    for (const line of lines) if (await consumeLine(line)) return;
+    const bytes = part instanceof Uint8Array
+      ? part
+      : typeof part === 'string'
+        ? Buffer.from(part, 'utf8')
+        : new Uint8Array(part);
+    if (bytes.byteLength <= SSE_DECODE_CHUNK_BYTES) {
+      if (await processDecoded(decoder.decode(bytes, { stream: true }))) return;
+    } else {
+      for (let offset = 0; offset < bytes.byteLength; offset += SSE_DECODE_CHUNK_BYTES) {
+        cancellation(signal);
+        const slice = bytes.subarray(offset, Math.min(offset + SSE_DECODE_CHUNK_BYTES, bytes.byteLength));
+        if (await processDecoded(decoder.decode(slice, { stream: true }))) return;
+      }
+    }
   }
   cancellation(signal);
-  buffer += decoder.decode();
-  if (buffer && await consumeLine(buffer.replace(/\r$/, ''))) return;
+  if (await processDecoded(decoder.decode())) return;
+  if (buffer && await consumeLine(buffer, bufferBytes)) return;
   if (await dispatch() || finished) return;
   throw new GatewayError('INCOMPLETE_STREAM', 'Gateway stream ended before completion', { retryable: true });
 }

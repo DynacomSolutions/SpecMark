@@ -196,6 +196,9 @@ export default {
   'benchmarks.retryRunAria': 'Retry {title}',
   'benchmarks.loadError': 'Could not load benchmarks.',
   'benchmarks.loadErrorWithMessage': 'Could not load benchmarks. {message}',
+  'benchmarks.loadMore': 'Load more',
+  'benchmarks.loadingMore': 'Loading more…',
+  'benchmarks.loadMoreError': 'Could not load more benchmarks. {message}',
 
   // Status labels
   'status.connecting': 'Connecting…',

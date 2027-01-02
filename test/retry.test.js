@@ -169,7 +169,7 @@ test('POST /api/runs/:runId/retry retries failed, cancelled, and truncated lanes
 
   // List reports hasTruncated for runs with truncated lanes.
   const list = await (await api.get('/api/runs')).json();
-  assert.equal(list[0].hasTruncated, true);
+  assert.equal(list.runs[0].hasTruncated, true);
 
   // Retry the run (should retry failed 'first' and truncated 'second', skipping clean 'third').
   attempt = 2;
@@ -480,16 +480,18 @@ test('frontend retry helpers, apiClient, buildLane, and benchmarks view render a
     const listEl = createMockNode('div');
     const selectedRuns = [];
     const retriedRuns = [];
+    const loadedCursors = [];
     const view = createBenchmarksView({ list: listEl }, {
       onSelectRun: r => selectedRuns.push(r.id),
       onRetryRun: r => retriedRuns.push(r.id),
+      onLoadMore: cursor => loadedCursors.push(cursor),
     });
     view.setRuns([
       { id: 'run-failed', status: 'failed', createdAt: '2026-12-22T00:00:00Z', modelIds: ['first'], scenario: { id: 'BM-01', title: 'One', version: 1 } },
       { id: 'run-clean', status: 'completed', createdAt: '2026-12-22T00:00:00Z', modelIds: ['first'], scenario: { id: 'BM-01', title: 'Two', version: 1 } },
       { id: 'run-trunc', status: 'completed', hasTruncated: true, createdAt: '2026-12-22T00:00:00Z', modelIds: ['first'], scenario: { id: 'BM-01', title: 'Three', version: 1 } },
       { id: 'run-active', status: 'running', createdAt: '2026-12-22T00:00:00Z', modelIds: ['first'], scenario: { id: 'BM-01', title: 'Four', version: 1 } },
-    ], { live: true });
+    ], { live: true, nextCursor: 'cursor-page-2' });
 
     const retryButtons = listEl.findAll(el => el.className === 'benchmark-run-retry');
     assert.deepEqual(retryButtons.map(btn => btn.dataset.retryRunId), ['run-failed', 'run-trunc']);
@@ -497,6 +499,17 @@ test('frontend retry helpers, apiClient, buildLane, and benchmarks view render a
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.deepEqual(retriedRuns, ['run-failed']);
     assert.deepEqual(selectedRuns, []);
+
+    const loadMoreButtons = listEl.findAll(el => el.className === 'benchmarks-load-more');
+    assert.equal(loadMoreButtons.length, 1);
+    loadMoreButtons[0].click();
+    assert.deepEqual(loadedCursors, ['cursor-page-2']);
+
+    view.appendRuns([
+      { id: 'run-page-2', status: 'completed', createdAt: '2026-12-21T00:00:00Z', modelIds: ['first'], scenario: { id: 'BM-01', title: 'Five', version: 1 } },
+    ], { nextCursor: null });
+    assert.equal(listEl.findAll(el => el.className === 'benchmark-run-card').length, 5);
+    assert.equal(listEl.findAll(el => el.className === 'benchmarks-load-more').length, 0);
   } finally {
     globalThis.document = prevDocument;
     globalThis.Option = prevOption;

@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import { rootCertificates } from 'node:tls';
 import pg from 'pg';
 import { openPostgres } from '../server/storage/postgres.js';
-import { queries } from '../server/storage/schema.js';
-import { createStore } from '../server/store.js';
+import { buildRunSummary, queries, schema } from '../server/storage/schema.js';
+import { createStore, encodeListCursor } from '../server/store.js';
 
 const productionStore = (url) => createStore({
   NODE_ENV: 'production',
@@ -24,15 +24,16 @@ test('PostgreSQL creates the snapshot and all queue events on one transaction cl
   const createdAt = '2026-12-22T05:00:00.000Z';
   const state = JSON.stringify({ status: 'queued' });
   const initial = JSON.stringify({ id, createdAt, status: 'queued' });
+  const summary = buildRunSummary(JSON.parse(initial), JSON.parse(state), createdAt);
   const failure = new Error('forced second queue insert failure');
   let sequence;
   let failWrite = true;
   const client = {
     async query(query, params) {
       calls.push([query, params]);
-      if (query === queries.reserveSequence) return { rows: [{ last_sequence: String(++sequence) }] };
+      if (query === queries.reserveSequence) return { rows: [{ last_sequence: String(++sequence), created_at: createdAt, summary }] };
       if (query === queries.insertEvent && sequence === 2 && failWrite) throw failure;
-      return { rowCount: 1 };
+      return { rowCount: 1, rows: [] };
     },
     release() { calls.push(['release', undefined]); },
   };
@@ -45,7 +46,7 @@ test('PostgreSQL creates the snapshot and all queue events on one transaction cl
   for (const outcome of ['ROLLBACK', 'COMMIT']) {
     sequence = 0;
     calls.length = 0;
-    const operation = backend.create(id, createdAt, initial, state, payloads);
+    const operation = backend.create(id, createdAt, initial, state, payloads, summary);
     let events;
     if (failWrite) await assert.rejects(operation, error => error === failure);
     else events = await operation;
@@ -53,7 +54,7 @@ test('PostgreSQL creates the snapshot and all queue events on one transaction cl
     const [, , secondOccurredAt] = calls[5][1];
     assert.deepEqual(calls, [
       ['BEGIN', undefined],
-      [queries.create, [id, createdAt, initial, state]],
+      [queries.create, [id, createdAt, initial, state, summary]],
       [queries.reserveSequence, [id]],
       [queries.insertEvent, [id, 1, firstOccurredAt, payloads[0]]],
       [queries.reserveSequence, [id]],
@@ -74,12 +75,25 @@ test('PostgreSQL commits and rolls back transitions on the client that reserved 
   const payload = JSON.stringify({ type: 'run.completed' });
   const failure = new Error('forced snapshot failure');
   let failWrite = true;
+  const createdAt = '2026-12-22T05:00:00.000Z';
+  const existingSummary = buildRunSummary(
+    { id: 'run-1', scenario: { id: 'BM-01', title: 'Fixture', version: 1 }, modelIds: ['model-a'] },
+    { status: 'running' },
+    createdAt,
+  );
+  const expectedSummary = buildRunSummary(
+    { id: 'run-1', scenario: { id: 'BM-01', title: 'Fixture', version: 1 }, modelIds: ['model-a'] },
+    { status: 'completed' },
+    createdAt,
+  );
   const client = {
     async query(query, params) {
       calls.push([query, params]);
-      if (query === queries.reserveSequence) return { rows: [{ last_sequence: '1' }] };
+      if (query === queries.reserveSequence) {
+        return { rows: [{ last_sequence: '1', created_at: createdAt, summary: existingSummary }] };
+      }
       if (query === queries.save && failWrite) throw failure;
-      return { rowCount: 1 };
+      return { rowCount: 1, rows: [] };
     },
     release() { calls.push(['release', undefined]); },
   };
@@ -103,7 +117,7 @@ test('PostgreSQL commits and rolls back transitions on the client that reserved 
       ['BEGIN', undefined],
       [queries.reserveSequence, ['run-1']],
       [queries.insertEvent, ['run-1', 1, event.occurred_at, payload]],
-      [queries.save, ['run-1', snapshot]],
+      [queries.save, ['run-1', snapshot, expectedSummary]],
       [outcome, undefined],
       ['release', undefined],
     ]);
@@ -176,4 +190,137 @@ test('bundled pg requests TLS and refuses a server that only accepts plaintext',
     message: 'Unable to initialise PostgreSQL storage',
   });
   assert.deepEqual(requests, [Buffer.from('0000000804d2162f', 'hex')]);
+});
+
+test('PostgreSQL list reads only summary column with keyset cursor, no jsonb casts, and backfills null summaries on open', async (t) => {
+  assert.match(schema, /CREATE INDEX IF NOT EXISTS specmark_runs_created_at_id_idx\s+ON specmark_runs \(created_at DESC, id DESC\)/);
+  assert.match(schema, /summary TEXT/);
+  // Ensure list queries use summary for settled runs, fall back conditionally for rolling deploys, and never cast to json/jsonb.
+  for (const sql of [queries.list, queries.listAfter]) {
+    assert.match(sql, /SELECT[\s\S]*\bsummary\b[\s\S]*FROM\s+specmark_runs/i);
+    assert.match(sql, /CASE\s+WHEN\s+summary\s+IS\s+NULL/i);
+    assert.doesNotMatch(sql, /::jsonb?\b/i);
+  }
+  assert.match(queries.listMissingSummaryPostgres, /\bFOR\s+UPDATE\b/i);
+  assert.match(queries.updateSummary, /summary_sequence\s*!=\s*last_sequence/i);
+
+  const initCalls = [];
+  const backfilled = [];
+  const legacyRows = [
+    {
+      id: 'legacy-nul',
+      created_at: '2026-12-22T04:00:00.000Z',
+      initial_snapshot: JSON.stringify({
+        id: 'legacy-nul',
+        createdAt: '2026-12-22T04:00:00.000Z',
+        scenario: { id: 'BM-00', title: 'Legacy \u0000', version: 1 },
+        modelIds: ['model-z'],
+        prompt: 'prompt with \u0000 and lone surrogate \ud83d',
+      }),
+      snapshot: JSON.stringify({
+        status: 'completed',
+        lanes: [{ modelId: 'model-z', output: 'output \u0000 \ud83d', stopReason: 'max_tokens' }],
+      }),
+    },
+  ];
+  let servedLegacy = false;
+  const initClient = {
+    async query(query, params) {
+      initCalls.push([query, params]);
+      if (query === queries.listMissingSummaryPostgres) {
+        if (servedLegacy) return { rows: [] };
+        servedLegacy = true;
+        return { rows: legacyRows };
+      }
+      if (query === queries.updateSummary) {
+        backfilled.push(params);
+        return { rowCount: 1, rows: [] };
+      }
+      return { rowCount: 0, rows: [] };
+    },
+    release() {},
+  };
+  const queryCalls = [];
+  const summaryC = buildRunSummary(
+    { id: 'run-c', scenario: { id: 'BM-01', title: 'One', version: 1 }, modelIds: ['model-a'] },
+    { status: 'completed', lanes: [{ truncated: true }] },
+    '2026-12-22T05:02:00.000Z',
+  );
+  const summaryB = buildRunSummary(
+    { id: 'run-b', scenario: { id: 'BM-02', title: 'Two', version: '2' }, modelIds: ['model-b'] },
+    { status: 'failed', lanes: [] },
+    '2026-12-22T05:01:00.000Z',
+  );
+  const summaryA = buildRunSummary(
+    { id: 'run-a', scenario: { id: 'BM-03', title: 'Three', version: 3 }, modelIds: ['model-c'] },
+    { status: 'completed', lanes: [] },
+    '2026-12-22T05:00:00.000Z',
+  );
+  t.mock.method(pg.Pool.prototype, 'connect', async () => initClient);
+  t.mock.method(pg.Pool.prototype, 'end', async () => {});
+  t.mock.method(pg.Pool.prototype, 'query', async (query, params) => {
+    queryCalls.push([query, params]);
+    if (query === queries.list) {
+      return {
+        rows: [
+          { id: 'run-c', created_at: '2026-12-22T05:02:00.000Z', summary: summaryC },
+          { id: 'run-b', created_at: '2026-12-22T05:01:00.000Z', summary: summaryB },
+          { id: 'run-a', created_at: '2026-12-22T05:00:00.000Z', summary: summaryA },
+        ],
+      };
+    }
+    if (query === queries.listAfter) {
+      return {
+        rows: [
+          { id: 'run-a', created_at: '2026-12-22T05:00:00.000Z', summary: summaryA },
+        ],
+      };
+    }
+    throw new Error('Unexpected query');
+  });
+
+  const store = await createStore({ SPECMARK_DATABASE_URL: 'postgresql://fixture.invalid/specmark' });
+  t.after(() => store.close());
+
+  assert.ok(initCalls.some(([q]) => q === 'ALTER TABLE specmark_runs ADD COLUMN IF NOT EXISTS summary TEXT'));
+  assert.equal(backfilled.length, 1);
+  assert.equal(backfilled[0][0], 'legacy-nul');
+  assert.deepEqual(JSON.parse(backfilled[0][1]), {
+    id: 'legacy-nul',
+    createdAt: '2026-12-22T04:00:00.000Z',
+    status: 'completed',
+    scenario: { id: 'BM-00', title: 'Legacy \u0000', version: 1 },
+    modelIds: ['model-z'],
+    hasTruncated: true,
+  });
+
+  const first = await store.list({ limit: 2 });
+  assert.equal(queryCalls.length, 1);
+  assert.deepEqual(queryCalls[0], [queries.list, [3]]);
+  assert.deepEqual(first, {
+    runs: [
+      {
+        id: 'run-c', createdAt: '2026-12-22T05:02:00.000Z', status: 'completed',
+        scenario: { id: 'BM-01', title: 'One', version: 1 }, modelIds: ['model-a'], hasTruncated: true,
+      },
+      {
+        id: 'run-b', createdAt: '2026-12-22T05:01:00.000Z', status: 'failed',
+        scenario: { id: 'BM-02', title: 'Two', version: '2' }, modelIds: ['model-b'],
+      },
+    ],
+    nextCursor: encodeListCursor({ createdAt: '2026-12-22T05:01:00.000Z', id: 'run-b' }),
+  });
+
+  const second = await store.list({ limit: 2, cursor: first.nextCursor });
+  assert.equal(queryCalls.length, 2);
+  assert.deepEqual(queryCalls[1], [queries.listAfter, ['2026-12-22T05:01:00.000Z', 'run-b', 3]]);
+  assert.deepEqual(second, {
+    runs: [
+      {
+        id: 'run-a', createdAt: '2026-12-22T05:00:00.000Z', status: 'completed',
+        scenario: { id: 'BM-03', title: 'Three', version: 3 }, modelIds: ['model-c'],
+      },
+    ],
+    nextCursor: null,
+  });
 });

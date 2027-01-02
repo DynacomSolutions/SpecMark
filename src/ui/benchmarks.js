@@ -60,8 +60,11 @@ export function filterBenchmarkRuns(runs, { q = '', status = 'all', scenario = '
 
 export function createBenchmarksView(elements, callbacks) {
   let runs = [];
+  let nextCursor = null;
   let loading = false;
+  let loadingMore = false;
   let errorMessage = '';
+  let loadMoreError = '';
   let liveMode = false;
   let selecting = false;
   let retryingRunId = null;
@@ -170,10 +173,24 @@ export function createBenchmarksView(elements, callbacks) {
         render();
         callbacks.onFilterChange?.({ ...filters });
       };
+      const emptyFilteredChildren = [
+        element('p', 'subtle', t('benchmarks.emptyFiltered')),
+        clearBtn,
+      ];
+      if (liveMode && nextCursor && callbacks.onLoadMore) {
+        const moreBtn = element('button', 'benchmarks-load-more',
+          loadingMore ? t('benchmarks.loadingMore') : t('benchmarks.loadMore'));
+        moreBtn.type = 'button';
+        moreBtn.disabled = Boolean(loadingMore || selecting || retryingRunId);
+        moreBtn.onclick = () => {
+          if (loadingMore || selecting || retryingRunId) return;
+          callbacks.onLoadMore?.(nextCursor);
+        };
+        if (loadMoreError) emptyFilteredChildren.push(element('p', 'dialog-error', loadMoreError));
+        emptyFilteredChildren.push(moreBtn);
+      }
       elements.list.replaceChildren(
-        element('div', 'benchmarks-empty',
-          element('p', 'subtle', t('benchmarks.emptyFiltered')),
-          clearBtn),
+        element('div', 'benchmarks-empty', ...emptyFilteredChildren),
       );
       return;
     }
@@ -255,7 +272,22 @@ export function createBenchmarksView(elements, callbacks) {
       return card;
     });
 
-    elements.list.replaceChildren(...cards);
+    const footerItems = [];
+    if (liveMode && nextCursor && callbacks.onLoadMore) {
+      const moreBtn = element('button', 'benchmarks-load-more',
+        loadingMore ? t('benchmarks.loadingMore') : t('benchmarks.loadMore'));
+      moreBtn.type = 'button';
+      moreBtn.disabled = Boolean(loadingMore || selecting || retryingRunId);
+      moreBtn.onclick = () => {
+        if (loadingMore || selecting || retryingRunId) return;
+        callbacks.onLoadMore?.(nextCursor);
+      };
+      footerItems.push(element('div', 'benchmarks-pagination',
+        loadMoreError ? element('p', 'dialog-error', loadMoreError) : null,
+        moreBtn));
+    }
+
+    elements.list.replaceChildren(...cards, ...footerItems);
   }
 
   elements.search?.addEventListener('input', () => {
@@ -310,20 +342,48 @@ export function createBenchmarksView(elements, callbacks) {
     },
     setLoading(isLoading, { live } = {}) {
       loading = Boolean(isLoading);
+      if (loading) {
+        loadingMore = false;
+        errorMessage = '';
+        loadMoreError = '';
+      }
       if (live !== undefined) liveMode = Boolean(live);
-      if (loading) errorMessage = '';
       render();
     },
-    setRuns(nextRuns, { live, scenarios } = {}) {
+    setLoadingMore(isLoadingMore) {
+      loadingMore = Boolean(isLoadingMore);
+      if (loadingMore) loadMoreError = '';
+      render();
+    },
+    setLoadMoreError(message) {
+      loadingMore = false;
+      loadMoreError = message || t('benchmarks.loadError');
+      render();
+    },
+    setRuns(nextRuns, { live, scenarios, nextCursor: cursor = null } = {}) {
       runs = Array.isArray(nextRuns) ? nextRuns : [];
+      nextCursor = cursor ?? null;
       loading = false;
+      loadingMore = false;
       errorMessage = '';
+      loadMoreError = '';
       if (live !== undefined) liveMode = Boolean(live);
+      if (scenarios) syncScenarioOptions(scenarios);
+      render();
+    },
+    appendRuns(moreRuns, { scenarios, nextCursor: cursor = null } = {}) {
+      const seen = new Set(runs.map(item => item.id));
+      const added = (Array.isArray(moreRuns) ? moreRuns : []).filter(item => item && !seen.has(item.id));
+      runs = [...runs, ...added];
+      nextCursor = cursor ?? null;
+      loadingMore = false;
+      loadMoreError = '';
       if (scenarios) syncScenarioOptions(scenarios);
       render();
     },
     setError(message, { live } = {}) {
       loading = false;
+      loadingMore = false;
       errorMessage = message || t('benchmarks.loadError');
       if (live !== undefined) liveMode = Boolean(live);
       render();

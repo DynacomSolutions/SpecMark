@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGateway } from '../server/gateway.js';
+import { createGateway, MAX_SSE_EVENT_BYTES, MAX_SSE_LINE_BYTES } from '../server/gateway.js';
 
 const models = JSON.stringify([
   { id: 'draft', label: 'Draft', provider: 'test', inputUsdPerMillion: 1, outputUsdPerMillion: 2 },
@@ -363,4 +363,56 @@ test('shares the route deadline and stops spending at the configured cost thresh
     return true;
   });
   assert.equal(requests, 2);
+});
+
+test('enforces 1 MiB SSE line length cap and 4 MiB SSE event size cap with GatewayError', async () => {
+  assert.equal(MAX_SSE_LINE_BYTES, 1024 * 1024);
+  assert.equal(MAX_SSE_EVENT_BYTES, 4 * 1024 * 1024);
+
+  // 1. Oversized line without newline (chunk buffering before newline) throws GatewayError.
+  const oversizeLineNoNewline = createGateway(env(), async () => streamResponse([
+    'data: ' + 'a'.repeat(512 * 1024),
+    'b'.repeat(512 * 1024 + 1),
+  ]));
+  await assert.rejects(oversizeLineNoNewline.run({ modelId: 'draft', prompt: 'x' }), error => {
+    assert.equal(error.name, 'GatewayError');
+    assert.equal(error.code, 'INVALID_UPSTREAM_RESPONSE');
+    assert.match(error.message, /SSE line exceeded/);
+    return true;
+  });
+
+  // 2. Oversized line terminated by newline throws GatewayError.
+  const oversizeLineWithNewline = createGateway(env(), async () => streamResponse([
+    'data: ' + 'a'.repeat(MAX_SSE_LINE_BYTES) + '\n\n',
+  ]));
+  await assert.rejects(oversizeLineWithNewline.run({ modelId: 'draft', prompt: 'x' }), error => {
+    assert.equal(error.name, 'GatewayError');
+    assert.equal(error.code, 'INVALID_UPSTREAM_RESPONSE');
+    assert.match(error.message, /SSE line exceeded/);
+    return true;
+  });
+
+  // 3. Multiple data: lines each under 1 MiB whose combined event exceeds 4 MiB throw GatewayError.
+  const linePayload = 'c'.repeat(900 * 1024);
+  const oversizeEvent = createGateway(env(), async () => streamResponse([
+    `data: ${linePayload}\n`,
+    `data: ${linePayload}\n`,
+    `data: ${linePayload}\n`,
+    `data: ${linePayload}\n`,
+    `data: ${linePayload}\n\n`,
+  ]));
+  await assert.rejects(oversizeEvent.run({ modelId: 'draft', prompt: 'x' }), error => {
+    assert.equal(error.name, 'GatewayError');
+    assert.equal(error.code, 'INVALID_UPSTREAM_RESPONSE');
+    assert.match(error.message, /SSE event exceeded/);
+    return true;
+  });
+
+  // 4. Valid multi-event stream under both caps (with CRLF split across chunks) still succeeds.
+  const normal = createGateway(env(), async () => streamResponse([
+    'data: {"choices":[{"delta":{"content":"Part 1"}}]}\r',
+    '\n\r\ndata: {"choices":[{"delta":{"content":" Part 2"}}]}\n\ndata: [DONE]\n\n',
+  ]));
+  const result = await normal.run({ modelId: 'draft', prompt: 'x' });
+  assert.equal(result.output, 'Part 1 Part 2');
 });

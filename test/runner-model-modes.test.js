@@ -120,7 +120,7 @@ test('rejects UltraCode as an effort and unsupported direct and route modes befo
     });
   }
   await runner.drain();
-  assert.deepEqual(await runner.list(), []);
+  assert.deepEqual(await runner.list(), { runs: [], nextCursor: null });
   assert.deepEqual(calls, []);
 });
 

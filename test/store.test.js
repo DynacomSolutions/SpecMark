@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -90,10 +90,13 @@ test('recovers original snapshot, latest snapshot and history after reopen', asy
   assert.deepEqual(restored.events, [event]);
   restored.events[0].text = 'mutated read';
   assert.equal((await second.get(run.id)).events[0].text, 'first');
-  assert.deepEqual(await second.list(), [{
-    id: run.id, createdAt: created.createdAt, status: 'completed',
-    scenario: { id: 'BM-01', title: 'Fixture', version: 1 }, modelIds: ['model-a'],
-  }]);
+  assert.deepEqual(await second.list(), {
+    runs: [{
+      id: run.id, createdAt: created.createdAt, status: 'completed',
+      scenario: { id: 'BM-01', title: 'Fixture', version: 1 }, modelIds: ['model-a'],
+    }],
+    nextCursor: null,
+  });
 
   const db = new DatabaseSync(files.path, { readOnly: true });
   try {
@@ -386,4 +389,306 @@ test('rejects unsafe SQLite locations and fails closed for production configurat
     SPECMARK_DATABASE_URL: `postgresql:///specmark?host=${missingSocket}&sslmode=disable`,
   }), { code: 'ENOTDIR' });
   await assert.rejects(readFile(files.path), { code: 'ENOENT' });
+});
+
+test('list paginates summary-only runs by (created_at DESC, id DESC) with cap 50 and detects truncation in SQL', async (t) => {
+  const files = await fixture(t);
+  const store = await files.open();
+
+  // Create 55 runs including same-timestamp ties and various truncation indicators.
+  const baseMs = Date.parse('2026-12-22T00:00:00.000Z');
+  const expectedOrder = [];
+  for (let i = 0; i < 55; i++) {
+    const id = `run-${String(i).padStart(3, '0')}`;
+    // Give pairs of runs identical timestamps to verify id DESC tie-breaking.
+    const createdAt = new Date(baseMs + Math.floor(i / 2) * 1000).toISOString();
+    const run = sampleRun(id, ['model-a', 'model-b']);
+    run.createdAt = createdAt;
+    run.prompt = 'LARGE_PROMPT_' + 'p'.repeat(2048);
+    run.status = 'completed';
+    run.lanes[0].output = 'LARGE_OUTPUT_' + 'o'.repeat(4096);
+    if (i === 54) run.lanes[0].truncated = true;
+    if (i === 53) run.lanes[1].metrics = { truncated: true };
+    if (i === 52) run.lanes[0].stopReason = 'max_tokens';
+    if (i === 51) run.lanes[0].metrics = { models: [{ stopReason: 'end_turn' }, { stopReason: 'MAX_TOKENS' }] };
+    if (i === 50) {
+      // Explicit non-truncating lane.stopReason overrides older route step stopReason.
+      run.lanes[0].stopReason = 'end_turn';
+      run.lanes[0].metrics = { models: [{ stopReason: 'max_tokens' }] };
+    }
+    await store.create(run);
+    expectedOrder.push({ id, createdAt });
+  }
+  expectedOrder.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : (a.id < b.id ? 1 : -1)));
+
+  // Default page returns at most 50 runs and a nextCursor.
+  const page1 = await store.list();
+  assert.equal(page1.runs.length, 50);
+  assert.equal(typeof page1.nextCursor, 'string');
+  assert.deepEqual(page1.runs.map(r => r.id), expectedOrder.slice(0, 50).map(r => r.id));
+
+  // Verify truncation flags on the first 5 runs (indices 54..50).
+  const byId = new Map(page1.runs.map(r => [r.id, r]));
+  assert.equal(byId.get('run-054').hasTruncated, true);
+  assert.equal(byId.get('run-053').hasTruncated, true);
+  assert.equal(byId.get('run-052').hasTruncated, true);
+  assert.equal(byId.get('run-051').hasTruncated, true);
+  assert.equal(byId.get('run-050').hasTruncated, undefined);
+
+  // Verify summary-only payload guarantee.
+  for (const summary of page1.runs) {
+    assert.deepEqual(Object.keys(summary).filter(k => k !== 'hasTruncated').sort(),
+      ['createdAt', 'id', 'modelIds', 'scenario', 'status']);
+    assert.deepEqual(Object.keys(summary.scenario).sort(), ['id', 'title', 'version']);
+    assert.equal(summary.prompt, undefined);
+    assert.equal(summary.lanes, undefined);
+    assert.equal(summary.events, undefined);
+  }
+
+  // Second page fetches remaining 5 runs and terminates pagination.
+  const page2 = await store.list({ cursor: page1.nextCursor });
+  assert.equal(page2.runs.length, 5);
+  assert.equal(page2.nextCursor, null);
+  assert.deepEqual(page2.runs.map(r => r.id), expectedOrder.slice(50).map(r => r.id));
+
+  // Verify index exists on SQLite database.
+  const db = new DatabaseSync(files.path, { readOnly: true });
+  try {
+    const idx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'specmark_runs_created_at_id_idx'").get();
+    assert.equal(idx?.name, 'specmark_runs_created_at_id_idx');
+  } finally {
+    db.close();
+  }
+
+  // Invalid limit and cursor values reject cleanly.
+  for (const badLimit of [0, -1, 51, 1.5, '10', NaN]) {
+    await assert.rejects(store.list({ limit: badLimit }), /Limit/);
+  }
+  for (const badCursor of ['', '!!!', 'e30', Buffer.from(JSON.stringify({ createdAt: 'x' })).toString('base64url')]) {
+    await assert.rejects(store.list({ cursor: badCursor }), /Invalid pagination cursor/);
+  }
+});
+
+test('handles NUL bytes and lone surrogates in prompts and outputs across create, save, transition, and list', async (t) => {
+  const files = await fixture(t);
+  const store = await files.open();
+  const run = sampleRun('run-unicode', ['model-a']);
+  run.prompt = 'prompt with \u0000 nul and lone surrogate \ud83d end';
+  await store.create(run);
+
+  run.status = 'running';
+  run.lanes[0].output = 'partial \u0000 and hi \ud83d';
+  await store.save(run);
+
+  await store.transition(run.id, { type: 'run.completed' }, event => ({
+    ...run,
+    status: 'completed',
+    finishedAt: event.occurredAt,
+    lanes: [{
+      ...run.lanes[0],
+      status: 'completed',
+      output: 'final \u0000 output hi \ud83d',
+      stopReason: 'max_tokens',
+    }],
+  }));
+
+  const listed = await store.list();
+  assert.deepEqual(listed, {
+    runs: [{
+      id: 'run-unicode',
+      createdAt: '2026-12-22T05:00:00.000Z',
+      status: 'completed',
+      scenario: { id: 'BM-01', title: 'Fixture', version: 1 },
+      modelIds: ['model-a'],
+      hasTruncated: true,
+    }],
+    nextCursor: null,
+  });
+
+  const restored = await store.get('run-unicode');
+  assert.equal(restored.prompt, 'prompt with \u0000 nul and lone surrogate \ud83d end');
+  assert.equal(restored.lanes[0].output, 'final \u0000 output hi \ud83d');
+});
+
+test('migrates pre-summary SQLite databases and backfills summary rows in batches including NUL and lone surrogates', async (t) => {
+  const files = await fixture(t);
+  // Create a legacy database without the summary column and insert 65 rows (>50 batch size).
+  const legacyDb = new DatabaseSync(files.path);
+  try {
+    legacyDb.exec(`
+      CREATE TABLE specmark_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        created_at TEXT NOT NULL,
+        initial_snapshot TEXT NOT NULL,
+        snapshot TEXT NOT NULL,
+        last_sequence BIGINT NOT NULL DEFAULT 0
+      );
+      CREATE TABLE specmark_events (
+        run_id TEXT NOT NULL REFERENCES specmark_runs(id),
+        sequence BIGINT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (run_id, sequence)
+      );
+    `);
+    const insert = legacyDb.prepare(`
+      INSERT INTO specmark_runs (id, created_at, initial_snapshot, snapshot, last_sequence)
+      VALUES (?, ?, ?, ?, 0)
+    `);
+    const baseMs = Date.parse('2026-12-20T00:00:00.000Z');
+    for (let i = 0; i < 65; i++) {
+      const id = `legacy-${String(i).padStart(3, '0')}`;
+      const createdAt = new Date(baseMs + i * 1000).toISOString();
+      const initial = {
+        id,
+        createdAt,
+        scenario: { id: 'BM-LEGACY', title: 'Legacy', version: 2 },
+        modelIds: ['model-a'],
+        prompt: `legacy prompt ${i} with \u0000 and hi \ud83d`,
+        settings: {},
+      };
+      const state = {
+        status: 'completed',
+        lanes: [{
+          modelId: 'model-a',
+          status: 'completed',
+          output: `legacy output ${i} \u0000 \ud83d`,
+          ...(i === 64 && { truncated: true }),
+        }],
+      };
+      insert.run(id, createdAt, JSON.stringify({ ...initial, ...state }), JSON.stringify(state));
+    }
+  } finally {
+    legacyDb.close();
+  }
+  await chmod(files.path, 0o600);
+
+  // Open via createStore: should add summary column and backfill all 65 rows cleanly.
+  const store = await files.open();
+  const page1 = await store.list();
+  assert.equal(page1.runs.length, 50);
+  assert.equal(page1.runs[0].id, 'legacy-064');
+  assert.equal(page1.runs[0].hasTruncated, true);
+  assert.equal(page1.runs[1].id, 'legacy-063');
+  assert.equal(page1.runs[1].hasTruncated, undefined);
+  assert.ok(page1.nextCursor);
+
+  const page2 = await store.list({ cursor: page1.nextCursor });
+  assert.equal(page2.runs.length, 15);
+  assert.equal(page2.runs.at(-1).id, 'legacy-000');
+  assert.equal(page2.nextCursor, null);
+
+  // Verify zero NULL summary rows remain and reopen is idempotent.
+  const checkDb = new DatabaseSync(files.path, { readOnly: true });
+  try {
+    const missing = checkDb.prepare('SELECT COUNT(*) AS count FROM specmark_runs WHERE summary IS NULL').get();
+    assert.equal(missing.count, 0);
+  } finally {
+    checkDb.close();
+  }
+  const reopened = await files.open();
+  assert.equal((await reopened.list()).runs.length, 50);
+});
+
+test('list handles rolling-deploy legacy writers that leave summary NULL or stale for non-terminal runs', async (t) => {
+  const files = await fixture(t);
+  const store = await files.open();
+
+  // 1. Create an active run via the new store (writes non-terminal summary: running).
+  const activeRun = sampleRun('run-rolling-active', ['model-a']);
+  activeRun.createdAt = '2026-12-22T10:00:00.000Z';
+  activeRun.status = 'running';
+  await store.create(activeRun);
+
+  // 2. Create a settled run via the new store (writes terminal summary: completed).
+  const settledRun = sampleRun('run-rolling-settled', ['model-a']);
+  settledRun.createdAt = '2026-12-22T09:00:00.000Z';
+  settledRun.status = 'completed';
+  await store.create(settledRun);
+
+  // Simulate an old replica writing to the shared DB without touching the summary column:
+  // - inserts a new run with summary = NULL
+  // - updates run-rolling-active's snapshot to completed with truncation without updating summary
+  const legacyDb = new DatabaseSync(files.path);
+  try {
+    const newInitial = {
+      id: 'run-rolling-null',
+      createdAt: '2026-12-22T11:00:00.000Z',
+      scenario: { id: 'BM-OLD', title: 'Old Replica', version: 1 },
+      modelIds: ['model-old'],
+      prompt: 'from old replica',
+      settings: {},
+    };
+    const newState = { status: 'queued', lanes: [{ modelId: 'model-old', status: 'queued' }] };
+    legacyDb.prepare(`
+      INSERT INTO specmark_runs (id, created_at, initial_snapshot, snapshot, last_sequence)
+      VALUES (?, ?, ?, ?, 0)
+    `).run('run-rolling-null', newInitial.createdAt, JSON.stringify({ ...newInitial, ...newState }), JSON.stringify(newState));
+
+    const completedState = {
+      status: 'completed',
+      lanes: [{ modelId: 'model-a', status: 'completed', output: 'done', stopReason: 'max_tokens' }],
+    };
+    legacyDb.prepare('UPDATE specmark_runs SET snapshot = ? WHERE id = ?')
+      .run(JSON.stringify(completedState), 'run-rolling-active');
+  } finally {
+    legacyDb.close();
+  }
+
+  // list() must not throw on NULL summary and must reflect the updated status/truncation of the non-terminal run.
+  const listed = await store.list();
+  assert.deepEqual(listed.runs.map(r => ({ id: r.id, status: r.status, hasTruncated: r.hasTruncated })), [
+    { id: 'run-rolling-null', status: 'queued', hasTruncated: undefined },
+    { id: 'run-rolling-active', status: 'completed', hasTruncated: true },
+    { id: 'run-rolling-settled', status: 'completed', hasTruncated: undefined },
+  ]);
+
+  // Simulate an old replica retrying a previously failed run and completing it (advances last_sequence without updating summary/summary_sequence).
+  const failedRun = sampleRun('run-rolling-retried', ['model-a']);
+  failedRun.createdAt = '2026-12-22T12:00:00.000Z';
+  failedRun.status = 'failed';
+  await store.create(failedRun);
+  assert.equal((await store.list()).runs[0].status, 'failed');
+
+  const legacyRetryDb = new DatabaseSync(files.path);
+  try {
+    const retriedRunning = { status: 'running', lanes: [{ modelId: 'model-a', status: 'running' }] };
+    legacyRetryDb.prepare('UPDATE specmark_runs SET last_sequence = last_sequence + 1, snapshot = ? WHERE id = ?')
+      .run(JSON.stringify(retriedRunning), 'run-rolling-retried');
+  } finally {
+    legacyRetryDb.close();
+  }
+  assert.equal((await store.list()).runs[0].status, 'running');
+
+  const legacyCompleteDb = new DatabaseSync(files.path);
+  try {
+    const retriedCompleted = {
+      status: 'completed',
+      lanes: [{ modelId: 'model-a', status: 'completed', output: 'recovered', stopReason: 'max_tokens' }],
+    };
+    legacyCompleteDb.prepare('UPDATE specmark_runs SET last_sequence = last_sequence + 1, snapshot = ? WHERE id = ?')
+      .run(JSON.stringify(retriedCompleted), 'run-rolling-retried');
+  } finally {
+    legacyCompleteDb.close();
+  }
+  const afterComplete = await store.list();
+  assert.equal(afterComplete.runs[0].id, 'run-rolling-retried');
+  assert.equal(afterComplete.runs[0].status, 'completed');
+  assert.equal(afterComplete.runs[0].hasTruncated, true);
+
+  // Reopen runs backfill, which must repair the mismatched summary_sequence row permanently.
+  const reopened = await files.open();
+  const afterReopen = await reopened.list();
+  assert.equal(afterReopen.runs[0].id, 'run-rolling-retried');
+  assert.equal(afterReopen.runs[0].status, 'completed');
+  assert.equal(afterReopen.runs[0].hasTruncated, true);
+  const verifyDb = new DatabaseSync(files.path, { readOnly: true });
+  try {
+    const mismatched = verifyDb.prepare(
+      'SELECT COUNT(*) AS count FROM specmark_runs WHERE summary IS NULL OR summary_sequence IS NULL OR summary_sequence != last_sequence',
+    ).get();
+    assert.equal(mismatched.count, 0);
+  } finally {
+    verifyDb.close();
+  }
 });

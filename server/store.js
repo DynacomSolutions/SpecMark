@@ -1,7 +1,68 @@
-import { isTruncationStopReason } from './providers/shared.js';
+import { buildRunSummary, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from './storage/schema.js';
 import { redact, redactText } from './storage/redact.js';
 
 export const terminalRunEvent = type => /^run\.(?:completed|partial|failed|cancelled)$/.test(type);
+export { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT };
+
+export function encodeListCursor({ createdAt, id }) {
+  return Buffer.from(JSON.stringify({ createdAt, id }), 'utf8').toString('base64url');
+}
+
+export function decodeListCursor(cursor) {
+  if (typeof cursor !== 'string' || !cursor || cursor.length > 512 || !/^[A-Za-z0-9_-]+$/.test(cursor)) {
+    throw new TypeError('Invalid pagination cursor.');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    throw new TypeError('Invalid pagination cursor.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new TypeError('Invalid pagination cursor.');
+  }
+  const keys = Object.keys(parsed);
+  if (keys.length !== 2 || typeof parsed.createdAt !== 'string' || !parsed.createdAt.trim()
+    || typeof parsed.id !== 'string' || !parsed.id.trim() || parsed.id.includes('\0')
+    || parsed.createdAt.includes('\0')) {
+    throw new TypeError('Invalid pagination cursor.');
+  }
+  if (encodeListCursor(parsed) !== cursor) {
+    throw new TypeError('Invalid pagination cursor.');
+  }
+  return { createdAt: parsed.createdAt, id: parsed.id };
+}
+
+function normalizeListLimit(limit) {
+  if (limit === undefined) return DEFAULT_LIST_LIMIT;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) {
+    throw new TypeError(`Limit must be an integer between 1 and ${MAX_LIST_LIMIT}.`);
+  }
+  return limit;
+}
+
+function readSummaryRow(row) {
+  if (typeof row.initial_snapshot === 'string' && row.initial_snapshot
+    && typeof row.snapshot === 'string' && row.snapshot) {
+    return JSON.parse(buildRunSummary(JSON.parse(row.initial_snapshot), JSON.parse(row.snapshot), row.created_at));
+  }
+  if (typeof row.summary === 'string' && row.summary) {
+    const parsed = JSON.parse(row.summary);
+    return {
+      id: row.id ?? parsed.id,
+      createdAt: row.created_at ?? parsed.createdAt,
+      status: parsed.status,
+      scenario: {
+        id: parsed.scenario?.id,
+        title: parsed.scenario?.title,
+        version: parsed.scenario?.version,
+      },
+      modelIds: Array.isArray(parsed.modelIds) ? parsed.modelIds : [],
+      ...(parsed.hasTruncated && { hasTruncated: true }),
+    };
+  }
+  throw new Error('Run summary is missing');
+}
 
 function assertObject(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -85,10 +146,12 @@ export async function createStore(env = process.env) {
     const { configuration, state } = runSnapshots(run);
     const { id } = configuration;
     const createdAt = new Date(run.createdAt ?? Date.now()).toISOString();
+    const safeConfiguration = redact(configuration);
     const safeState = redact(state);
-    const stored = JSON.stringify({ ...redact(configuration), ...safeState, createdAt });
+    const stored = JSON.stringify({ ...safeConfiguration, ...safeState, createdAt });
+    const summary = buildRunSummary(safeConfiguration, safeState, createdAt);
     const rows = await track(backend.create(id, createdAt, stored, JSON.stringify(safeState),
-      events.map(eventPayload)));
+      events.map(eventPayload), summary));
     return { run: JSON.parse(stored), events: rows.map(row => readEvent(id, row)) };
   }
 
@@ -136,21 +199,21 @@ export async function createStore(env = process.env) {
       if (!record) return null;
       return { ...readRun(record.run), events: record.events.map((row) => readEvent(runId, row)) };
     },
-    async list() {
+    async list(options = {}) {
       assertOpen();
-      return (await track(backend.list())).map((row) => {
-        const { id, createdAt, status, scenario, modelIds, lanes } = readRun(row);
-        const hasTruncated = Array.isArray(lanes) && lanes.some(lane =>
-          lane?.truncated === true
-          || lane?.metrics?.truncated === true
-          || isTruncationStopReason(lane?.stopReason ?? lane?.metrics?.stopReason ?? lane?.metrics?.models?.at(-1)?.stopReason));
-        return {
-          id, createdAt, status,
-          scenario: { id: scenario?.id, title: scenario?.title, version: scenario?.version },
-          modelIds,
-          ...(hasTruncated && { hasTruncated: true }),
-        };
-      });
+      const limit = normalizeListLimit(options?.limit);
+      const cursor = options?.cursor !== undefined && options?.cursor !== null
+        ? decodeListCursor(options.cursor)
+        : null;
+      const rows = await track(backend.list({ limit, cursor }));
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      const runs = slice.map(readSummaryRow);
+      const last = runs.at(-1);
+      const nextCursor = hasMore && last
+        ? encodeListCursor({ createdAt: last.createdAt, id: last.id })
+        : null;
+      return { runs, nextCursor };
     },
     async close() {
       closing ??= Promise.allSettled(pending).then(() => backend.close());

@@ -196,6 +196,9 @@ export default {
   'benchmarks.retryRunAria': 'ลองใหม่ {title}',
   'benchmarks.loadError': 'ไม่สามารถโหลดประวัติการทดสอบได้',
   'benchmarks.loadErrorWithMessage': 'ไม่สามารถโหลดประวัติการทดสอบได้ {message}',
+  'benchmarks.loadMore': 'โหลดเพิ่มเติม',
+  'benchmarks.loadingMore': 'กำลังโหลดเพิ่มเติม…',
+  'benchmarks.loadMoreError': 'ไม่สามารถโหลดประวัติการทดสอบเพิ่มเติมได้ {message}',
 
   // Status labels
   'status.connecting': 'กำลังเชื่อมต่อ…',

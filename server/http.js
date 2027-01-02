@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { extractProductArtifacts } from '../src/scenarios/product-parser.js';
 import { isSpaPath } from '../src/ui/router.js';
 import { RequestError } from './runner.js';
+import { decodeListCursor, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from './store.js';
 import { createTailscaleAuthenticator } from './tailscale.js';
+
+export const DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024;
+export const MAX_SSE_PENDING_EVENTS = 256;
+export const MAX_SSE_PENDING_BYTES = 2 * 1024 * 1024;
+export const SSE_DRAIN_TIMEOUT_MS = 30_000;
 
 const entries = [
   '/index.html', '/favicon.svg', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png',
@@ -175,7 +181,76 @@ export function createMetricsServer({ runner }) {
   });
 }
 
-export async function createHttpServer({ runner, env, serveMetrics = true }) {
+function parseRunListQuery(rawUrl) {
+  const url = new URL(rawUrl, 'http://localhost');
+  const allowed = new Set(['limit', 'cursor']);
+  for (const key of url.searchParams.keys()) {
+    if (!allowed.has(key)) throw new RequestError(400, 'Unsupported query parameter.');
+  }
+  const limitValues = url.searchParams.getAll('limit');
+  if (limitValues.length > 1) throw new RequestError(400, 'Specify limit at most once.');
+  let limit = DEFAULT_LIST_LIMIT;
+  if (limitValues.length === 1) {
+    const rawLimit = limitValues[0];
+    if (!/^[1-9]\d*$/.test(rawLimit)) {
+      throw new RequestError(400, `Limit must be an integer between 1 and ${MAX_LIST_LIMIT}.`);
+    }
+    const parsedLimit = Number(rawLimit);
+    if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > MAX_LIST_LIMIT) {
+      throw new RequestError(400, `Limit must be an integer between 1 and ${MAX_LIST_LIMIT}.`);
+    }
+    limit = parsedLimit;
+  }
+  const cursorValues = url.searchParams.getAll('cursor');
+  if (cursorValues.length > 1) throw new RequestError(400, 'Specify cursor at most once.');
+  let cursor;
+  if (cursorValues.length === 1) {
+    const rawCursor = cursorValues[0];
+    try {
+      decodeListCursor(rawCursor);
+    } catch {
+      throw new RequestError(400, 'Invalid pagination cursor.');
+    }
+    cursor = rawCursor;
+  }
+  return { limit, ...(cursor !== undefined && { cursor }) };
+}
+
+function serializeSseItem(item) {
+  if (typeof item === 'string') return { sequence: undefined, chunk: item, bytes: Buffer.byteLength(item) };
+  const idLine = item.sequence !== undefined ? `id: ${item.sequence}\n` : '';
+  const chunk = `${idLine}event: ${item.type}\ndata: ${JSON.stringify(item)}\n\n`;
+  return { sequence: item.sequence, chunk, bytes: Buffer.byteLength(chunk) };
+}
+
+async function writeChunkWithBackpressure(res, chunk, isClosed, drainTimeoutMs = SSE_DRAIN_TIMEOUT_MS) {
+  if (isClosed() || res.destroyed || res.writableEnded) return false;
+  if (res.write(chunk)) return true;
+  return new Promise(resolve => {
+    let timer;
+    const finish = ok => {
+      clearTimeout(timer);
+      res.off('drain', onDrain);
+      res.off('close', onEnd);
+      res.off('error', onEnd);
+      resolve(ok);
+    };
+    const onDrain = () => finish(!isClosed() && !res.destroyed && !res.writableEnded);
+    const onEnd = () => finish(false);
+    res.once('drain', onDrain);
+    res.once('close', onEnd);
+    res.once('error', onEnd);
+    timer = setTimeout(onEnd, drainTimeoutMs);
+    timer.unref();
+  });
+}
+
+export async function createHttpServer({
+  runner,
+  env,
+  serveMetrics = true,
+  sseDrainTimeoutMs = SSE_DRAIN_TIMEOUT_MS,
+}) {
   const canonical = allowedOrigin(env);
   const production = env.NODE_ENV === 'production';
   const authenticate = createTailscaleAuthenticator(env);
@@ -184,7 +259,7 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
     throw new Error('Production requires a trusted HTTPS origin.');
   }
   const warmed = production ? await warmClient() : new Map();
-  const maxBytes = Number(env.SPECMARK_MAX_REQUEST_BYTES ?? constants.MAX_STRING_LENGTH);
+  const maxBytes = Number(env.SPECMARK_MAX_REQUEST_BYTES ?? DEFAULT_MAX_REQUEST_BYTES);
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > constants.MAX_STRING_LENGTH) {
     throw new Error('Invalid SPECMARK_MAX_REQUEST_BYTES.');
   }
@@ -237,7 +312,7 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
         }
       }
       if (read && path === '/api/config') return send(200, await (runner.getConfig ? runner.getConfig() : runner.config));
-      if (read && path === '/api/runs') return send(200, await runner.list());
+      if (read && path === '/api/runs') return send(200, await runner.list(parseRunListQuery(req.url)));
       const match = /^\/api\/runs\/([\da-f-]+)(?:\/(cancel|reviews|answers|retry|events))?$/.exec(path);
       const laneRetryMatch = /^\/api\/runs\/([\da-f-]+)\/lanes\/([^/]+)\/retry$/.exec(path);
       if (read && match && !match[2]) return send(200, await runner.get(match[1]));
@@ -247,60 +322,22 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
           await runner.get(runId);
           return send(200, '', 'text/event-stream');
         }
-        const buffered = [];
+        const pendingQueue = [];
+        let pendingBytes = 0;
         let readyForLive = false;
+        let pumping = false;
+        let closed = false;
         let lastSentSeq = 0;
-        const writeEvent = (event) => {
-          if (res.destroyed || res.writableEnded) return;
-          if (event.sequence !== undefined) {
-            if (event.sequence <= lastSentSeq) return;
-            lastSentSeq = event.sequence;
-          }
-          const idLine = event.sequence !== undefined ? `id: ${event.sequence}\n` : '';
-          res.write(`${idLine}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-        };
-        const unsubscribe = runner.subscribe
-          ? runner.subscribe(runId, (event) => {
-            if (!readyForLive) {
-              buffered.push(event);
-              return;
-            }
-            writeEvent(event);
-          })
-          : () => {};
-        let current;
-        try {
-          current = await runner.get(runId);
-        } catch (error) {
-          unsubscribe();
-          throw error;
-        }
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-store',
-          Connection: 'keep-alive',
-          'X-Accel-Buffering': 'no',
-        });
-        const lastEventId = Number(req.headers['last-event-id']);
-        const replayAfter = Number.isSafeInteger(lastEventId) && lastEventId > 0 ? lastEventId : null;
-        res.write(`event: run.snapshot\ndata: ${JSON.stringify(current)}\n\n`);
-        if (replayAfter !== null) {
-          lastSentSeq = replayAfter;
-          for (const event of current.events ?? []) {
-            if (event.sequence > replayAfter) writeEvent(event);
-          }
-        } else {
-          lastSentSeq = current.events?.at(-1)?.sequence ?? 0;
-        }
-        readyForLive = true;
-        for (const event of buffered) writeEvent(event);
-        buffered.length = 0;
-        const keepalive = setInterval(() => {
-          if (!res.destroyed && !res.writableEnded) res.write(': keepalive\n\n');
-        }, 15_000);
-        keepalive.unref();
+        let keepalive;
+        let unsubscribe = () => {};
+
+        const isClosed = () => closed || res.destroyed || res.writableEnded;
         const cleanup = () => {
+          if (closed) return;
+          closed = true;
           clearInterval(keepalive);
+          pendingQueue.length = 0;
+          pendingBytes = 0;
           unsubscribe();
           sseClients.delete(closeClient);
         };
@@ -308,9 +345,112 @@ export async function createHttpServer({ runner, env, serveMetrics = true }) {
           cleanup();
           if (!res.destroyed && !res.writableEnded) res.end();
         };
+        const dropSlowClient = () => {
+          cleanup();
+          if (!res.destroyed) res.destroy();
+        };
+
+        const pumpQueue = async () => {
+          if (pumping || isClosed()) return;
+          pumping = true;
+          try {
+            while (!isClosed() && pendingQueue.length > 0) {
+              const next = pendingQueue.shift();
+              pendingBytes -= next.bytes;
+              if (next.sequence !== undefined) {
+                if (next.sequence <= lastSentSeq) continue;
+                lastSentSeq = next.sequence;
+              }
+              const ok = await writeChunkWithBackpressure(res, next.chunk, isClosed, sseDrainTimeoutMs);
+              if (!ok) {
+                dropSlowClient();
+                return;
+              }
+            }
+          } catch {
+            dropSlowClient();
+          } finally {
+            pumping = false;
+            if (!isClosed() && pendingQueue.length > 0) void pumpQueue();
+          }
+        };
+
+        const enqueueEvent = (item) => {
+          if (isClosed()) return;
+          const entry = serializeSseItem(item);
+          if (pendingQueue.length >= MAX_SSE_PENDING_EVENTS || pendingBytes + entry.bytes > MAX_SSE_PENDING_BYTES) {
+            dropSlowClient();
+            return;
+          }
+          pendingQueue.push(entry);
+          pendingBytes += entry.bytes;
+          if (readyForLive) void pumpQueue();
+        };
+
+        unsubscribe = runner.subscribe
+          ? runner.subscribe(runId, (event) => enqueueEvent(event))
+          : () => {};
+        let current;
+        try {
+          current = await runner.get(runId);
+        } catch (error) {
+          cleanup();
+          throw error;
+        }
+        if (isClosed()) {
+          cleanup();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
         sseClients.add(closeClient);
         req.once('close', cleanup);
         res.once('close', cleanup);
+        res.once('error', cleanup);
+
+        const lastEventId = Number(req.headers['last-event-id']);
+        const replayAfter = Number.isSafeInteger(lastEventId) && lastEventId > 0 ? lastEventId : null;
+        const snapshotSent = await writeChunkWithBackpressure(
+          res,
+          `event: run.snapshot\ndata: ${JSON.stringify(current)}\n\n`,
+          isClosed,
+          sseDrainTimeoutMs,
+        );
+        if (!snapshotSent) {
+          dropSlowClient();
+          return;
+        }
+        if (replayAfter !== null) {
+          lastSentSeq = replayAfter;
+          for (const event of current.events ?? []) {
+            if (event.sequence > replayAfter) {
+              const entry = serializeSseItem(event);
+              lastSentSeq = event.sequence;
+              const ok = await writeChunkWithBackpressure(res, entry.chunk, isClosed, sseDrainTimeoutMs);
+              if (!ok) {
+                dropSlowClient();
+                return;
+              }
+            }
+          }
+        } else {
+          lastSentSeq = current.events?.at(-1)?.sequence ?? 0;
+        }
+        if (isClosed()) {
+          cleanup();
+          return;
+        }
+        readyForLive = true;
+        keepalive = setInterval(() => {
+          if (isClosed() || pumping || pendingQueue.length > 0) return;
+          enqueueEvent(': keepalive\n\n');
+        }, 15_000);
+        keepalive.unref();
+        void pumpQueue();
         return;
       }
       if (req.method === 'POST') {
