@@ -1,7 +1,14 @@
 import { X509Certificate } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import pg from 'pg';
-import { prepareEvent, queries, schema } from './schema.js';
+import {
+  BACKFILL_BATCH_SIZE,
+  buildRunSummary,
+  mergeRunSummary,
+  prepareEvent,
+  queries,
+  schema,
+} from './schema.js';
 
 async function postgresConfig(connectionString, production) {
   let url;
@@ -81,7 +88,19 @@ export async function openPostgres(connectionString, { production = false } = {}
       // Serialise schema initialisation when multiple app instances start together.
       await client.query("SELECT pg_advisory_xact_lock(hashtext('specmark.storage.schema'))");
       await client.query(schema);
+      await client.query('ALTER TABLE specmark_runs ADD COLUMN IF NOT EXISTS summary TEXT');
     });
+    for (;;) {
+      const updated = await transaction('BEGIN', async (client) => {
+        const { rows = [] } = (await client.query(queries.listMissingSummary, [BACKFILL_BATCH_SIZE])) ?? {};
+        for (const row of rows) {
+          const summary = buildRunSummary(JSON.parse(row.initial_snapshot), JSON.parse(row.snapshot), row.created_at);
+          await client.query(queries.updateSummary, [row.id, summary]);
+        }
+        return rows.length;
+      });
+      if (updated < BACKFILL_BATCH_SIZE) break;
+    }
   } catch (error) {
     await pool.end();
     if (production) throw new Error('Unable to initialise PostgreSQL storage');
@@ -92,24 +111,40 @@ export async function openPostgres(connectionString, { production = false } = {}
     const { rows: [row] } = await client.query(terminal ? queries.reserveTerminal : queries.reserveSequence, [id]);
     const event = prepareEvent(row, payload);
     await client.query(queries.insertEvent, [id, event.sequence, event.occurred_at, event.payload]);
-    return event;
+    return { event, reserved: row };
   }
 
   return {
-    create(id, createdAt, initialSnapshot, snapshot, payloads) {
+    create(id, createdAt, initialSnapshot, snapshot, payloads, summary) {
+      const computedSummary = summary ?? buildRunSummary(JSON.parse(initialSnapshot), JSON.parse(snapshot), createdAt);
       return transaction('BEGIN', async (client) => {
-        await client.query(queries.create, [id, createdAt, initialSnapshot, snapshot]);
+        await client.query(queries.create, [id, createdAt, initialSnapshot, snapshot, computedSummary]);
         const events = [];
-        for (const payload of payloads) events.push(await insertEvent(client, id, payload));
+        for (const payload of payloads) events.push((await insertEvent(client, id, payload)).event);
         return events;
       });
     },
-    save: async (id, snapshot) => (await pool.query(queries.save, [id, snapshot])).rowCount,
+    async save(id, snapshot, summary) {
+      if (summary !== undefined) {
+        return (await pool.query(queries.save, [id, snapshot, summary])).rowCount;
+      }
+      return transaction('BEGIN', async (client) => {
+        const { rows: [existing] = [] } = (await client.query(queries.summaryForUpdatePostgres, [id])) ?? {};
+        if (!existing) return 0;
+        const nextSummary = mergeRunSummary(existing.summary, existing.initial_snapshot, existing.created_at, JSON.parse(snapshot));
+        return (await client.query(queries.save, [id, snapshot, nextSummary])).rowCount;
+      });
+    },
     append(id, payload, snapshotForEvent, terminal) {
       return transaction('BEGIN', async (client) => {
-        const event = await insertEvent(client, id, payload, terminal);
+        const { event, reserved } = await insertEvent(client, id, payload, terminal);
         if (snapshotForEvent) {
-          const result = await client.query(queries.save, [id, snapshotForEvent(event)]);
+          const derived = snapshotForEvent(event);
+          const nextSnapshot = typeof derived === 'string' ? derived : derived.snapshot;
+          const nextSummary = typeof derived === 'string'
+            ? mergeRunSummary(reserved.summary, null, reserved.created_at, JSON.parse(nextSnapshot))
+            : derived.summary ?? mergeRunSummary(reserved.summary, null, reserved.created_at, JSON.parse(nextSnapshot));
+          const result = await client.query(queries.save, [id, nextSnapshot, nextSummary]);
           if (result.rowCount !== 1) throw new Error('Run does not exist');
         }
         return event;
@@ -126,8 +161,8 @@ export async function openPostgres(connectionString, { production = false } = {}
     list: async ({ limit, cursor } = {}) => {
       const fetchLimit = limit + 1;
       const result = cursor
-        ? await pool.query(queries.listPostgresAfter, [cursor.createdAt, cursor.id, fetchLimit])
-        : await pool.query(queries.listPostgres, [fetchLimit]);
+        ? await pool.query(queries.listAfter, [cursor.createdAt, cursor.id, fetchLimit])
+        : await pool.query(queries.list, [fetchLimit]);
       return result.rows;
     },
     close: () => pool.end(),

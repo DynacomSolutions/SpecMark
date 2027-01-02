@@ -1,5 +1,4 @@
-import { isTruncationStopReason } from './providers/shared.js';
-import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from './storage/schema.js';
+import { buildRunSummary, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from './storage/schema.js';
 import { redact, redactText } from './storage/redact.js';
 
 export const terminalRunEvent = type => /^run\.(?:completed|partial|failed|cancelled)$/.test(type);
@@ -43,35 +42,25 @@ function normalizeListLimit(limit) {
 }
 
 function readSummaryRow(row) {
-  if (row.initial_snapshot !== undefined && row.snapshot !== undefined) {
-    const { id, createdAt, status, scenario, modelIds, lanes } = readRun(row);
-    const hasTruncated = Array.isArray(lanes) && lanes.some(lane =>
-      lane?.truncated === true
-      || lane?.metrics?.truncated === true
-      || isTruncationStopReason(lane?.stopReason ?? lane?.metrics?.stopReason ?? lane?.metrics?.models?.at(-1)?.stopReason));
+  if (typeof row.summary === 'string' && row.summary) {
+    const parsed = JSON.parse(row.summary);
     return {
-      id, createdAt, status,
-      scenario: { id: scenario?.id, title: scenario?.title, version: scenario?.version },
-      modelIds,
-      ...(hasTruncated && { hasTruncated: true }),
+      id: row.id ?? parsed.id,
+      createdAt: row.created_at ?? parsed.createdAt,
+      status: parsed.status,
+      scenario: {
+        id: parsed.scenario?.id,
+        title: parsed.scenario?.title,
+        version: parsed.scenario?.version,
+      },
+      modelIds: Array.isArray(parsed.modelIds) ? parsed.modelIds : [],
+      ...(parsed.hasTruncated && { hasTruncated: true }),
     };
   }
-  const modelIds = typeof row.model_ids === 'string'
-    ? JSON.parse(row.model_ids)
-    : Array.isArray(row.model_ids) ? row.model_ids : [];
-  const hasTruncated = row.has_truncated === true || row.has_truncated === 1 || row.has_truncated === '1';
-  return {
-    id: row.id,
-    createdAt: row.created_at,
-    status: row.status,
-    scenario: {
-      id: row.scenario_id ?? undefined,
-      title: row.scenario_title ?? undefined,
-      version: row.scenario_version ?? undefined,
-    },
-    modelIds,
-    ...(hasTruncated && { hasTruncated: true }),
-  };
+  if (row.initial_snapshot !== undefined && row.snapshot !== undefined) {
+    return JSON.parse(buildRunSummary(JSON.parse(row.initial_snapshot), JSON.parse(row.snapshot), row.created_at));
+  }
+  throw new Error('Run summary is missing');
 }
 
 function assertObject(value, label) {
@@ -156,10 +145,12 @@ export async function createStore(env = process.env) {
     const { configuration, state } = runSnapshots(run);
     const { id } = configuration;
     const createdAt = new Date(run.createdAt ?? Date.now()).toISOString();
+    const safeConfiguration = redact(configuration);
     const safeState = redact(state);
-    const stored = JSON.stringify({ ...redact(configuration), ...safeState, createdAt });
+    const stored = JSON.stringify({ ...safeConfiguration, ...safeState, createdAt });
+    const summary = buildRunSummary(safeConfiguration, safeState, createdAt);
     const rows = await track(backend.create(id, createdAt, stored, JSON.stringify(safeState),
-      events.map(eventPayload)));
+      events.map(eventPayload), summary));
     return { run: JSON.parse(stored), events: rows.map(row => readEvent(id, row)) };
   }
 

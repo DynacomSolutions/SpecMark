@@ -3,7 +3,14 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { prepareEvent, queries, schema } from './schema.js';
+import {
+  BACKFILL_BATCH_SIZE,
+  buildRunSummary,
+  mergeRunSummary,
+  prepareEvent,
+  queries,
+  schema,
+} from './schema.js';
 
 const projectRoot = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
 
@@ -53,41 +60,81 @@ export function openSQLite(env) {
 
   try {
     db.exec('PRAGMA busy_timeout = 15000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
-    transaction('BEGIN IMMEDIATE', () => db.exec(schema));
+    transaction('BEGIN IMMEDIATE', () => {
+      db.exec(schema);
+      const columns = db.prepare('PRAGMA table_info(specmark_runs)').all();
+      if (!columns.some(col => col.name === 'summary')) {
+        db.exec('ALTER TABLE specmark_runs ADD COLUMN summary TEXT');
+      }
+    });
     const sqliteQueries = {
       create: queries.create,
       save: queries.save,
+      summaryForUpdate: queries.summaryForUpdate,
       reserveSequence: queries.reserveSequence,
       reserveTerminal: queries.reserveTerminal,
       insertEvent: queries.insertEvent,
       run: queries.run,
       events: queries.events,
-      list: queries.listSqlite,
-      listAfter: queries.listSqliteAfter,
+      list: queries.list,
+      listAfter: queries.listAfter,
+      listMissingSummary: queries.listMissingSummary,
+      updateSummary: queries.updateSummary,
     };
     const sql = Object.fromEntries(Object.entries(sqliteQueries).map(([name, query]) => [name, db.prepare(query)]));
     const bind = (...values) => Object.fromEntries(values.map((value, i) => [`$${i + 1}`, value]));
 
+    for (;;) {
+      const batch = sql.listMissingSummary.all(bind(BACKFILL_BATCH_SIZE));
+      if (!batch.length) break;
+      transaction('BEGIN IMMEDIATE', () => {
+        for (const row of batch) {
+          const summary = buildRunSummary(JSON.parse(row.initial_snapshot), JSON.parse(row.snapshot), row.created_at);
+          sql.updateSummary.run(bind(row.id, summary));
+        }
+      });
+      if (batch.length < BACKFILL_BATCH_SIZE) break;
+    }
+
     function insertEvent(id, payload, terminal) {
       const reservation = terminal ? sql.reserveTerminal : sql.reserveSequence;
-      const event = prepareEvent(reservation.get(bind(id)), payload);
+      const reserved = reservation.get(bind(id));
+      const event = prepareEvent(reserved, payload);
       sql.insertEvent.run(bind(id, event.sequence, event.occurred_at, event.payload));
-      return event;
+      return { event, reserved };
     }
 
     return {
-      create(id, createdAt, initialSnapshot, snapshot, payloads) {
+      create(id, createdAt, initialSnapshot, snapshot, payloads, summary) {
+        const computedSummary = summary ?? buildRunSummary(JSON.parse(initialSnapshot), JSON.parse(snapshot), createdAt);
         return transaction('BEGIN IMMEDIATE', () => {
-          sql.create.run(bind(id, createdAt, initialSnapshot, snapshot));
-          return payloads.map(payload => insertEvent(id, payload));
+          sql.create.run(bind(id, createdAt, initialSnapshot, snapshot, computedSummary));
+          return payloads.map(payload => insertEvent(id, payload).event);
         });
       },
-      save: (id, snapshot) => sql.save.run(bind(id, snapshot)).changes,
+      save(id, snapshot, summary) {
+        if (summary !== undefined) {
+          return sql.save.run(bind(id, snapshot, summary)).changes;
+        }
+        return transaction('BEGIN IMMEDIATE', () => {
+          const existing = sql.summaryForUpdate.get(bind(id));
+          if (!existing) return 0;
+          const nextSummary = mergeRunSummary(existing.summary, existing.initial_snapshot, existing.created_at, JSON.parse(snapshot));
+          return sql.save.run(bind(id, snapshot, nextSummary)).changes;
+        });
+      },
       append(id, payload, snapshotForEvent, terminal) {
         return transaction('BEGIN IMMEDIATE', () => {
-          const event = insertEvent(id, payload, terminal);
-          if (snapshotForEvent && sql.save.run(bind(id, snapshotForEvent(event))).changes !== 1) {
-            throw new Error('Run does not exist');
+          const { event, reserved } = insertEvent(id, payload, terminal);
+          if (snapshotForEvent) {
+            const derived = snapshotForEvent(event);
+            const nextSnapshot = typeof derived === 'string' ? derived : derived.snapshot;
+            const nextSummary = typeof derived === 'string'
+              ? mergeRunSummary(reserved.summary, null, reserved.created_at, JSON.parse(nextSnapshot))
+              : derived.summary ?? mergeRunSummary(reserved.summary, null, reserved.created_at, JSON.parse(nextSnapshot));
+            if (sql.save.run(bind(id, nextSnapshot, nextSummary)).changes !== 1) {
+              throw new Error('Run does not exist');
+            }
           }
           return event;
         });
