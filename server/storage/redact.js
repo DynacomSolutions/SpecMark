@@ -91,8 +91,8 @@ export function redactText(text) {
         const raw = value.slice(prefix.length).trimStart();
         const quote = raw.startsWith('"') || raw.startsWith("'") ? raw[0] : '';
         const keyQuote = quote === '"'
-          ? /"(?:[^"\\]|\\.)*$/
-          : /'(?:[^'\\]|\\.)*$/;
+          ? /"(?:[^"\\\r\n:=,{}[\]]|\\.)*$/
+          : /'(?:[^'\\\r\n:=,{}[\]]|\\.)*$/;
         const jsonKey = quote && keyQuote.test(whole.slice(0, offset));
         return quote && jsonKey ? `${prefix}${quote}${replacement}${quote}` : `${prefix}${replacement}`;
       })
