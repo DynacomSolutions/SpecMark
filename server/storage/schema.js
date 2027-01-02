@@ -102,13 +102,55 @@ export const queries = {
     WHERE run_id = $1 ORDER BY sequence
   `,
   list: `
-    SELECT id, created_at, summary
+    SELECT
+      id,
+      created_at,
+      summary,
+      CASE
+        WHEN summary IS NULL OR (
+          summary NOT LIKE '%"status":"completed"%'
+          AND summary NOT LIKE '%"status":"partial"%'
+          AND summary NOT LIKE '%"status":"failed"%'
+          AND summary NOT LIKE '%"status":"cancelled"%'
+        ) THEN initial_snapshot
+        ELSE NULL
+      END AS initial_snapshot,
+      CASE
+        WHEN summary IS NULL OR (
+          summary NOT LIKE '%"status":"completed"%'
+          AND summary NOT LIKE '%"status":"partial"%'
+          AND summary NOT LIKE '%"status":"failed"%'
+          AND summary NOT LIKE '%"status":"cancelled"%'
+        ) THEN snapshot
+        ELSE NULL
+      END AS snapshot
     FROM specmark_runs
     ORDER BY created_at DESC, id DESC
     LIMIT $1
   `,
   listAfter: `
-    SELECT id, created_at, summary
+    SELECT
+      id,
+      created_at,
+      summary,
+      CASE
+        WHEN summary IS NULL OR (
+          summary NOT LIKE '%"status":"completed"%'
+          AND summary NOT LIKE '%"status":"partial"%'
+          AND summary NOT LIKE '%"status":"failed"%'
+          AND summary NOT LIKE '%"status":"cancelled"%'
+        ) THEN initial_snapshot
+        ELSE NULL
+      END AS initial_snapshot,
+      CASE
+        WHEN summary IS NULL OR (
+          summary NOT LIKE '%"status":"completed"%'
+          AND summary NOT LIKE '%"status":"partial"%'
+          AND summary NOT LIKE '%"status":"failed"%'
+          AND summary NOT LIKE '%"status":"cancelled"%'
+        ) THEN snapshot
+        ELSE NULL
+      END AS snapshot
     FROM specmark_runs
     WHERE (created_at, id) < ($1, $2)
     ORDER BY created_at DESC, id DESC
@@ -121,7 +163,15 @@ export const queries = {
     ORDER BY created_at DESC, id DESC
     LIMIT $1
   `,
-  updateSummary: 'UPDATE specmark_runs SET summary = $2 WHERE id = $1',
+  listMissingSummaryPostgres: `
+    SELECT id, created_at, initial_snapshot, snapshot
+    FROM specmark_runs
+    WHERE summary IS NULL
+    ORDER BY created_at DESC, id DESC
+    LIMIT $1
+    FOR UPDATE
+  `,
+  updateSummary: 'UPDATE specmark_runs SET summary = $2 WHERE id = $1 AND summary IS NULL',
 };
 
 export function prepareEvent(sequence, payload) {

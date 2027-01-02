@@ -42,6 +42,10 @@ function normalizeListLimit(limit) {
 }
 
 function readSummaryRow(row) {
+  if (typeof row.initial_snapshot === 'string' && row.initial_snapshot
+    && typeof row.snapshot === 'string' && row.snapshot) {
+    return JSON.parse(buildRunSummary(JSON.parse(row.initial_snapshot), JSON.parse(row.snapshot), row.created_at));
+  }
   if (typeof row.summary === 'string' && row.summary) {
     const parsed = JSON.parse(row.summary);
     return {
@@ -56,9 +60,6 @@ function readSummaryRow(row) {
       modelIds: Array.isArray(parsed.modelIds) ? parsed.modelIds : [],
       ...(parsed.hasTruncated && { hasTruncated: true }),
     };
-  }
-  if (row.initial_snapshot !== undefined && row.snapshot !== undefined) {
-    return JSON.parse(buildRunSummary(JSON.parse(row.initial_snapshot), JSON.parse(row.snapshot), row.created_at));
   }
   throw new Error('Run summary is missing');
 }

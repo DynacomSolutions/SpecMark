@@ -92,7 +92,7 @@ export async function openPostgres(connectionString, { production = false } = {}
     });
     for (;;) {
       const updated = await transaction('BEGIN', async (client) => {
-        const { rows = [] } = (await client.query(queries.listMissingSummary, [BACKFILL_BATCH_SIZE])) ?? {};
+        const { rows = [] } = (await client.query(queries.listMissingSummaryPostgres, [BACKFILL_BATCH_SIZE])) ?? {};
         for (const row of rows) {
           const summary = buildRunSummary(JSON.parse(row.initial_snapshot), JSON.parse(row.snapshot), row.created_at);
           await client.query(queries.updateSummary, [row.id, summary]);

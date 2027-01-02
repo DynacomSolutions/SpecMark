@@ -195,11 +195,14 @@ test('bundled pg requests TLS and refuses a server that only accepts plaintext',
 test('PostgreSQL list reads only summary column with keyset cursor, no jsonb casts, and backfills null summaries on open', async (t) => {
   assert.match(schema, /CREATE INDEX IF NOT EXISTS specmark_runs_created_at_id_idx\s+ON specmark_runs \(created_at DESC, id DESC\)/);
   assert.match(schema, /summary TEXT/);
-  // Ensure list queries select only id, created_at, summary without initial_snapshot, snapshot, or json/jsonb casts.
+  // Ensure list queries use summary for settled runs, fall back conditionally for rolling deploys, and never cast to json/jsonb.
   for (const sql of [queries.list, queries.listAfter]) {
-    assert.match(sql, /SELECT\s+id,\s*created_at,\s*summary\s+FROM\s+specmark_runs/i);
-    assert.doesNotMatch(sql, /\binitial_snapshot\b|\bsnapshot\b|::jsonb?\b/i);
+    assert.match(sql, /SELECT[\s\S]*\bsummary\b[\s\S]*FROM\s+specmark_runs/i);
+    assert.match(sql, /CASE\s+WHEN\s+summary\s+IS\s+NULL/i);
+    assert.doesNotMatch(sql, /::jsonb?\b/i);
   }
+  assert.match(queries.listMissingSummaryPostgres, /\bFOR\s+UPDATE\b/i);
+  assert.match(queries.updateSummary, /\bAND\s+summary\s+IS\s+NULL\b/i);
 
   const initCalls = [];
   const backfilled = [];
@@ -224,7 +227,7 @@ test('PostgreSQL list reads only summary column with keyset cursor, no jsonb cas
   const initClient = {
     async query(query, params) {
       initCalls.push([query, params]);
-      if (query === queries.listMissingSummary) {
+      if (query === queries.listMissingSummaryPostgres) {
         if (servedLegacy) return { rows: [] };
         servedLegacy = true;
         return { rows: legacyRows };

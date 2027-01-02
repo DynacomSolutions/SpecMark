@@ -589,3 +589,57 @@ test('migrates pre-summary SQLite databases and backfills summary rows in batche
   const reopened = await files.open();
   assert.equal((await reopened.list()).runs.length, 50);
 });
+
+test('list handles rolling-deploy legacy writers that leave summary NULL or stale for non-terminal runs', async (t) => {
+  const files = await fixture(t);
+  const store = await files.open();
+
+  // 1. Create an active run via the new store (writes non-terminal summary: running).
+  const activeRun = sampleRun('run-rolling-active', ['model-a']);
+  activeRun.createdAt = '2026-12-22T10:00:00.000Z';
+  activeRun.status = 'running';
+  await store.create(activeRun);
+
+  // 2. Create a settled run via the new store (writes terminal summary: completed).
+  const settledRun = sampleRun('run-rolling-settled', ['model-a']);
+  settledRun.createdAt = '2026-12-22T09:00:00.000Z';
+  settledRun.status = 'completed';
+  await store.create(settledRun);
+
+  // Simulate an old replica writing to the shared DB without touching the summary column:
+  // - inserts a new run with summary = NULL
+  // - updates run-rolling-active's snapshot to completed with truncation without updating summary
+  const legacyDb = new DatabaseSync(files.path);
+  try {
+    const newInitial = {
+      id: 'run-rolling-null',
+      createdAt: '2026-12-22T11:00:00.000Z',
+      scenario: { id: 'BM-OLD', title: 'Old Replica', version: 1 },
+      modelIds: ['model-old'],
+      prompt: 'from old replica',
+      settings: {},
+    };
+    const newState = { status: 'queued', lanes: [{ modelId: 'model-old', status: 'queued' }] };
+    legacyDb.prepare(`
+      INSERT INTO specmark_runs (id, created_at, initial_snapshot, snapshot, last_sequence)
+      VALUES (?, ?, ?, ?, 0)
+    `).run('run-rolling-null', newInitial.createdAt, JSON.stringify({ ...newInitial, ...newState }), JSON.stringify(newState));
+
+    const completedState = {
+      status: 'completed',
+      lanes: [{ modelId: 'model-a', status: 'completed', output: 'done', stopReason: 'max_tokens' }],
+    };
+    legacyDb.prepare('UPDATE specmark_runs SET snapshot = ? WHERE id = ?')
+      .run(JSON.stringify(completedState), 'run-rolling-active');
+  } finally {
+    legacyDb.close();
+  }
+
+  // list() must not throw on NULL summary and must reflect the updated status/truncation of the non-terminal run.
+  const listed = await store.list();
+  assert.deepEqual(listed.runs.map(r => ({ id: r.id, status: r.status, hasTruncated: r.hasTruncated })), [
+    { id: 'run-rolling-null', status: 'queued', hasTruncated: undefined },
+    { id: 'run-rolling-active', status: 'completed', hasTruncated: true },
+    { id: 'run-rolling-settled', status: 'completed', hasTruncated: undefined },
+  ]);
+});

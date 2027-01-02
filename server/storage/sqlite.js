@@ -85,15 +85,15 @@ export function openSQLite(env) {
     const bind = (...values) => Object.fromEntries(values.map((value, i) => [`$${i + 1}`, value]));
 
     for (;;) {
-      const batch = sql.listMissingSummary.all(bind(BACKFILL_BATCH_SIZE));
-      if (!batch.length) break;
-      transaction('BEGIN IMMEDIATE', () => {
+      const updated = transaction('BEGIN IMMEDIATE', () => {
+        const batch = sql.listMissingSummary.all(bind(BACKFILL_BATCH_SIZE));
         for (const row of batch) {
           const summary = buildRunSummary(JSON.parse(row.initial_snapshot), JSON.parse(row.snapshot), row.created_at);
           sql.updateSummary.run(bind(row.id, summary));
         }
+        return batch.length;
       });
-      if (batch.length < BACKFILL_BATCH_SIZE) break;
+      if (updated < BACKFILL_BATCH_SIZE) break;
     }
 
     function insertEvent(id, payload, terminal) {

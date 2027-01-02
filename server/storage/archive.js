@@ -159,6 +159,7 @@ function findFoldableHeaderStart(text) {
   const trimmed = text.replace(/\r?\n$/, '');
   const lines = trimmed.split(/\r?\n/);
   let i = lines.length - 1;
+  if (i >= 0 && /^[ \t]+$/.test(lines[i])) i--;
   while (i >= 0 && /^[ \t]+\S/.test(lines[i])) i--;
   if (i < 0 || !foldableHeaderLine.test(lines[i])) return -1;
   let offset = 0;

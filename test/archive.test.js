@@ -320,3 +320,22 @@ test('archive.write rejects promptly when eventStream throws mid-stream', { time
   assert.ok(Date.now() - started < 1000, 'archive.write must reject promptly without hanging');
   assert.equal(store.objects.size, 0);
 });
+
+test('forced flush inside folded header whitespace-only indent redacts continuation secret', async () => {
+  for (const [firstChunk, secondChunk, secretToken] of [
+    ['x-api-key: AAA\n ', ' SECRET_KEY_VALUE\nnext line\n', 'SECRET_KEY_VALUE'],
+    ['Authorization: Basic AAA\n ', ' SECRET_BASIC_VALUE\nnext line\n', 'SECRET_BASIC_VALUE'],
+    ['x-api-key: AAA\n\t', '  \tSECRET_TAB_VALUE\nnext line\n', 'SECRET_TAB_VALUE'],
+  ]) {
+    const events = [{ type: 'output.delta', modelId: 'lane-a', text: firstChunk, sequence: 1 }];
+    let seq = 2;
+    for (let i = 0; i < 1030; i++) {
+      events.push({ type: 'output.delta', modelId: 'lane-b', text: `line ${i}\n`, sequence: seq++ });
+    }
+    events.push({ type: 'output.delta', modelId: 'lane-a', text: secondChunk, sequence: seq++ });
+
+    const { ndjson, byStream } = await archiveAndReconstruct(events);
+    assert.doesNotMatch(ndjson, new RegExp(secretToken), `leaked ${secretToken}`);
+    assert.match(byStream.get('lane-a:output.delta'), /next line\n$/);
+  }
+});
