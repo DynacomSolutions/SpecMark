@@ -330,6 +330,9 @@ test('forced flush inside folded header whitespace-only indent redacts continuat
     ['x-api-key: AAA\n \n B', ' SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
     ['Authorization: Basic AAA\n\t\n ', ' SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
     ['x-api-key: AAA\r\n \r\n ', ' SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
+    ['  x-api-key: AAA', '\n SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
+    ['  x-api-key: AAA\n ', '\n SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
+    ['intro\n  x-api-key: AAA\n \n ', ' SECRETVALUE9\nnext\n', 'SECRETVALUE9'],
   ]) {
     const events = [{ type: 'output.delta', modelId: 'lane-a', text: firstChunk, sequence: 1 }];
     let seq = 2;
